@@ -68,6 +68,8 @@ pub(crate) struct DesktopHost<'a> {
     /// The renderer's ray queries (`Renderer::ray_query`).
     rt: (bool, bool),
     rt_needs_dxc: bool,
+    vr_available: bool,
+    vr_active: bool,
 }
 
 fn dialog(title: &str, filters: &[FileFilter<'_>]) -> rfd::FileDialog {
@@ -184,6 +186,12 @@ impl PanelHost for DesktopHost<'_> {
     fn kpodman(&mut self) -> Option<&mut dyn KpodmanHost> {
         Some(self)
     }
+    fn vr_available(&self) -> bool {
+        self.vr_available
+    }
+    fn vr_active(&self) -> bool {
+        self.vr_active
+    }
 }
 
 /// The panels and their egui input.
@@ -209,6 +217,8 @@ pub struct UiPanels {
     rt: (bool, bool),
     /// Direct3D 12 without ray queries and no dxcompiler.dll beside the exe: Options says to bring it.
     rt_needs_dxc: bool,
+    /// Whether VR (OpenXR or mock) is available for the Options Headset tab button.
+    pub vr_available: bool,
 }
 
 impl UiPanels {
@@ -232,6 +242,7 @@ impl UiPanels {
             jukebox: omc_ui::panels::jukebox::JukeboxPanel::new(),
             rt: renderer.ray_query(),
             rt_needs_dxc: renderer.is_dx12() && !renderer.ray_query().0 && !dxc_beside_exe(),
+            vr_available: false,
         }
     }
 
@@ -273,14 +284,14 @@ impl UiPanels {
     /// `in_race`: from a race's pause menu (`OptionsPanel::in_race`).
     #[allow(clippy::too_many_arguments)]
     pub fn open_options(&mut self, window: &Window, pads: &mut Pads, adapter: &str, settings: &Settings, tab: Option<&str>, extension: Option<&str>, in_race: bool) {
-        let mut host = DesktopHost { window, pads, storage: &self.storage, info: &self.info, adapter, rt: self.rt, rt_needs_dxc: self.rt_needs_dxc };
+        let mut host = DesktopHost { window, pads, storage: &self.storage, info: &self.info, adapter, rt: self.rt, rt_needs_dxc: self.rt_needs_dxc, vr_available: self.vr_available, vr_active: false };
         self.options.open(settings, &mut host, tab, extension);
         self.options.in_race = in_race;
     }
 
     /// A panel by its `--panel` name (a dev check): the POD manager, or Kpodman lite and one of its windows.
     pub fn open_named(&mut self, window: &Window, pads: &mut Pads, adapter: &str, settings: &Settings, name: &str) {
-        let mut host = DesktopHost { window, pads, storage: &self.storage, info: &self.info, adapter, rt: self.rt, rt_needs_dxc: self.rt_needs_dxc };
+        let mut host = DesktopHost { window, pads, storage: &self.storage, info: &self.info, adapter, rt: self.rt, rt_needs_dxc: self.rt_needs_dxc, vr_available: self.vr_available, vr_active: false };
         let mounts = crate::game_folder::effective_mounts(&settings.mounts);
         let (panel, view) = name.split_once(':').unwrap_or((name, ""));
         match panel {
@@ -321,7 +332,9 @@ impl UiPanels {
             let exe = self.info.exe_version.clone();
             let kpodman = &mut self.kpodman;
             let (options, pods, install, errors, fps, strings, jukebox) = (&mut self.options, &mut self.pods, &mut self.install, &mut self.errors, &mut self.fps, &self.strings, &mut self.jukebox);
-            let mut host = DesktopHost { window, pads, storage: &self.storage, info: &self.info, adapter: &adapter, rt: self.rt, rt_needs_dxc: self.rt_needs_dxc };
+            let vr_available = self.vr_available;
+            let vr_active = renderer.xr_active();
+            let mut host = DesktopHost { window, pads, storage: &self.storage, info: &self.info, adapter: &adapter, rt: self.rt, rt_needs_dxc: self.rt_needs_dxc, vr_available, vr_active };
             renderer.run_ui(input, hud, |ctx| {
                 actions.extend(install.show(ctx, strings, product::NAME, &mut host));
                 actions.extend(options.show(ctx, strings, &mut host));
