@@ -104,7 +104,7 @@ pub struct Args {
     pub aa: Option<omc_rules::aa::AaChoice>,
     pub scale: Option<f64>,
     /// Dev checks of switches the presets do not set (`--water-reflections`, `--truck-reflections`, `--normal-water`,
-    /// `--puddles`): this run only, not stored.
+    /// `--puddles`, `--gtao`, `--ssr`, `--taau`, `--sharpness`): this run only, not stored.
     pub water_reflections: bool,
     pub truck_reflections: bool,
     pub rt_shadows: bool,
@@ -113,6 +113,10 @@ pub struct Args {
     pub rt_reflections: bool,
     pub normal_water: bool,
     pub puddles: bool,
+    pub gtao: bool,
+    pub ssr: bool,
+    pub taau: bool,
+    pub sharpness: Option<u32>,
     /// This run's Dust slider, 0 to 3 (`--dust`: Many to bench in thick dust at the start).
     pub dust: Option<u32>,
     /// `--graphics-api auto|dx12|vulkan`: this run's graphics API on Windows over the stored setting.
@@ -181,6 +185,10 @@ pub fn parse(mut it: impl Iterator<Item = String>) -> Result<Args, String> {
             "--rt-reflections" => a.rt_reflections = true,
             "--normal-water" => a.normal_water = true,
             "--puddles" => a.puddles = true,
+            "--gtao" => a.gtao = true,
+            "--ssr" => a.ssr = true,
+            "--taau" => a.taau = true,
+            "--sharpness" => a.sharpness = Some((num(it.next(), "--sharpness")? as u32).min(100)),
             "--dust" => a.dust = Some((num(it.next(), "--dust")? as u32).min(3)),
             "--vr" => a.vr = true,
             "--vr-mock" => a.vr_mock = true,
@@ -214,6 +222,12 @@ impl Args {
         settings.rt_gi |= self.rt_gi;
         settings.rt_reflections |= self.rt_reflections;
         settings.cp4_water_normal_always |= self.normal_water;
+        settings.ambient_occlusion |= self.gtao;
+        settings.screen_space_reflections |= self.ssr;
+        settings.taau |= self.taau;
+        if let Some(sh) = self.sharpness {
+            settings.sharpness = sh;
+        }
         if let Some(d) = self.dust {
             settings.dust_amount = d;
             settings.dust_effects = d > 0;

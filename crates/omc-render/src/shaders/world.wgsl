@@ -286,10 +286,10 @@ fn fs_main(in: VertexOut, @builtin(front_facing) front: bool) -> @location(0) ve
     let cp3_q1 = dpdy(in.world);
     let cp3_st0 = dpdx(in.uv);
     let cp3_st1 = dpdy(in.uv);
-    let cp3_nt = textureSample(art, art_sampler, in.uv, in.ext.x & 0xffu);
-    let cp3_ao = textureSample(art, art_sampler, in.uv, (in.ext.x >> 9u) & 0xffu).r;
+    let cp3_nt = textureSampleBias(art, art_sampler, in.uv, in.ext.x & 0xffu, view.eye.w);
+    let cp3_ao = textureSampleBias(art, art_sampler, in.uv, (in.ext.x >> 9u) & 0xffu, view.eye.w).r;
 #endif
-    let texel = textureSample(art, art_sampler, in.uv, layer);
+    let texel = textureSampleBias(art, art_sampler, in.uv, layer, view.eye.w);
     var c = texel * in.color;
     let lamp = (in.flags >> 16u) & 3u;
 #ifdef START_LAMPS

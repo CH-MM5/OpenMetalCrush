@@ -53,12 +53,20 @@ pub struct RenderVisuals {
     pub rt_gi: bool,
     pub rt_reflections: bool,
     pub rt_vehicle_lights: bool,
+    /// Ground-Truth Ambient Occlusion (half-res horizon integration + depth-aware bilateral apply).
+    pub gtao: bool,
+    /// Screen-Space Reflections on Reflective water and Rain puddles (active only when water or puddles is enabled).
+    pub ssr: bool,
+    /// Temporal Super Resolution (per-object motion vectors, native-res history accumulation, mip bias, RCAS).
+    pub taau: bool,
+    /// RCAS sharpening strength (0.0 to 1.0) when `taau` is active.
+    pub sharpness: f32,
 }
 
 impl Default for RenderVisuals {
     /// The game's own picture, drawn straight to the window: what the menus' truck previews draw.
     fn default() -> Self {
-        RenderVisuals { on: Visuals::default(), light: false, aa: AaChoice::Off, render_scale: 1.0, weather_level: 0, box_grain: false, water_reflections: false, truck_reflections: false, pools: false, backdrops: false, weather: 0, rt_shadows: false, rt_ao: false, rt_gi: false, rt_reflections: false, rt_vehicle_lights: false }
+        RenderVisuals { on: Visuals::default(), light: false, aa: AaChoice::Off, render_scale: 1.0, weather_level: 0, box_grain: false, water_reflections: false, truck_reflections: false, pools: false, backdrops: false, weather: 0, rt_shadows: false, rt_ao: false, rt_gi: false, rt_reflections: false, rt_vehicle_lights: false, gtao: false, ssr: false, taau: false, sharpness: 0.0 }
     }
 }
 
@@ -66,10 +74,11 @@ impl RenderVisuals {
     /// The switches of `settings` for a race in the enhanced look (`enhanced`) or the classic one.
     pub fn from_settings(settings: &Settings, enhanced: bool) -> RenderVisuals {
         let on = visual_settings(settings);
+        let taau = settings.taau;
         RenderVisuals {
             on,
             light: on.light && enhanced,
-            aa: aa_for(settings),
+            aa: if taau { AaChoice::Taa } else { aa_for(settings) },
             render_scale: render_scale(settings.render_scale) as f32,
             weather_level: weather_level(settings),
             box_grain: settings.ground_box_grain,
@@ -84,6 +93,10 @@ impl RenderVisuals {
             rt_gi: settings.rt_gi && settings.rt_shadows && enhanced,
             rt_reflections: settings.rt_reflections && settings.rt_shadows && enhanced,
             rt_vehicle_lights: settings.rt_vehicle_lights && enhanced,
+            gtao: settings.ambient_occlusion,
+            ssr: settings.screen_space_reflections && (on.water || on.puddles),
+            taau,
+            sharpness: if taau { omc_rules::options_lists::sharpness_amount(settings.sharpness) } else { 0.0 },
         }
     }
 
@@ -206,5 +219,21 @@ mod tests {
         assert_eq!(off.in_weather(7).defines(), ["POOLS"]);
         let lamps = RenderVisuals::from_settings(&Settings { truck_lamps: true, ..Default::default() }, true);
         assert_eq!(lamps.in_weather(0).defines(), ["POOLS", "START_LAMPS"]);
+    }
+
+    #[test]
+    fn desktop_enhancements_default_off_and_gate_cleanly() {
+        let off = RenderVisuals::from_settings(&Settings::default(), true);
+        assert!(!off.gtao && !off.ssr && !off.taau && off.sharpness == 0.0);
+
+        let taau = RenderVisuals::from_settings(&Settings { aa: AaChoice::Msaa, taau: true, sharpness: 60, ..Default::default() }, true);
+        assert!(taau.taau && taau.aa == AaChoice::Taa && (taau.sharpness - 0.6).abs() < 1e-6);
+
+        let ssr_no_water = RenderVisuals::from_settings(&Settings { screen_space_reflections: true, ..Default::default() }, true);
+        assert!(!ssr_no_water.ssr);
+        let ssr_water = RenderVisuals::from_settings(&Settings { screen_space_reflections: true, enhanced_water: true, ..Default::default() }, true);
+        assert!(ssr_water.ssr);
+        let ssr_puddles = RenderVisuals::from_settings(&Settings { screen_space_reflections: true, rain_puddles: true, ..Default::default() }, true);
+        assert!(ssr_puddles.ssr);
     }
 }
