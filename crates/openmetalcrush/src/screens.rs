@@ -441,7 +441,7 @@ impl Game {
             omc_render::xr::XrMode::Off
         };
         let scale = panels.settings.vr.render_scale;
-        let (window, renderer) = open_window(&self.args, event_loop, filtered, panels.settings.pipeline_cache, panels.settings.rt_shadows || panels.settings.rt_vehicle_lights, None, xr, scale)?;
+        let (window, renderer) = open_window(&self.args, event_loop, filtered, panels.settings.pipeline_cache, None, xr, scale)?;
         panels.attach(&window, &renderer);
         if let Some(ui) = panels.ui.as_mut() {
             ui.vr_available = self.vr_available;
@@ -1498,17 +1498,16 @@ impl Game {
         // Renderer was created without the OpenXR Vulkan bridge (e.g. DX12 or plain desktop):
         // recreate it on the existing window with `XrMode::OpenXr`.
         let Some(window) = self.window.clone() else { return };
-        let (filtered, shader_cache, ray_query) = self
+        let (filtered, shader_cache) = self
             .panels
             .as_ref()
-            .map(|p| (p.settings.look.as_str() != "classic", p.settings.pipeline_cache, p.settings.rt_shadows))
-            .unwrap_or((true, true, false));
+            .map(|p| (p.settings.look.as_str() != "classic", p.settings.pipeline_cache))
+            .unwrap_or((true, true));
         match crate::app::open_renderer_on_window(
             window.clone(),
             &self.args,
             filtered,
             shader_cache,
-            ray_query,
             None,
             omc_render::xr::XrMode::OpenXr,
             scale,

@@ -91,11 +91,11 @@ pub struct OptionsPanel {
     rumble_said: Option<String>,
     hardware: Hardware,
     detected: GraphicsChoice,
+    /// The graphics card traces rays (`PanelHost::ray_tracing_available`).
+    ray_tracing: bool,
     loc_files: Vec<String>,
     exe_version: Option<String>,
     has_videos: bool,
-    /// The graphics card has ray queries, and this run's renderer was started with them (`PanelHost::ray_query`).
-    rt: (bool, bool),
     /// Ray tracing is off because Direct3D 12 draws without dxcompiler.dll (`PanelHost::rt_needs_dxc`).
     rt_needs_dxc: bool,
     tournament_ai_speed: Option<f64>,
@@ -125,10 +125,10 @@ impl Default for OptionsPanel {
             rumble_said: None,
             hardware: Hardware::default(),
             detected: GraphicsChoice::High,
+            ray_tracing: false,
             loc_files: Vec::new(),
             exe_version: None,
             has_videos: false,
-            rt: (false, false),
             rt_needs_dxc: false,
             tournament_ai_speed: None,
             confirm: None,
@@ -172,10 +172,10 @@ impl OptionsPanel {
         self.rumble_said = None;
         self.hardware = host.hardware();
         self.detected = detect_graphics(&self.hardware);
+        self.ray_tracing = host.ray_tracing_available();
         self.loc_files = host.loc_files();
         self.exe_version = host.exe_version();
         self.has_videos = host.has_videos();
-        self.rt = host.ray_query();
         self.rt_needs_dxc = host.rt_needs_dxc();
         self.tournament_ai_speed = host.tournament_ai_speed();
         self.confirm = None;
@@ -502,33 +502,19 @@ impl OptionsPanel {
         }
         toggle(ui, &t.s("Ambient occlusion (GTAO)"), &mut s.ambient_occlusion, Some(&t.s("Ground-Truth Ambient Occlusion: half-resolution horizon-based contact shadows with depth-aware bilateral filtering around trucks, bridges, rocks and terrain creases. From the next race")));
         toggle(ui, &t.s("Screen-space reflections"), &mut s.screen_space_reflections, Some(&t.s("Adds local screen-space reflections of trucks, buildings and scenery onto Reflective water and Rain puddles, falling back to the sky and horizon map at screen edges. From the next race")));
-        // At the bottom of the tab (user 2026-12-07), under their own heading.
+        // Hardware ray tracing (an OpenMetalCrush desktop addition, docs/RAY_TRACING.md): each part on its own, greyed out
+        // on a graphics card that cannot trace rays.
         heading(ui, &t.s("Ray tracing"));
-        // OMC's own (user 2026-12-07): the sun's shadows of solid things by ray queries, where the graphics card has them.
-        // The renderer asks the device for them as the game starts, so switching them on in a run without them says a
-        // restart is needed.
-        let (rt_card, rt_now) = self.rt;
-        let rt_hint = if rt_card {
-            t.s("Sharp sun shadows of the trucks, the models and the ground, ray traced on the graphics card; trees, fences and other cut-outs keep the shadow maps. Needs Smooth textures. Not in OpenMTM2. From the next start")
-        } else if self.rt_needs_dxc {
-            t.s("Direct3D 12 ray traces only with Microsoft's dxcompiler.dll (DirectX Shader Compiler 1.8.2502 or later, from its GitHub releases, bin\\x64) beside openmetalcrush.exe. Or pick Vulkan in Graphics API")
-        } else {
-            t.s("This graphics card or its driver cannot ray trace for the game")
-        };
-        if toggle_enabled(ui, &t.s("Ray-traced shadows"), &mut self.draft.rt_shadows, rt_card, Some(&rt_hint)) && self.draft.rt_shadows && !rt_now {
-            self.alert = Some(t.s("Restart the game to use ray-traced shadows"));
-        }
-        // Ambient occlusion rides on the ray-traced shadows' structures: offered only with them.
-        let ao_hint = t.s("With Ray-traced shadows: the light from the sky darkened where things stand close, under and between the trucks, in their wheel wells and where walls meet the ground. Costs more rays. Not in OpenMTM2. From the next race");
-        toggle_enabled(ui, &t.s("Ray-traced ambient occlusion"), &mut self.draft.rt_ao, rt_card && self.draft.rt_shadows, Some(&ao_hint));
-        // One bounce of light and traced reflections read the surfaces the rays hit, from the same structures.
-        let gi_hint = t.s("With Ray-traced shadows: sunlight bounced once off what is near, so a lit wall or the ground tints what faces it and a shaded side is not left flat. Costs many more rays. Not in OpenMTM2. From the next race");
-        toggle_enabled(ui, &t.s("Ray-traced global illumination"), &mut self.draft.rt_gi, rt_card && self.draft.rt_shadows, Some(&gi_hint));
-        let reflect_hint = t.s("With Ray-traced shadows: glossy paint, shiny Community Patch 3 materials and rain puddles mirror the trucks and the world around them, not only the sky. Not in OpenMTM2. From the next race");
-        toggle_enabled(ui, &t.s("Ray-traced reflections"), &mut self.draft.rt_reflections, rt_card && self.draft.rt_shadows, Some(&reflect_hint));
-        let vehicle_hint = t.s("Hard ray-traced shadows from vehicle headlights, rear lights and reverse lights. Independent of sun shadows; needs Smooth textures and active vehicle lights. From the next race (restart if ray tracing was not enabled at startup)");
-        if toggle_enabled(ui, &t.s("Ray-traced vehicle lights"), &mut self.draft.rt_vehicle_lights, rt_card, Some(&vehicle_hint)) && self.draft.rt_vehicle_lights && !rt_now {
-            self.alert = Some(t.s("Restart the game to use ray-traced vehicle lights"));
+        let rt = self.ray_tracing;
+        toggle_enabled(ui, &t.s("Ray-traced sun shadows"), &mut s.rt_shadows, rt, Some(&t.s("The sun's shadows traced as rays through the whole scene in place of shadow maps: sharp at any distance, cast by everything in every copy of the world and through the see-through parts of trees and fences. From the next race")));
+        toggle_enabled(ui, &t.s("Ray-traced reflections"), &mut s.rt_reflections, rt, Some(&t.s("Reflective water, Rain puddles, glossy paint and shiny Community Patch 3 materials mirror the trucks, scenery and ground as they are, also what is off the screen, in place of screen-space reflections. From the next race")));
+        toggle_enabled(ui, &t.s("Ray-traced ambient occlusion"), &mut s.rt_ambient_occlusion, rt, Some(&t.s("Contact shadows from short rays at each point in place of GTAO's estimate from the screen: under trucks, bridges and overhangs also where they are off the screen. From the next race")));
+        toggle_enabled(ui, &t.s("Ray-traced global illumination"), &mut s.rt_gi, rt, Some(&t.s("Sunlight bounced once off what is near, so a lit wall or the ground tints what faces it and a shaded side is not left flat. From the next race")));
+        toggle_enabled(ui, &t.s("Ray-traced lamp shadows"), &mut s.rt_lamp_shadows, rt, Some(&t.s("The headlights, the start gantry and the track lights cast shadows: their light on what they shine at and the trucks' beams in the air are cut where something stands in the way, and the beams show in a slight haze even on a clear night. Needs Truck lamps, or a weather that lights the lamps. From the next race")));
+        if !rt && self.rt_needs_dxc {
+            muted(ui, &t.s("Direct3D 12 ray traces only with Microsoft's dxcompiler.dll (DirectX Shader Compiler 1.8.2502 or later, from its GitHub releases, bin\\x64) beside openmetalcrush.exe. Or pick Vulkan in Graphics API"));
+        } else if !rt {
+            muted(ui, &t.s("Ray tracing needs a graphics card and driver that trace rays in hardware, through Vulkan or DirectX 12."));
         }
     }
 

@@ -583,20 +583,6 @@ pub struct Settings {
     /// the graphics backend has a pipeline cache (Vulkan).
     pub pipeline_cache: bool,
     pub graphics_api: GraphicsApi,
-    /// OMC only (user, 2026-12-07; not in OpenMTM2): the sun's shadows of solid things by ray queries where the graphics
-    /// card has them (omc-render rt_shadows.rs); the cut-outs keep the shadow maps. Off by default; from the next start.
-    pub rt_shadows: bool,
-    /// OMC only (user, 2026-12-07): with the ray-traced shadows, ambient occlusion by short rays (view.wgsl `rt_ao`). Off by
-    /// default.
-    pub rt_ao: bool,
-    /// OMC only (user, 2026-12-07): with the ray-traced shadows, one bounce of light off what is near (view.wgsl
-    /// `rt_bounce`). Off by default.
-    pub rt_gi: bool,
-    /// OMC only (user, 2026-12-07): with the ray-traced shadows, what glossy paint, Community Patch 3's shiny materials and
-    /// rain puddles mirror traced against the world (view.wgsl `rt_reflect`). Off by default.
-    pub rt_reflections: bool,
-    /// Independent hard shadows from vehicle light pools; off by default.
-    pub rt_vehicle_lights: bool,
     /// OMC desktop graphics additions (not in OpenMTM2): GTAO screen-space ambient occlusion, screen-space reflections
     /// for reflective water and rain puddles, temporal upscaling (TAAU) with per-object motion vectors and native
     /// history accumulation, and RCAS sharpening intensity (0 to 100 percent).
@@ -604,6 +590,16 @@ pub struct Settings {
     pub screen_space_reflections: bool,
     pub taau: bool,
     pub sharpness: u32,
+    /// OMC desktop graphics additions (not in OpenMTM2), on graphics cards with hardware ray tracing: the sun's shadow,
+    /// the reflections on water, puddles, glossy paint and shiny materials, the ambient occlusion, one-bounce global
+    /// illumination and the lamps' shadows by rays (omc-render rt.rs, docs/RAY_TRACING.md). Each is off by default and
+    /// takes effect from the next race.
+    pub rt_shadows: bool,
+    pub rt_reflections: bool,
+    #[serde(alias = "rtAo")]
+    pub rt_ambient_occlusion: bool,
+    pub rt_gi: bool,
+    pub rt_lamp_shadows: bool,
     pub texture_size: u32,
     pub draw_cells: u32,
     pub backdrops: bool,
@@ -805,15 +801,15 @@ impl Default for Settings {
             occlusion_culling: true,
             pipeline_cache: true,
             graphics_api: GraphicsApi::Auto,
-            rt_shadows: false,
-            rt_ao: false,
-            rt_gi: false,
-            rt_reflections: false,
-            rt_vehicle_lights: false,
             ambient_occlusion: false,
             screen_space_reflections: false,
             taau: false,
             sharpness: 50,
+            rt_shadows: false,
+            rt_reflections: false,
+            rt_ambient_occlusion: false,
+            rt_gi: false,
+            rt_lamp_shadows: false,
             texture_size: 2048,
             draw_cells: 128,
             backdrops: false,
@@ -945,6 +941,14 @@ pub fn migrate_map(stored: &mut Map<String, Value>) {
     }
     stored.remove("films");
     stored.remove("copyFilms");
+    // OMC 0.8.0's Ray-traced vehicle lights (shadows from the trucks' light pools) are the lamps' shadows here
+    // (docs/RAY_TRACING.md), which shadow every ground light. A save that has none takes them from it; the old key stays
+    // in `extra`, untouched.
+    if !stored.contains_key("rtLampShadows") {
+        if let Some(v) = stored.get("rtVehicleLights").filter(|v| v.is_boolean()).cloned() {
+            stored.insert("rtLampShadows".into(), v);
+        }
+    }
     if !stored.get("aa").and_then(Value::as_str).is_some_and(|id| AaChoice::parse(id).is_some()) {
         stored.remove("aa");
     }
@@ -1275,6 +1279,18 @@ mod tests {
         let second = Settings::from_json(&later.to_json());
         assert_eq!(second.look, Look::Classic);
         assert!(!second.show_hidden_tracks);
+    }
+
+    /// OMC 0.8.0's Ray-traced vehicle lights carry over as the lamps' shadows, unless the save has those; the old key is
+    /// kept as it was.
+    #[test]
+    fn vehicle_lights_from_0_8_0_become_the_lamps_shadows() {
+        let old = load(json!({ "version": SETTINGS_VERSION, "rtVehicleLights": true }));
+        assert!(old.rt_lamp_shadows);
+        assert_eq!(old.extra.get("rtVehicleLights"), Some(&Value::Bool(true)));
+        let both = load(json!({ "version": SETTINGS_VERSION, "rtVehicleLights": true, "rtLampShadows": false }));
+        assert!(!both.rt_lamp_shadows);
+        assert!(!load(json!({ "version": SETTINGS_VERSION })).rt_lamp_shadows);
     }
 
     #[test]

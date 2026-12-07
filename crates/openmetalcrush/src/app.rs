@@ -1039,7 +1039,7 @@ impl App {
         } else {
             omc_render::xr::XrMode::Off
         };
-        let (window, renderer) = open_window(&self.args, event_loop, filtered, self.shell.settings.pipeline_cache, self.shell.settings.rt_shadows || self.shell.settings.rt_vehicle_lights, Some(&first), xr, self.shell.settings.vr.render_scale)?;
+        let (window, renderer) = open_window(&self.args, event_loop, filtered, self.shell.settings.pipeline_cache, Some(&first), xr, self.shell.settings.vr.render_scale)?;
         self.load_times.stages.push(("window and GPU", clock.elapsed().as_secs_f64() * 1e3));
         self.attach(window, renderer)
     }
@@ -2726,7 +2726,6 @@ pub(crate) fn open_renderer_on_window(
     args: &Args,
     filtered: bool,
     shader_cache: bool,
-    ray_query: bool,
     first: Option<FirstVisuals>,
     xr: omc_render::xr::XrMode,
     xr_render_scale: f64,
@@ -2744,7 +2743,6 @@ pub(crate) fn open_renderer_on_window(
             draw_when_hidden: args.bench.is_some() || hidden,
             first: first.map(|f| f(&window, &omc_render::gpu_name().unwrap_or_default())),
             pipeline_cache: shader_cache.then_some(crate::storage::load_pipeline_cache as omc_render::pipeline_cache::CacheLoad),
-            ray_query: ray_query || args.rt_shadows,
             xr,
             xr_render_scale,
         },
@@ -2757,15 +2755,13 @@ pub(crate) fn open_renderer_on_window(
     Ok(renderer)
 }
 
-/// `shader_cache`: Options' Saved shader cache (`RenderOptions::pipeline_cache`); `ray_query`: Options' Ray-traced
-/// shadows (`RenderOptions::ray_query`).
+/// `shader_cache`: Options' Saved shader cache (`RenderOptions::pipeline_cache`).
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn open_window(
     args: &Args,
     event_loop: &ActiveEventLoop,
     filtered: bool,
     shader_cache: bool,
-    ray_query: bool,
     first: Option<FirstVisuals>,
     xr: omc_render::xr::XrMode,
     xr_render_scale: f64,
@@ -2802,7 +2798,7 @@ pub(crate) fn open_window(
     if !hidden {
         window.focus_window();
     }
-    let renderer = open_renderer_on_window(window.clone(), args, filtered, shader_cache, ray_query, first, xr, xr_render_scale)?;
+    let renderer = open_renderer_on_window(window.clone(), args, filtered, shader_cache, first, xr, xr_render_scale)?;
     Ok((window, renderer))
 }
 

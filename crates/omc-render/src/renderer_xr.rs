@@ -327,6 +327,9 @@ impl Renderer {
                 [b[0], b[1], b[2], 0.0]
             },
             tint: [light_tint[0], light_tint[1], light_tint[2], 0.0],
+            // The headset traces no rays (renderer.rs `traces`).
+            rt: [0.0; 4],
+            pool_owner: [[0.0; 4]; POOL_LIGHTS],
         };
 
         // Weather & ground updates once from the cyclops mid-eye (docs/VR.md "The ground's points, and the fog").

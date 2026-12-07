@@ -2,9 +2,12 @@
 // lights of light.wgsl, the linear haze. WORLD_COPIES draws each instance in the nine copies of the world; without it
 // (the trucks) once, where the app put it. NATURAL_LIGHT (light.wgsl) and GLOSS (gloss.wgsl) are Phase 5's switches;
 // without them this is the Off preset's picture.
-#import omc::view::{view, fog_mix, view_depth, sun_shadow, ambient_occlusion, bounced_light, reflected_light}
+#import omc::view::{view, fog_mix, view_depth, sun_shadow_of}
 #import omc::light::{lambert_foliage, tone}
 #import omc::gloss::{gloss_round, shine}
+#ifdef RT_REFLECTIONS
+#import omc::rt_shade::rt_seen
+#endif
 #ifdef VOLUMETRIC
 // Volumetric weather: the fog as a volume (fog.wgsl, render/atmosphere.js).
 #import omc::fog::{fog_volume, fog_backdrop, fog_dissolve}
@@ -427,14 +430,17 @@ fn fs_main(in: VertexOut, @builtin(front_facing) front: bool) -> @location(0) ve
         // shadow is cast by a copy held square to the sun, which crosses the card down its middle and would darken the
         // half of it behind.
         var shadow = 1.0;
-        // OMC's ray-traced ambient occlusion on the light with no direction (1 without it).
         var occlusion = 1.0;
 #ifndef BACKDROP
-        if (dot(n, view.sun.xyz) > 0.0 || foliage > 0.0) && (in.inst_flags & 3u) == 0u {
-            shadow = sun_shadow(in.world, normalize(in.normal), in.depth);
-        }
-        if (in.inst_flags & 2u) == 0u {
-            occlusion = ambient_occlusion(in.world, n, in.depth);
+#ifdef RT_SHADOWS
+        // OMC: with the ray-traced sun a camera-facing card takes the shadows of all but the cards, which stand turned to
+        // the sun in the scene the rays see (view.wgsl `sun_shadow_of`), so its own does not cross it.
+        let no_sun = 2u;
+#else
+        let no_sun = 3u;
+#endif
+        if (dot(n, view.sun.xyz) > 0.0 || foliage > 0.0) && (in.inst_flags & no_sun) == 0u {
+            shadow = sun_shadow_of(in.world, normalize(in.normal), in.depth, (in.inst_flags & 1u) != 0u);
         }
         // OMC's wet and dirty trucks: what a truck's part keeps of the sky where it shades itself (1 elsewhere).
         occlusion *= grime_occlusion;
@@ -463,12 +469,6 @@ fn fs_main(in: VertexOut, @builtin(front_facing) front: bool) -> @location(0) ve
         }
 #else
         rgb = lambert_foliage(albedo, n, shadow, foliage, occlusion);
-#endif
-#ifndef BACKDROP
-        // OMC's ray-traced global illumination: the light bounced off what is near (none without it).
-        if (in.inst_flags & 2u) == 0u {
-            rgb += albedo * bounced_light(in.world, n, in.depth);
-        }
 #endif
 #ifdef POOLS
         rgb += albedo * pools_light(in.world, n) / 3.14159265;
@@ -503,8 +503,11 @@ fn fs_main(in: VertexOut, @builtin(front_facing) front: bool) -> @location(0) ve
         if reflectivity > 0.0 {
             let r = reflect(normalize(in.world - view.eye.xyz), n);
             let at = vec2<f32>(atan2(r.z, r.x) / (2.0 * CP3_PI) + 0.5, asin(clamp(r.y, -1.0, 1.0)) / CP3_PI + 0.5);
-            // OMC's traced reflections mirror what stands in the way of the sky (the sky alone without them).
-            let env = reflected_light(in.world, n, r, textureSampleLevel(cp3_sky, cp3_sky_sampler, at, 0, 0.0).rgb, in.depth);
+            var env = textureSampleLevel(cp3_sky, cp3_sky_sampler, at, 0, 0.0).rgb;
+#ifdef RT_REFLECTIONS
+            let rt_hit = rt_seen(in.world + n * 0.06, r, 4000.0, 0.0, in.clip.xy);
+            env = mix(env, rt_hit.rgb, rt_hit.a);
+#endif
             rgb = mix(rgb, env, cp3_strength * reflectivity * fres);
         }
 #endif

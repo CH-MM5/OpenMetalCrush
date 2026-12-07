@@ -26,6 +26,17 @@ struct Post {
     proj: mat4x4<f32>,
     extra: vec4<f32>,
     out_texel: vec4<f32>,
+    // Half-resolution temporal 1-bounce global illumination lighting (rtgi.wgsl):
+    // gi_sun: xyz unit direction to sun, w shadow strength;
+    // gi_sun_light: rgb sun radiance (without Natural light the classic sun in the track's tint), w 1 if Natural light
+    // else 0;
+    // gi_sky: rgb sky hemisphere light, w classic unlit ground brightness (view.light.w);
+    // gi_ground: rgb ground hemisphere light (without Natural light the classic ambient in the track's tint), w classic
+    // sun strength.
+    gi_sun: vec4<f32>,
+    gi_sun_light: vec4<f32>,
+    gi_sky: vec4<f32>,
+    gi_ground: vec4<f32>,
 };
 
 // One pass's own numbers (a blur's size and direction and its weights, the composite's factors).

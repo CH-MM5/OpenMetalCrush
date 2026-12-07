@@ -80,11 +80,6 @@ pub trait PanelHost {
     fn tournament_ai_speed(&self) -> Option<f64> {
         None
     }
-    /// Ray-traced shadows (OMC only): whether the graphics card has ray queries, and whether this run's renderer was
-    /// started with them.
-    fn ray_query(&self) -> (bool, bool) {
-        (false, false)
-    }
     /// Ray tracing is off because Direct3D 12 draws without dxcompiler.dll beside the exe (Options' hint).
     fn rt_needs_dxc(&self) -> bool {
         false
@@ -117,6 +112,11 @@ pub trait PanelHost {
     }
     /// Whether the game is currently presenting in VR.
     fn vr_active(&self) -> bool {
+        false
+    }
+    /// Whether the graphics card traces rays (OpenMetalCrush's ray tracing, docs/RAY_TRACING.md): its switches are greyed
+    /// out without.
+    fn ray_tracing_available(&self) -> bool {
         false
     }
 }

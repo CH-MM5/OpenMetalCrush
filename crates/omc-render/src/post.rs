@@ -18,7 +18,7 @@
 
 use crate::aa::{Taa, TaaFrame};
 use crate::lens::{bloom_factors, gaussian, glow_sizes, lens_numbers, GLOW_RADIUS, GLOW_STRENGTH, KERNELS, MIPS};
-use crate::shader::{Shaders, BLIT, FXAA, GTAO, LENS, RCAS, SMAA, TAA};
+use crate::shader::{Shaders, BLIT, FXAA, GTAO, LENS, RCAS, RTGI, SMAA, TAA};
 use crate::visuals::RenderVisuals;
 use bytemuck::{Pod, Zeroable};
 use glam::Mat4;
@@ -48,6 +48,10 @@ pub enum PostPass {
     Gtao,
     /// Full-resolution depth-aware bilateral GTAO apply (`gtao.wgsl` `fs_gtao_apply`).
     GtaoApply,
+    /// Half-resolution temporal one-bounce global illumination (`rtgi.wgsl` `fs_rtgi`).
+    Rtgi,
+    /// Full-resolution depth-aware bilateral RTGI apply (`rtgi.wgsl` `fs_rtgi_apply`).
+    RtgiApply,
     /// TAA / TAAU resolve pass (aa.js `settle`, `taa.wgsl`).
     Taa,
     /// The glow's bright pass, each blur (`mip`, across then down) and the composite (UnrealBloomPass).
@@ -77,6 +81,10 @@ pub struct Chain {
     pub taau: bool,
     /// Ground-Truth Ambient Occlusion.
     pub gtao: bool,
+    /// The ambient occlusion by rays (rt.rs, gtao.wgsl `fs_rtao`) in GTAO's half-resolution pass, applied as GTAO's.
+    pub rtao: bool,
+    /// Half-resolution temporal one-bounce global illumination by rays (rt.rs, rtgi.wgsl).
+    pub rtgi: bool,
     /// Screen-Space Reflections require readable scene color and depth.
     pub ssr: bool,
     /// RCAS sharpening pass after TAAU.
@@ -100,7 +108,9 @@ impl Chain {
             samples: if v.aa == AaChoice::Msaa && !taau { samples } else { 1 },
             taa: v.aa == AaChoice::Taa || taau,
             taau,
-            gtao: v.gtao,
+            gtao: v.gtao || v.rt.ambient_occlusion,
+            rtao: v.rt.ambient_occlusion,
+            rtgi: v.rt.gi,
             ssr: v.ssr,
             rcas: taau && v.sharpness > 0.0,
             spatial: if taau {
@@ -118,16 +128,21 @@ impl Chain {
 
     /// The world is drawn straight onto the window, as before: no pass, no picture of its own.
     pub fn direct(&self) -> bool {
-        !self.lens && self.samples == 1 && !self.taa && !self.gtao && !self.ssr && !self.rcas && self.spatial.is_none() && !self.scaled
+        !self.lens && self.samples == 1 && !self.taa && !self.gtao && !self.rtgi && !self.ssr && !self.rcas && self.spatial.is_none() && !self.scaled
     }
 
-    /// Whether the scene's depth texture is multisampled and read by post passes (GTAO with MSAA).
+    /// Whether the scene's depth texture is multisampled and read by post passes (GTAO or RTGI with MSAA).
     pub fn depth_ms(&self) -> bool {
-        self.samples > 1 && self.gtao
+        self.samples > 1 && (self.gtao || self.rtgi)
     }
 
     /// Whether another pass follows `GtaoApply` (so `GtaoApply` writes to an intermediate scene texture).
     fn has_after_gtao(&self) -> bool {
+        self.rtgi || self.taa || self.lens || self.spatial.is_some() || self.rcas
+    }
+
+    /// Whether another pass follows `RtgiApply` (so `RtgiApply` writes to an intermediate scene texture).
+    fn has_after_rtgi(&self) -> bool {
         self.taa || self.lens || self.spatial.is_some() || self.rcas
     }
 
@@ -146,6 +161,10 @@ impl Chain {
         if self.gtao {
             p.push(PostPass::Gtao);
             p.push(PostPass::GtaoApply);
+        }
+        if self.rtgi {
+            p.push(PostPass::Rtgi);
+            p.push(PostPass::RtgiApply);
         }
         if self.taa {
             p.push(PostPass::Taa);
@@ -180,6 +199,21 @@ pub fn scene_size(size: [u32; 2], scale: f32) -> [u32; 2] {
     size.map(|v| ((v as f32 * s).round() as u32).max(1))
 }
 
+/// Scene lighting handed to half-resolution temporal RTGI (`Post::write`, rtgi.wgsl).
+#[derive(Clone, Copy, Default)]
+pub struct PostLight {
+    /// Unit sun direction (xyz) and shadow strength (w).
+    pub sun: [f32; 4],
+    /// Sun radiance (rgb; without Natural light the classic sun in the track's tint) and Natural light flag (w: 1.0 or
+    /// 0.0).
+    pub sun_light: [f32; 4],
+    /// Sky hemisphere light (rgb) and classic unlit ground brightness (w).
+    pub sky: [f32; 4],
+    /// Ground hemisphere light (rgb; without Natural light the classic ambient in the track's tint) and classic sun
+    /// strength (w).
+    pub ground: [f32; 4],
+}
+
 /// The frame's numbers every pass reads (post.wgsl `Post`).
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
@@ -195,6 +229,10 @@ pub struct PostUniform {
     pub proj: [f32; 16],
     pub extra: [f32; 4],
     pub out_texel: [f32; 4],
+    pub gi_sun: [f32; 4],
+    pub gi_sun_light: [f32; 4],
+    pub gi_sky: [f32; 4],
+    pub gi_ground: [f32; 4],
 }
 
 /// A pass's own numbers (post.wgsl `Stage`).
@@ -256,6 +294,11 @@ struct Targets {
     ao_half: Option<Picture>,
     /// Scene color after GTAO modulation when further passes follow.
     ao_out: Option<Picture>,
+    /// Half-resolution temporal RTGI history (`Rgba16Float`: gi_rgb, frames) and linear depth (`Rg16Float`).
+    gi_hist: Option<[Picture; 2]>,
+    gi_depth: Option<[Picture; 2]>,
+    /// Scene color after RTGI apply when further passes follow.
+    gi_out: Option<Picture>,
     /// The smaller picture the last pass writes, then stretched (`scaled && !taau`).
     picture: Option<Picture>,
     /// The encoded picture the lens's final pass (or TAAU without lens) writes for FXAA, SMAA or RCAS.
@@ -304,8 +347,12 @@ pub struct Post {
     pub under: f32,
     /// RCAS sharpening strength (0.0 to 1.0) when `chain.rcas` is on.
     pub sharpness: f32,
-    /// Frame counter for GTAO temporal noise rotation.
+    /// Frame counter for GTAO / RTGI temporal noise rotation.
     frame: u32,
+    /// Ping-pong slot for temporal RTGI history when TAA is off.
+    gi_slot: usize,
+    /// Previous frame's unjittered `(view_proj, view)` for RTGI reprojection when TAA is off.
+    prev_cam: Option<(Mat4, Mat4)>,
 }
 
 /// Where the world's pass and the lamps' pass draw.
@@ -315,8 +362,11 @@ pub struct Attach<'a> {
 }
 
 impl Post {
-    /// The chain's pipelines (`createScenery`'s `aa` and `lens`), `tone` with Natural light.
-    pub fn new(d: &wgpu::Device, q: &wgpu::Queue, shaders: &mut Shaders, chain: Chain, surface: wgpu::TextureFormat, tone: bool, sharpness: f32) -> Result<Post, String> {
+    /// The chain's pipelines (`createScenery`'s `aa` and `lens`), `tone` with Natural light. `rays` is the ray-traced
+    /// ambient occlusion's group 1 (rt.rs `post_layout`), where the device traces rays.
+    #[allow(clippy::too_many_arguments)]
+    pub fn new(d: &wgpu::Device, q: &wgpu::Queue, shaders: &mut Shaders, chain: Chain, surface: wgpu::TextureFormat, tone: bool, sharpness: f32, rays: Option<&wgpu::BindGroupLayout>) -> Result<Post, String> {
+        let chain = Chain { rtao: chain.rtao && rays.is_some(), rtgi: chain.rtgi && rays.is_some(), ..chain };
         let passes = chain.passes();
         let depth_ms = chain.depth_ms();
         let tex_entry = |binding: u32| wgpu::BindGroupLayoutEntry {
@@ -346,6 +396,8 @@ impl Post {
         });
         let layout = d.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some("post"), entries: &entries });
         let pl = d.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("post"), bind_group_layouts: &[Some(&layout)], immediate_size: 0 });
+        // The ray-traced post passes' layout (RTAO and RTGI), their rays in group 1.
+        let rt_pl = rays.filter(|_| chain.rtao || chain.rtgi).map(|r| d.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("post: rays"), bind_group_layouts: &[Some(&layout), Some(r)], immediate_size: 0 }));
         let gamma = surface.remove_srgb_suffix();
         let scene_fmt = chain.scene_format(surface);
         let mut modules: Vec<(&str, Vec<&str>, wgpu::ShaderModule)> = Vec::new();
@@ -361,8 +413,11 @@ impl Post {
         let mut jobs: Vec<(PostPass, wgpu::ShaderModule, &'static str, Vec<wgpu::TextureFormat>)> = Vec::new();
         for &pass in &passes {
             let (src, defs, entry, formats): (_, &[&'static str], _, Vec<wgpu::TextureFormat>) = match pass {
+                PostPass::Gtao if chain.rtao => (GTAO, if depth_ms { &["DEPTH_MS", "RTAO", "RT_IN_POST"] } else { &["RTAO", "RT_IN_POST"] }, "fs_rtao", vec![RG16F]),
                 PostPass::Gtao => (GTAO, if depth_ms { &["DEPTH_MS"] } else { &[] }, "fs_gtao", vec![RG16F]),
                 PostPass::GtaoApply => (GTAO, if depth_ms { &["DEPTH_MS"] } else { &[] }, "fs_gtao_apply", vec![scene_fmt]),
+                PostPass::Rtgi => (RTGI, if depth_ms { &["DEPTH_MS", "RTGI", "RT_IN_POST"] } else { &["RTGI", "RT_IN_POST"] }, "fs_rtgi", vec![HDR, RG16F]),
+                PostPass::RtgiApply => (RTGI, if depth_ms { &["DEPTH_MS"] } else { &[] }, "fs_rtgi_apply", vec![scene_fmt]),
                 PostPass::Taa if chain.lens && chain.taau => (TAA, &["TAAU"], "fs_main", vec![HDR]),
                 PostPass::Taa if chain.taau => (TAA, &["TAAU", "TAA_OUT"], "fs_main", vec![HDR, surface]),
                 PostPass::Taa if chain.lens => (TAA, &[], "fs_main", vec![HDR]),
@@ -387,7 +442,11 @@ impl Post {
             let targets: Vec<Option<wgpu::ColorTargetState>> = formats.iter().map(|&format| Some(wgpu::ColorTargetState { format, blend: None, write_mask: wgpu::ColorWrites::ALL })).collect();
             let pipe = d.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some("post"),
-                layout: Some(&pl),
+                layout: Some(match (&pass, &rt_pl) {
+                    (PostPass::Gtao, Some(rt)) if chain.rtao => rt,
+                    (PostPass::Rtgi, Some(rt)) if chain.rtgi => rt,
+                    _ => &pl,
+                }),
                 vertex: wgpu::VertexState { module: &m, entry_point: Some("vs_main"), compilation_options: Default::default(), buffers: &[] },
                 primitive: Default::default(),
                 depth_stencil: None,
@@ -449,7 +508,7 @@ impl Post {
             post_buf: buffer("post", std::mem::size_of::<PostUniform>() as u64),
             stage_buf: buffer("post stages", STAGES * STAGE_STRIDE),
         };
-        Ok(Post { chain, passes, surface, pipes, targets: None, taa: Taa::default(), dense: 1.0, tone, depth_read: false, under: 0.0, sharpness, frame: 0 })
+        Ok(Post { chain, passes, surface, pipes, targets: None, taa: Taa::default(), dense: 1.0, tone, depth_read: false, under: 0.0, sharpness, frame: 0, gi_slot: 0, prev_cam: None })
     }
 
     /// The scene's pictures for a scene of `size` and window of `output_size`, `dense` the pixels a point for the glow;
@@ -460,12 +519,13 @@ impl Post {
         }
         self.dense = dense;
         self.taa.reset();
+        self.prev_cam = None;
         let c = self.chain;
         let format = c.scene_format(self.surface);
         let post_size = if c.taau { output_size } else { size };
         let read_color = c.samples == 1;
         let color = picture(d, "scene", size, format, c.samples, read_color);
-        let needs_resolved = c.samples > 1 && (c.lens || c.gtao || c.ssr);
+        let needs_resolved = c.samples > 1 && (c.lens || c.gtao || c.rtgi || c.ssr);
         let resolved = needs_resolved.then(|| picture(d, "scene resolved", size, format, 1, true));
         let depth = d
             .create_texture(&wgpu::TextureDescriptor {
@@ -475,13 +535,17 @@ impl Post {
                 sample_count: c.samples,
                 dimension: wgpu::TextureDimension::D2,
                 format: DEPTH,
-                usage: wgpu::TextureUsages::RENDER_ATTACHMENT | if c.taa || c.gtao || c.ssr || self.depth_read { wgpu::TextureUsages::TEXTURE_BINDING } else { wgpu::TextureUsages::empty() },
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT | if c.taa || c.gtao || c.rtgi || c.ssr || self.depth_read { wgpu::TextureUsages::TEXTURE_BINDING } else { wgpu::TextureUsages::empty() },
                 view_formats: &[],
             })
             .create_view(&Default::default());
         let motion = c.taau.then(|| picture(d, "motion vectors", size, RG16F, 1, true));
-        let ao_half = c.gtao.then(|| picture(d, "gtao half", [size[0].div_ceil(2), size[1].div_ceil(2)], RG16F, 1, true));
+        let half = [size[0].div_ceil(2), size[1].div_ceil(2)];
+        let ao_half = c.gtao.then(|| picture(d, "gtao half", half, RG16F, 1, true));
         let ao_out = (c.gtao && c.has_after_gtao()).then(|| picture(d, "gtao scene", size, format, 1, true));
+        let gi_hist = c.rtgi.then(|| [picture(d, "rtgi half", half, HDR, 1, true), picture(d, "rtgi half", half, HDR, 1, true)]);
+        let gi_depth = c.rtgi.then(|| [picture(d, "rtgi depth", half, RG16F, 1, true), picture(d, "rtgi depth", half, RG16F, 1, true)]);
+        let gi_out = (c.rtgi && c.has_after_rtgi()).then(|| picture(d, "rtgi scene", size, format, 1, true));
         let pic = (c.scaled && !c.taau).then(|| picture(d, "picture", size, self.surface, 1, true));
         let needs_encoded = (c.lens && (c.spatial.is_some() || c.rcas)) || (!c.lens && c.taa && c.rcas);
         let encoded = needs_encoded.then(|| picture(d, "encoded", post_size, self.surface, 1, true));
@@ -515,13 +579,14 @@ impl Post {
         }
         q.write_buffer(&self.pipes.stage_buf, 0, &stages);
 
-        // The bind groups: what each pass reads, for each of TAA's steady pictures being written.
+        // The bind groups: what each pass reads, for each of the two ping-pong history slots being written.
         let p = &self.pipes;
         let scene_pic = resolved.as_ref().unwrap_or(&color);
         let after_ao_pic = ao_out.as_ref().unwrap_or(scene_pic);
+        let after_gi_pic = gi_out.as_ref().unwrap_or(after_ao_pic);
         let group = |pass: PostPass, written: usize| {
             let steady = history.as_ref().map(|h| &h[written].view);
-            let lit = steady.unwrap_or(&after_ao_pic.view);
+            let lit = steady.unwrap_or(&after_gi_pic.view);
             let mut t: [&wgpu::TextureView; 6] = [&p.blank; 6];
             let mut depth_view = &p.blank_depth;
             match pass {
@@ -533,8 +598,22 @@ impl Post {
                     t[1] = &ao_half.as_ref().expect("GTAO half").view;
                     depth_view = &depth;
                 }
-                PostPass::Taa => {
+                PostPass::Rtgi => {
+                    t[0] = &gi_hist.as_ref().expect("RTGI history")[1 - written].view;
+                    t[1] = &gi_depth.as_ref().expect("RTGI depth")[1 - written].view;
+                    if let Some(m) = motion.as_ref() {
+                        t[2] = &m.view;
+                    }
+                    depth_view = &depth;
+                }
+                PostPass::RtgiApply => {
                     t[0] = &after_ao_pic.view;
+                    t[1] = &gi_hist.as_ref().expect("RTGI history")[written].view;
+                    t[2] = &gi_depth.as_ref().expect("RTGI depth")[written].view;
+                    depth_view = &depth;
+                }
+                PostPass::Taa => {
+                    t[0] = &after_gi_pic.view;
                     t[1] = &history.as_ref().expect("TAA's pictures")[1 - written].view;
                     if let Some(m) = motion.as_ref() {
                         t[2] = &m.view;
@@ -560,7 +639,7 @@ impl Post {
                     t = [v(0), v(1), &p.blank, v(2), v(3), v(4)];
                 }
                 PostPass::Fxaa | PostPass::SmaaEdges | PostPass::SmaaBlend => {
-                    t[0] = encoded.as_ref().map(|e| &e.gamma).unwrap_or(&after_ao_pic.gamma);
+                    t[0] = encoded.as_ref().map(|e| &e.gamma).unwrap_or(&after_gi_pic.gamma);
                     if pass == PostPass::SmaaBlend {
                         t[1] = &weights.as_ref().expect("SMAA's weights").view;
                     }
@@ -574,7 +653,7 @@ impl Post {
                     t[0] = &encoded.as_ref().expect("RCAS encoded input").gamma;
                 }
                 PostPass::Blit => {
-                    t[0] = pic.as_ref().map(|p| &p.gamma).unwrap_or(&after_ao_pic.gamma);
+                    t[0] = pic.as_ref().map(|p| &p.gamma).unwrap_or(&after_gi_pic.gamma);
                 }
             }
             let slot = stage_slot(pass) * STAGE_STRIDE;
@@ -594,7 +673,7 @@ impl Post {
             d.create_bind_group(&wgpu::BindGroupDescriptor { label: Some("post"), layout: &p.layout, entries: &e })
         };
         let groups = self.passes.iter().map(|&pass| (pass, [group(pass, 0), group(pass, 1)])).collect();
-        self.targets = Some(Targets { size, output_size, color, resolved, depth, motion, ao_half, ao_out, picture: pic, encoded, history, bright, blur, edges, weights, groups });
+        self.targets = Some(Targets { size, output_size, color, resolved, depth, motion, ao_half, ao_out, gi_hist, gi_depth, gi_out, picture: pic, encoded, history, bright, blur, edges, weights, groups });
     }
 
     /// The scene's depth is read as a texture by the particles (renderer_particles.rs): the pictures are made again.
@@ -653,16 +732,34 @@ impl Post {
 
     /// The frame's numbers (`settle`'s, the lens's, GTAO's, TAAU/RCAS's): `proj` the current projection, `taa` TAA's
     /// matrices this frame, `motion_valid` whether the dynamic motion vector target holds this frame's velocities.
-    pub fn write(&mut self, q: &wgpu::Queue, proj: Mat4, taa: Option<TaaFrame>, motion_valid: bool) {
+    /// `view` is the camera's, for the ray-traced ambient occlusion's points in the world (`cam_world`) where TAA does
+    /// not give it.
+    pub fn write(&mut self, q: &wgpu::Queue, proj: Mat4, view: Mat4, taa: Option<TaaFrame>, motion_valid: bool, light: PostLight) {
         self.frame = self.frame.wrapping_add(1);
+        if !self.chain.taa {
+            self.gi_slot = 1 - self.gi_slot;
+        }
         let size = self.size();
         let out_size = self.output_size();
         let [glow_from, glow_width, corners, brightest] = lens_numbers();
         let clean = self.chain.lens && !self.chain.taa;
         let taa_clean = self.chain.lens;
-        let f = taa.unwrap_or(TaaFrame { inv_proj: proj.inverse(), cam_world: Mat4::IDENTITY, prev_view_proj: Mat4::IDENTITY, prev_view: Mat4::IDENTITY, keep: 0.0 });
+        let f = match taa {
+            Some(tf) => {
+                self.prev_cam = Some((proj * view, view));
+                tf
+            }
+            None => {
+                let (prev_view_proj, prev_view, keep) = match self.prev_cam {
+                    Some((vp, v)) => (vp, v, 1.0),
+                    None => (Mat4::IDENTITY, Mat4::IDENTITY, 0.0),
+                };
+                self.prev_cam = Some((proj * view, view));
+                TaaFrame { inv_proj: proj.inverse(), cam_world: view.inverse(), prev_view_proj, prev_view, keep }
+            }
+        };
         let render_scale = (size[0] as f32 / out_size[0].max(1) as f32).clamp(0.25, 1.0);
-        let temporal_frame = if self.chain.taa { (self.frame % 64) as f32 } else { 0.0 };
+        let temporal_frame = if self.chain.taa || self.chain.rtgi { (self.frame % 64) as f32 } else { 0.0 };
         let u = PostUniform {
             // The TAA pass cleans the raw scene through the lens; the lens's passes clean it where TAA has not.
             flags: [if self.chain.taa { taa_clean as u32 as f32 } else { clean as u32 as f32 }, self.tone as u32 as f32, corners, brightest],
@@ -676,15 +773,20 @@ impl Post {
             proj: proj.to_cols_array(),
             extra: [self.sharpness, render_scale, temporal_frame, if motion_valid { 1.0 } else { 0.0 }],
             out_texel: [1.0 / out_size[0] as f32, 1.0 / out_size[1] as f32, out_size[0] as f32, out_size[1] as f32],
+            gi_sun: light.sun,
+            gi_sun_light: light.sun_light,
+            gi_sky: light.sky,
+            gi_ground: light.ground,
         };
         q.write_buffer(&self.pipes.post_buf, 0, bytemuck::bytes_of(&u));
     }
 
     /// The passes, in order, into `out` (`out_gamma` without the encoding): the window's picture. Returns the draws.
-    pub fn run(&self, encoder: &mut wgpu::CommandEncoder, out: &wgpu::TextureView, out_gamma: &wgpu::TextureView, timer: Option<&crate::timing::GpuTimer>) -> u32 {
+    /// `rays` is the ray-traced passes' group 1 (rt.rs), for a chain with RTAO or RTGI.
+    pub fn run(&self, encoder: &mut wgpu::CommandEncoder, out: &wgpu::TextureView, out_gamma: &wgpu::TextureView, timer: Option<&crate::timing::GpuTimer>, rays: Option<&wgpu::BindGroup>) -> u32 {
         let Some(t) = self.targets.as_ref() else { return 0 };
-        let written = self.taa.slot;
         let c = self.chain;
+        let written = if c.taa { self.taa.slot } else { self.gi_slot };
         let mut draws = 0;
         for (pass, groups) in &t.groups {
             let pipe = self.pipes.pipes.iter().find(|(p, _)| std::mem::discriminant(p) == std::mem::discriminant(pass)).map(|(_, p)| p).expect("the pass's pipeline");
@@ -698,6 +800,11 @@ impl Post {
             match pass {
                 PostPass::Gtao => colour.push(&t.ao_half.as_ref().expect("GTAO half").view),
                 PostPass::GtaoApply => colour.push(t.ao_out.as_ref().map(|a| &a.view).unwrap_or_else(|| screen(false))),
+                PostPass::Rtgi => {
+                    colour.push(&t.gi_hist.as_ref().expect("RTGI history")[written].view);
+                    colour.push(&t.gi_depth.as_ref().expect("RTGI depth")[written].view);
+                }
+                PostPass::RtgiApply => colour.push(t.gi_out.as_ref().map(|g| &g.view).unwrap_or_else(|| screen(false))),
                 PostPass::Taa => {
                     colour.push(&t.history.as_ref().expect("TAA's pictures")[written].view);
                     if !c.lens {
@@ -723,7 +830,11 @@ impl Post {
                         resolve_target: None,
                         // Every point is written (SMAA's edges where there are any: the rest must start clear), so a clear costs
                         // the least on a tiled chip.
-                        ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT), store: wgpu::StoreOp::Store },
+                        // The occlusion's picture starts open (1, far), so a pass with nothing drawn shuts nothing off.
+                        ops: wgpu::Operations {
+                            load: wgpu::LoadOp::Clear(if matches!(pass, PostPass::Gtao) { wgpu::Color { r: 1.0, g: 1.0e4, b: 0.0, a: 1.0 } } else { wgpu::Color::TRANSPARENT }),
+                            store: wgpu::StoreOp::Store,
+                        },
                     })
                 })
                 .collect();
@@ -737,6 +848,10 @@ impl Post {
             });
             rp.set_pipeline(pipe);
             rp.set_bind_group(0, &groups[written], &[]);
+            if (c.rtao && matches!(pass, PostPass::Gtao)) || (c.rtgi && matches!(pass, PostPass::Rtgi)) {
+                let Some(r) = rays else { continue };
+                rp.set_bind_group(1, r, &[]);
+            }
             rp.draw(0..3, 0..1);
             draws += 1;
         }
@@ -751,6 +866,18 @@ mod tests {
 
     fn chain(s: Settings) -> Chain {
         Chain::new(&RenderVisuals::from_settings(&s, true), [1920, 1080], |_, _| true, wgpu::TextureFormat::Bgra8UnormSrgb)
+    }
+
+    /// The ambient occlusion by rays runs in GTAO's passes, in their place.
+    #[test]
+    fn ray_traced_occlusion_takes_gtaos_passes() {
+        let rt = chain(Settings { aa: AaChoice::Off, rt_ambient_occlusion: true, ..Default::default() });
+        assert!(rt.gtao && rt.rtao && !rt.direct());
+        assert_eq!(rt.passes(), [PostPass::Gtao, PostPass::GtaoApply]);
+        let both = chain(Settings { aa: AaChoice::Off, ambient_occlusion: true, rt_ambient_occlusion: true, ..Default::default() });
+        assert_eq!(both.passes(), [PostPass::Gtao, PostPass::GtaoApply]);
+        let plain = Chain::new(&RenderVisuals::from_settings(&Settings { aa: AaChoice::Off, rt_ambient_occlusion: true, ..Default::default() }, true).traced(false), [1920, 1080], |_, _| true, wgpu::TextureFormat::Bgra8UnormSrgb);
+        assert!(both.rtao && !plain.gtao && !plain.rtao && plain.direct());
     }
 
     #[test]
