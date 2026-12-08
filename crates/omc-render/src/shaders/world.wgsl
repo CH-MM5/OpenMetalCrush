@@ -25,6 +25,14 @@
 // `PipeKey::cp3`), so the game's own art keeps the Lambert above.
 #import omc::light::{sun_light, ambient_light}
 #endif
+#ifdef PBR
+// Physically based material layers (pbr.wgsl, docs/PBR_MATERIALS.md): Cook-Torrance GGX, automotive clearcoat,
+// mipmapped sky IBL, tangent-space normals, packed ORM+clearcoat maps, emissive maps and weather wetness.
+#import omc::pbr::{PbrSurface, pbr_perturb_normal, pbr_wet_surface, pbr_sun_light, pbr_indirect_light}
+#ifdef POOLS
+#import omc::pbr::pbr_pools_light
+#endif
+#endif
 
 struct Instance {
     model: mat4x4<f32>,
@@ -68,6 +76,45 @@ fn cp3_perturb(q0: vec3<f32>, q1: vec3<f32>, st0: vec2<f32>, st1: vec2<f32>, n: 
 }
 #endif
 
+#ifdef PBR
+struct PbrMatGpu {
+    // x: normal layer (0xFFFF none), y: orm+clearcoat layer (0xFFFF none), z: emissive layer (0xFFFF none),
+    // w: flags (bit 0 = emissive night only, bit 1 = cp3 shine mask in normal alpha, bit 2 = fresnel alpha)
+    maps: vec4<u32>,
+    // x: roughness, y: metallic, z: clearcoat, w: clearcoat_roughness
+    params0: vec4<f32>,
+    // x: normal_scale, y: ao_strength, z: f0_dielectric, w: emissive_strength
+    params1: vec4<f32>,
+    // x..z: emissive_color, w: wet_roughness
+    params2: vec4<f32>,
+    // x: wet_darken, y: fresnel_bias, z: fresnel_strength, w: env_boost
+    params3: vec4<f32>,
+};
+
+@group(2) @binding(0) var pbr_sky: texture_2d_array<f32>;
+@group(2) @binding(1) var pbr_sky_sampler: sampler;
+@group(2) @binding(2) var<storage, read> pbr_materials: array<PbrMatGpu>;
+
+const PBR_WORLD_PI: f32 = 3.14159265;
+
+// Samples the race sky (realistic round sky or painted dome) with roughness-based mip blur and ground bounce below
+// the horizon, scaled by `view.pbr.z` (weather and indoor environment strength).
+fn pbr_env_sample(way: vec3<f32>, roughness: f32) -> vec3<f32> {
+    let mip = clamp(roughness * 6.0, 0.0, 6.0);
+#ifdef REALISTIC_SKY
+    var sky_c = textureSampleLevel(pbr_sky, pbr_sky_sampler, sky_round_uv(way, mip), 0, mip).rgb;
+#else
+    let elevation = max(asin(clamp(way.y, 0.0, 1.0)), 0.05);
+    let around = atan2(way.x, -way.z) / (2.0 * PBR_WORLD_PI);
+    let uv = vec2<f32>(around * 4.0, (254.0 - 252.0 * clamp(elevation / 1.1780972, 0.0, 1.0)) / 256.0);
+    var sky_c = textureSampleLevel(pbr_sky, pbr_sky_sampler, uv, 0, mip).rgb;
+#endif
+    let ground_c = mix(view.ground_light.rgb, view.gloss_ground.rgb, 0.5) * 0.45;
+    let hemi = mix(ground_c, sky_c, smoothstep(-0.22, 0.08, way.y));
+    return hemi * view.pbr.z;
+}
+#endif
+
 struct VertexIn {
     @location(0) position: vec3<f32>,
     @location(1) uv: vec2<f32>,
@@ -79,6 +126,10 @@ struct VertexIn {
     @location(4) normal: vec3<f32>,
 #ifdef CP3
     // Community Patch 3's shading (renderer.rs `cp3_words`).
+    @location(5) ext: vec2<u32>,
+#endif
+#ifdef PBR
+    // PBR material table index in ext.x (renderer.rs `PbrMatGpu`).
     @location(5) ext: vec2<u32>,
 #endif
 };
@@ -107,6 +158,9 @@ struct VertexOut {
     @location(11) veg_fade: f32,
 #endif
 #ifdef CP3
+    @location(12) @interpolate(flat) ext: vec2<u32>,
+#endif
+#ifdef PBR
     @location(12) @interpolate(flat) ext: vec2<u32>,
 #endif
     // OMC's wet and dirty trucks: where the point is on its part, and the part's grime words (`info.y`, `info.w`).
@@ -261,6 +315,9 @@ fn vs_main(v: VertexIn, @builtin(instance_index) ii: u32) -> VertexOut {
 #ifdef CP3
     out.ext = v.ext;
 #endif
+#ifdef PBR
+    out.ext = v.ext;
+#endif
 #ifdef START_LAMPS
     out.lamp_at = v.position;
     out.lamp_facing = v.normal;
@@ -294,6 +351,20 @@ fn fs_main(in: VertexOut, @builtin(front_facing) front: bool) -> @location(0) ve
     let cp3_st1 = dpdy(in.uv);
     let cp3_nt = textureSampleBias(art, art_sampler, in.uv, in.ext.x & 0xffu, view.eye.w);
     let cp3_ao = textureSampleBias(art, art_sampler, in.uv, (in.ext.x >> 9u) & 0xffu, view.eye.w).r;
+#endif
+#ifdef PBR
+    // Screen derivatives and PBR sidecar maps sampled in uniform control flow before any discard or branch.
+    let pbr_q0 = dpdx(in.world);
+    let pbr_q1 = dpdy(in.world);
+    let pbr_st0 = dpdx(in.uv);
+    let pbr_st1 = dpdy(in.uv);
+    let pbr_mat = pbr_materials[in.ext.x];
+    let pbr_has_n = pbr_mat.maps.x != 0xffffu;
+    let pbr_has_orm = pbr_mat.maps.y != 0xffffu;
+    let pbr_has_em = pbr_mat.maps.z != 0xffffu;
+    let pbr_nt = textureSampleBias(art, art_sampler, in.uv, select(0u, pbr_mat.maps.x & 0xffu, pbr_has_n), view.eye.w);
+    let pbr_orm = textureSampleBias(art, art_sampler, in.uv, select(0u, pbr_mat.maps.y & 0xffu, pbr_has_orm), view.eye.w);
+    let pbr_em_tex = textureSampleBias(art, art_sampler, in.uv, select(0u, pbr_mat.maps.z & 0xffu, pbr_has_em), view.eye.w);
 #endif
     let texel = textureSampleBias(art, art_sampler, in.uv, layer, view.eye.w);
     var c = texel * in.color;
@@ -343,8 +414,10 @@ fn fs_main(in: VertexOut, @builtin(front_facing) front: bool) -> @location(0) ve
 #ifdef GLOSS
     var gloss = in.gloss;
 #endif
-    // The ambient light a grimed truck part keeps (`grime_shade`).
+    // The ambient light a grimed truck part keeps (`grime_shade`), and its grime/wetness for PBR shading.
     var grime_occlusion = 1.0;
+    var grime_film = 0.0;
+    var grime_wet = 0.0;
     // OMC's wet and dirty trucks: the cover over the art in its colour, darker wet; a wet tire darker; mud dulls the
     // paint's shine and water gives the tires and the cover one.
     if (in.inst_flags & 8u) != 0u {
@@ -370,6 +443,8 @@ fn fs_main(in: VertexOut, @builtin(front_facing) front: bool) -> @location(0) ve
         // A film over rubber and paint, not paint over them: the art's own pattern shows through, a thick cover the
         // least; darker wet.
         let film = select(0.9, 0.78, wheel) * cover;
+        grime_film = film;
+        grime_wet = wet;
         let muck = pow(g.rgb, vec3<f32>(2.2)) * (1.0 - 0.45 * wet) * mix(1.0, clamp(lum / max(around, 0.004), 0.6, 1.3), 0.5);
         rgb = mix(rgb * select(1.0, 1.0 - 0.35 * wet, wheel), muck, film);
 #ifndef RT_AO
@@ -425,6 +500,17 @@ fn fs_main(in: VertexOut, @builtin(front_facing) front: bool) -> @location(0) ve
             cp3_strength = 1.0 - cp3_nt.a;
         }
 #endif
+#ifdef PBR
+        var pbr_shine_mask = 1.0;
+        if pbr_has_n {
+            let s = pbr_mat.params1.x * view.pbr.w;
+            let m = pbr_nt.xyz * 2.0 - 1.0;
+            n = pbr_perturb_normal(pbr_q0, pbr_q1, pbr_st0, pbr_st1, n, vec3<f32>(m.x * s, m.y * s, max(m.z, 0.05)), select(1.0, -1.0, front));
+            if (pbr_mat.maps.w & 2u) != 0u {
+                pbr_shine_mask = 1.0 - pbr_nt.a;
+            }
+        }
+#endif
         // Community Patch 4's foliage (track-scene.js `foliage`), in sixteenths in bits 27 to 31: lit from behind too.
         let foliage = f32((in.flags >> 27u) & 31u) / 16.0;
         // The sun's shadow, read only where the face takes the sun (a face turned from it takes none of its light,
@@ -449,6 +535,62 @@ fn fs_main(in: VertexOut, @builtin(front_facing) front: bool) -> @location(0) ve
         occlusion *= grime_occlusion;
 #endif
         let albedo = rgb;
+#ifdef PBR
+        let view_dir = normalize(view.eye.xyz - in.world);
+        let raw_ao = select(1.0, pbr_orm.r, pbr_has_orm);
+        let ao = mix(1.0, raw_ao, pbr_mat.params1.y) * occlusion;
+        let rough_val = mix(select(pbr_mat.params0.x, pbr_orm.g, pbr_has_orm), 0.90, grime_film);
+        let metal_val = select(pbr_mat.params0.y, pbr_orm.b, pbr_has_orm) * pbr_shine_mask * (1.0 - 0.9 * grime_film);
+        let cc_val = select(pbr_mat.params0.z, pbr_orm.a, pbr_has_orm) * pbr_shine_mask * (1.0 - 0.9 * grime_film);
+        var surf = PbrSurface(
+            albedo,
+            n,
+            clamp(rough_val, 0.04, 1.0),
+            clamp(metal_val, 0.0, 1.0),
+            clamp(cc_val, 0.0, 1.0),
+            clamp(pbr_mat.params0.w, 0.02, 1.0),
+            ao,
+            pbr_mat.params1.z,
+            foliage,
+        );
+        // Dynamic weather and truck-grime wetness (indoor parts keep dry via view.pbr.x == 0 or inst_flags bit 2 for cockpit).
+        if (in.inst_flags & 2u) == 0u {
+            surf = pbr_wet_surface(surf, max(view.pbr.x, grime_wet), pbr_mat.params2.w, pbr_mat.params3.x);
+        }
+        let refl_dir = reflect(-view_dir, surf.normal);
+        var env_base = pbr_env_sample(refl_dir, surf.roughness) * pbr_mat.params3.w;
+        var env_coat = pbr_env_sample(refl_dir, surf.clearcoat_roughness) * pbr_mat.params3.w;
+#ifdef RT_REFLECTIONS
+        // Hardware ray-traced reflections on glossy paint, chrome, glass and wet metal surfaces.
+        if (in.inst_flags & 2u) == 0u && (surf.clearcoat > 0.30 || (surf.metallic > 0.45 && surf.roughness < 0.38) || surf.roughness < 0.22) {
+            let rt_spread = min(surf.roughness, surf.clearcoat_roughness) * 0.35;
+            let rt_hit = rt_seen(in.world + surf.normal * 0.06, refl_dir, 4000.0, rt_spread, in.clip.xy);
+            env_base = mix(env_base, rt_hit.rgb, rt_hit.a * (1.0 - surf.roughness * 0.7));
+            env_coat = mix(env_coat, rt_hit.rgb, rt_hit.a);
+        }
+#endif
+        rgb = pbr_sun_light(surf, view_dir, shadow) + pbr_indirect_light(surf, view_dir, env_base, env_coat);
+#ifdef POOLS
+        rgb += pbr_pools_light(surf, in.world, view_dir);
+#endif
+        // Emissive from material layer scalar and optional emissive map (with automatic Dusk/Night modulation).
+        let night_only = (pbr_mat.maps.w & 1u) != 0u;
+        let night_scale = select(1.0, view.pbr.y, night_only);
+        if pbr_mat.params1.w > 0.0 {
+            rgb += pbr_mat.params2.rgb * (pbr_mat.params1.w * night_scale);
+        }
+        if pbr_has_em {
+            let tex_night = select(1.0, view.pbr.y, pbr_em_tex.a > 0.5);
+            rgb += pbr_em_tex.rgb * (2.0 * tex_night);
+        }
+        // Optional Fresnel alpha opening for blended glass parts carried over from CP3 records.
+        if (pbr_mat.maps.w & 4u) != 0u && pbr_mat.params3.z > 0.0 {
+            let ndv = clamp(dot(surf.normal, view_dir), 0.0, 1.0);
+            let fres = clamp((pbr_mat.params3.y + (1.0 - pbr_mat.params3.y) * pow(1.0 - ndv, 5.0)) * pbr_mat.params3.z, 0.0, 1.0);
+            c.a = clamp(in.color.a + (1.0 - in.color.a) * fres, 0.0, 1.0);
+        }
+        rgb += vec3<f32>(f32((in.flags >> 12u) & 15u) / 15.0);
+#else
 #ifdef CP3
         // Lambert's light with the occlusion on the light with no direction (three.js `aoMap`: `indirectDiffuse`), and
         // Phong's highlight from the sun (`BRDF_BlinnPhong`, Schlick's term to white whatever the specular), the foliage's
@@ -518,6 +660,7 @@ fn fs_main(in: VertexOut, @builtin(front_facing) front: bool) -> @location(0) ve
 #endif
             rgb = mix(rgb, env, cp3_strength * reflectivity * fres);
         }
+#endif
 #endif
     }
 #ifdef START_LAMPS
