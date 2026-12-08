@@ -46,7 +46,8 @@ pub enum Spatial {
 pub enum PostPass {
     /// Half-resolution GTAO horizon integration (`gtao.wgsl` `fs_gtao`).
     Gtao,
-    /// Full-resolution depth-aware bilateral GTAO apply (`gtao.wgsl` `fs_gtao_apply`).
+    /// Full-resolution depth-aware bilateral GTAO apply (`gtao.wgsl` `fs_gtao_apply`); with TAA its pass lays the
+    /// occlusion on instead (`Chain::ao_in_taa`).
     GtaoApply,
     /// Half-resolution temporal one-bounce global illumination (`rtgi.wgsl` `fs_rtgi`).
     Rtgi,
@@ -131,9 +132,21 @@ impl Chain {
         !self.lens && self.samples == 1 && !self.taa && !self.gtao && !self.rtgi && !self.ssr && !self.rcas && self.spatial.is_none() && !self.scaled
     }
 
+    /// The ray-traced ambient occlusion keeps its own frames (gtao.wgsl `RTAO_KEPT`): with TAA, whose matrices of the
+    /// frame before it reprojects them by. One ray a point a frame then, not two.
+    pub fn rtao_kept(&self) -> bool {
+        self.rtao && self.taa
+    }
+
     /// Whether the scene's depth texture is multisampled and read by post passes (GTAO or RTGI with MSAA).
     pub fn depth_ms(&self) -> bool {
         self.samples > 1 && (self.gtao || self.rtgi)
+    }
+
+    /// TAA's pass lays the ambient occlusion on (taa.wgsl `TAA_AO`), not `GtaoApply` before it: one pass over the whole
+    /// picture fewer, its write and TAA's read of it.
+    pub fn ao_in_taa(&self) -> bool {
+        self.gtao && self.taa
     }
 
     /// Whether another pass follows `GtaoApply` (so `GtaoApply` writes to an intermediate scene texture).
@@ -160,7 +173,9 @@ impl Chain {
         let mut p = Vec::new();
         if self.gtao {
             p.push(PostPass::Gtao);
-            p.push(PostPass::GtaoApply);
+            if !self.ao_in_taa() {
+                p.push(PostPass::GtaoApply);
+            }
         }
         if self.rtgi {
             p.push(PostPass::Rtgi);
@@ -290,8 +305,9 @@ struct Targets {
     depth: wgpu::TextureView,
     /// Per-object motion vectors (`Rg16Float`, `scene_size`) for TAAU.
     motion: Option<Picture>,
-    /// Half-resolution GTAO output (`Rg16Float`: visibility, linear depth).
-    ao_half: Option<Picture>,
+    /// Half-resolution GTAO output (`Rg16Float`: visibility, linear depth); with `Chain::rtao_kept`, two
+    /// (`Rgba16Float`: visibility, linear depth, frames averaged), this frame's and the frame before's, by TAA's slot.
+    ao_half: Vec<Picture>,
     /// Scene color after GTAO modulation when further passes follow.
     ao_out: Option<Picture>,
     /// Half-resolution temporal RTGI history (`Rgba16Float`: gi_rgb, frames) and linear depth (`Rg16Float`).
@@ -411,17 +427,16 @@ impl Post {
         };
         // What each pass is drawn with, then each pipeline on a thread of its own (shader.rs `parallel`).
         let mut jobs: Vec<(PostPass, wgpu::ShaderModule, &'static str, Vec<wgpu::TextureFormat>)> = Vec::new();
+        let taa_defs: Vec<&'static str> = [(chain.taau, "TAAU"), (!chain.lens, "TAA_OUT"), (chain.ao_in_taa(), "TAA_AO")].iter().filter(|(on, _)| *on).map(|(_, d)| *d).collect();
         for &pass in &passes {
             let (src, defs, entry, formats): (_, &[&'static str], _, Vec<wgpu::TextureFormat>) = match pass {
+                PostPass::Gtao if chain.rtao_kept() => (GTAO, if depth_ms { &["DEPTH_MS", "RTAO", "RT_IN_POST", "RTAO_KEPT"] } else { &["RTAO", "RT_IN_POST", "RTAO_KEPT"] }, "fs_rtao", vec![HDR]),
                 PostPass::Gtao if chain.rtao => (GTAO, if depth_ms { &["DEPTH_MS", "RTAO", "RT_IN_POST"] } else { &["RTAO", "RT_IN_POST"] }, "fs_rtao", vec![RG16F]),
                 PostPass::Gtao => (GTAO, if depth_ms { &["DEPTH_MS"] } else { &[] }, "fs_gtao", vec![RG16F]),
                 PostPass::GtaoApply => (GTAO, if depth_ms { &["DEPTH_MS"] } else { &[] }, "fs_gtao_apply", vec![scene_fmt]),
                 PostPass::Rtgi => (RTGI, if depth_ms { &["DEPTH_MS", "RTGI", "RT_IN_POST"] } else { &["RTGI", "RT_IN_POST"] }, "fs_rtgi", vec![HDR, RG16F]),
                 PostPass::RtgiApply => (RTGI, if depth_ms { &["DEPTH_MS"] } else { &[] }, "fs_rtgi_apply", vec![scene_fmt]),
-                PostPass::Taa if chain.lens && chain.taau => (TAA, &["TAAU"], "fs_main", vec![HDR]),
-                PostPass::Taa if chain.taau => (TAA, &["TAAU", "TAA_OUT"], "fs_main", vec![HDR, surface]),
-                PostPass::Taa if chain.lens => (TAA, &[], "fs_main", vec![HDR]),
-                PostPass::Taa => (TAA, &["TAA_OUT"], "fs_main", vec![HDR, surface]),
+                PostPass::Taa => (TAA, &taa_defs[..], "fs_main", if chain.lens { vec![HDR] } else { vec![HDR, surface] }),
                 PostPass::Bright => (LENS, &[], "fs_bright", vec![HDR]),
                 PostPass::Blur { .. } => (LENS, &[], "fs_blur", vec![HDR]),
                 PostPass::Composite => (LENS, &[], "fs_composite", vec![HDR]),
@@ -541,8 +556,12 @@ impl Post {
             .create_view(&Default::default());
         let motion = c.taau.then(|| picture(d, "motion vectors", size, RG16F, 1, true));
         let half = [size[0].div_ceil(2), size[1].div_ceil(2)];
-        let ao_half = c.gtao.then(|| picture(d, "gtao half", half, RG16F, 1, true));
-        let ao_out = (c.gtao && c.has_after_gtao()).then(|| picture(d, "gtao scene", size, format, 1, true));
+        let ao_half: Vec<Picture> = match (c.gtao, c.rtao_kept()) {
+            (false, _) => Vec::new(),
+            (true, false) => vec![picture(d, "gtao half", half, RG16F, 1, true)],
+            (true, true) => vec![picture(d, "rtao kept", half, HDR, 1, true), picture(d, "rtao kept", half, HDR, 1, true)],
+        };
+        let ao_out = (c.gtao && !c.ao_in_taa() && c.has_after_gtao()).then(|| picture(d, "gtao scene", size, format, 1, true));
         let gi_hist = c.rtgi.then(|| [picture(d, "rtgi half", half, HDR, 1, true), picture(d, "rtgi half", half, HDR, 1, true)]);
         let gi_depth = c.rtgi.then(|| [picture(d, "rtgi depth", half, RG16F, 1, true), picture(d, "rtgi depth", half, RG16F, 1, true)]);
         let gi_out = (c.rtgi && c.has_after_rtgi()).then(|| picture(d, "rtgi scene", size, format, 1, true));
@@ -585,17 +604,25 @@ impl Post {
         let after_ao_pic = ao_out.as_ref().unwrap_or(scene_pic);
         let after_gi_pic = gi_out.as_ref().unwrap_or(after_ao_pic);
         let group = |pass: PostPass, written: usize| {
+            let ao_at = |slot: usize| &ao_half.get(slot % ao_half.len().max(1)).expect("GTAO half").view;
             let steady = history.as_ref().map(|h| &h[written].view);
             let lit = steady.unwrap_or(&after_gi_pic.view);
             let mut t: [&wgpu::TextureView; 6] = [&p.blank; 6];
             let mut depth_view = &p.blank_depth;
             match pass {
                 PostPass::Gtao => {
+                    // What the frames before found, and the trucks' motion vectors to find it by.
+                    if c.rtao_kept() {
+                        t[0] = ao_at(1 - written);
+                        if let Some(m) = motion.as_ref() {
+                            t[2] = &m.view;
+                        }
+                    }
                     depth_view = &depth;
                 }
                 PostPass::GtaoApply => {
                     t[0] = &scene_pic.view;
-                    t[1] = &ao_half.as_ref().expect("GTAO half").view;
+                    t[1] = ao_at(written);
                     depth_view = &depth;
                 }
                 PostPass::Rtgi => {
@@ -617,6 +644,9 @@ impl Post {
                     t[1] = &history.as_ref().expect("TAA's pictures")[1 - written].view;
                     if let Some(m) = motion.as_ref() {
                         t[2] = &m.view;
+                    }
+                    if c.ao_in_taa() {
+                        t[3] = ao_at(written);
                     }
                     depth_view = &depth;
                 }
@@ -798,7 +828,7 @@ impl Post {
             };
             let mut colour: Vec<&wgpu::TextureView> = Vec::new();
             match pass {
-                PostPass::Gtao => colour.push(&t.ao_half.as_ref().expect("GTAO half").view),
+                PostPass::Gtao => colour.push(&t.ao_half[written % t.ao_half.len()].view),
                 PostPass::GtaoApply => colour.push(t.ao_out.as_ref().map(|a| &a.view).unwrap_or_else(|| screen(false))),
                 PostPass::Rtgi => {
                     colour.push(&t.gi_hist.as_ref().expect("RTGI history")[written].view);
@@ -842,7 +872,16 @@ impl Post {
                 label: Some("post"),
                 color_attachments: &attachments,
                 depth_stencil_attachment: None,
-                timestamp_writes: timer.and_then(|t| t.begin(crate::timing::POST)),
+                timestamp_writes: timer.and_then(|t| {
+                    t.begin(match pass {
+                        PostPass::Gtao => crate::timing::AO,
+                        PostPass::GtaoApply => crate::timing::AO_APPLY,
+                        PostPass::Taa => crate::timing::TAA,
+                        PostPass::Bright | PostPass::Blur { .. } | PostPass::Composite => crate::timing::GLOW,
+                        PostPass::Final => crate::timing::FINAL,
+                        _ => crate::timing::POST,
+                    })
+                }),
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
@@ -930,13 +969,14 @@ mod tests {
         assert!(!taau_unsharp.rcas);
         assert_eq!(taau_unsharp.passes(), [PostPass::Taa]);
 
-        // Full stack: GTAO + TAAU + Lens + RCAS + SSR.
+        // Full stack: GTAO + TAAU + Lens + RCAS + SSR. TAA lays the occlusion on: no pass of its own.
         let full = chain(Settings { ambient_occlusion: true, taau: true, lens_effects: true, enhanced_water: true, screen_space_reflections: true, render_scale: 0.75, sharpness: 60, ..Default::default() });
+        assert!(full.ao_in_taa());
         let passes = full.passes();
         assert_eq!(passes[0], PostPass::Gtao);
-        assert_eq!(passes[1], PostPass::GtaoApply);
-        assert_eq!(passes[2], PostPass::Taa);
-        assert_eq!(passes[3], PostPass::Bright);
+        assert_eq!(passes[1], PostPass::Taa);
+        assert_eq!(passes[2], PostPass::Bright);
+        assert!(!passes.contains(&PostPass::GtaoApply));
         assert_eq!(passes[passes.len() - 2], PostPass::Final);
         assert_eq!(passes[passes.len() - 1], PostPass::Rcas);
         assert!(!passes.contains(&PostPass::Blit));
