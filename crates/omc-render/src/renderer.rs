@@ -4475,7 +4475,8 @@ impl Renderer {
                 // white lights (`light_rig::tint_light`).
                 ground: [u.ground_light[0], u.ground_light[1], u.ground_light[2], u.sun[3]],
             };
-            p.write(&self.queue, drawn_proj, view, taa_frame, motion_valid, post_light);
+            let unshifted_clouds = f.layer.is_none() && self.real_sky.as_ref().is_some_and(|r| r.unshifted_clouds());
+            p.write(&self.queue, drawn_proj, view, taa_frame, motion_valid, post_light, unshifted_clouds);
             let rays = self.track.as_ref().and_then(|t| t.rt_post.as_ref());
             stats.draw_calls += p.run(&mut encoder, &target, &hud_target, timer, rays);
         }

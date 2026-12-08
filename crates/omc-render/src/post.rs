@@ -248,6 +248,7 @@ pub struct PostUniform {
     pub gi_sun_light: [f32; 4],
     pub gi_sky: [f32; 4],
     pub gi_ground: [f32; 4],
+    pub sky: [f32; 4],
 }
 
 /// A pass's own numbers (post.wgsl `Stage`).
@@ -763,8 +764,9 @@ impl Post {
     /// The frame's numbers (`settle`'s, the lens's, GTAO's, TAAU/RCAS's): `proj` the current projection, `taa` TAA's
     /// matrices this frame, `motion_valid` whether the dynamic motion vector target holds this frame's velocities.
     /// `view` is the camera's, for the ray-traced ambient occlusion's points in the world (`cam_world`) where TAA does
-    /// not give it.
-    pub fn write(&mut self, q: &wgpu::Queue, proj: Mat4, view: Mat4, taa: Option<TaaFrame>, motion_valid: bool, light: PostLight) {
+    /// not give it. `unshifted_clouds`: the realistic sky's clouds, drawn without TAA's shift, are in the sky.
+    #[allow(clippy::too_many_arguments)]
+    pub fn write(&mut self, q: &wgpu::Queue, proj: Mat4, view: Mat4, taa: Option<TaaFrame>, motion_valid: bool, light: PostLight, unshifted_clouds: bool) {
         self.frame = self.frame.wrapping_add(1);
         if !self.chain.taa {
             self.gi_slot = 1 - self.gi_slot;
@@ -785,7 +787,7 @@ impl Post {
                     None => (Mat4::IDENTITY, Mat4::IDENTITY, 0.0),
                 };
                 self.prev_cam = Some((proj * view, view));
-                TaaFrame { inv_proj: proj.inverse(), cam_world: view.inverse(), prev_view_proj, prev_view, keep }
+                TaaFrame { inv_proj: proj.inverse(), cam_world: view.inverse(), prev_view_proj, prev_view, keep, shift: [0.0; 2] }
             }
         };
         let render_scale = (size[0] as f32 / out_size[0].max(1) as f32).clamp(0.25, 1.0);
@@ -807,6 +809,7 @@ impl Post {
             gi_sun_light: light.sun_light,
             gi_sky: light.sky,
             gi_ground: light.ground,
+            sky: [f.shift[0], f.shift[1], unshifted_clouds as u32 as f32, 0.0],
         };
         q.write_buffer(&self.pipes.post_buf, 0, bytemuck::bytes_of(&u));
     }
