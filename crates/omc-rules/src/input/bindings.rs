@@ -114,11 +114,11 @@ impl Bindings {
     }
 }
 
-/// The defaults with the player's changes on top; unknown actions and empty lists are ignored (`mergeBindings`).
+/// The defaults with the player's changes on top; unknown actions are ignored; empty lists explicitly unbind (`mergeBindings`).
 pub fn merge_bindings(saved: Option<&BTreeMap<String, Vec<String>>>) -> Bindings {
     let mut merged = BTreeMap::new();
     for action in ACTIONS {
-        let codes = saved.and_then(|s| s.get(action.id)).filter(|c| !c.is_empty());
+        let codes = saved.and_then(|s| s.get(action.id));
         merged.insert(
             action.id,
             match codes {
@@ -180,7 +180,7 @@ mod tests {
         saved.insert("accelerate".to_string(), vec![]);
         saved.insert("bogus".to_string(), vec!["KeyZ".to_string()]);
         let m = merge_bindings(Some(&saved));
-        assert_eq!(m.keys("accelerate"), default_keys("accelerate"));
+        assert!(m.keys("accelerate").is_empty());
         assert_eq!(m.0.len(), ACTIONS.len());
     }
 

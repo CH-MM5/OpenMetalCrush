@@ -15,7 +15,7 @@ use omc_rules::about::{build_kind, resolve_skin};
 use omc_rules::cameras::{short_view_choices, short_views, CAMERA_SYSTEMS};
 use omc_rules::extension_settings::{clamp_number, extension_by_id, json_number, set_extension_setting, settings_for_extension, ExtKind, EXTENSIONS};
 use omc_rules::graphics::{apply_graphics, detect_graphics, GraphicsChoice, Hardware, GRAPHICS_HINT, GRAPHICS_PRESETS, RENDER_SCALES};
-use omc_rules::input::bindings::{code_label, conflict_for, default_keys, merge_bindings, ACTIONS};
+use omc_rules::input::bindings::{code_label, merge_bindings, ACTIONS};
 use omc_rules::input::pad_bindings::{bind_pad_button, merge_pad_bindings, new_press, pad_actions, pad_button_label};
 use omc_rules::options_lists::*;
 use omc_rules::race_setup::{cpu_names, ordinal, CPU_NAMES, CPU_NAME_MAX, START_PLACES};
@@ -180,12 +180,10 @@ impl OptionsPanel {
             return true;
         }
         let mut bindings = merge_bindings(Some(&self.draft.bindings));
-        if let Some(other) = conflict_for(&bindings, code, action) {
-            let mut left: Vec<String> = bindings.keys(other).iter().filter(|c| *c != code).cloned().collect();
-            if left.is_empty() {
-                left = default_keys(other).iter().map(|c| c.to_string()).filter(|c| c != code).collect();
+        for (&other, keys) in &mut bindings.0 {
+            if other != action {
+                keys.retain(|c| c != code);
             }
-            bindings.0.insert(other, left);
         }
         bindings.0.insert(action, vec![code.to_string()]);
         self.draft.bindings = bindings.0.iter().map(|(k, v)| (k.to_string(), v.clone())).collect();
@@ -505,7 +503,7 @@ impl OptionsPanel {
             muted(ui, &t.s(&self.note));
             let bindings = merge_bindings(Some(&self.draft.bindings));
             for action in ACTIONS {
-                let text = if self.listening == Some(action.id) { "...".to_string() } else { bindings.keys(action.id).iter().map(|c| code_label(c)).collect::<Vec<_>>().join(" / ") };
+                let text = if self.listening == Some(action.id) { "...".to_string() } else if bindings.keys(action.id).is_empty() { t.s("Unassigned") } else { bindings.keys(action.id).iter().map(|c| code_label(c)).collect::<Vec<_>>().join(" / ") };
                 let picked = row(ui, &t.s(action.label), None, |ui| ui.selectable_label(self.listening == Some(action.id), text).clicked());
                 if picked {
                     self.listening = Some(action.id);
@@ -1326,6 +1324,11 @@ mod tests {
         assert_eq!(now.keys("brake"), [accelerate[0].clone()]);
         assert!(!now.keys("accelerate").contains(&accelerate[0]));
         assert!(!now.keys("accelerate").is_empty());
+        panel.listening = Some("brake");
+        assert!(panel.capture_key("KeyB"));
+        let now = merge_bindings(Some(&panel.draft.bindings));
+        assert!(now.keys("handbrake").is_empty());
+        assert_eq!(now.keys("brake"), ["KeyB"]);
         assert!(panel.unsaved());
         panel.listening = Some("left");
         assert!(panel.capture_key("Escape"));
