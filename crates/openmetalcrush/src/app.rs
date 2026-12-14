@@ -282,8 +282,6 @@ pub struct App {
     looks: crate::track_scene::RaceLooks,
     /// The rear-view mirror's frames (race.js `mirrorTick`: drawn every other one).
     mirror_tick: u32,
-    /// Community Patch 4's smooth cockpit look, yaw and pitch (game/cockpit3d.js `stepCockpitLook`).
-    cockpit_look: (f64, f64),
     /// The drag tree's lamps as last painted (render/drag-tree-lamps.js `shown`).
     tree_shown: Option<[u32; 2]>,
     /// The lamps' blink and spin clock, ms (race.js `lampClockMs`).
@@ -426,7 +424,6 @@ impl App {
             last_camera: ([0.0; 3], [0.0, 0.0, 1.0]),
             looks: Default::default(),
             mirror_tick: 0,
-            cockpit_look: (0.0, 0.0),
             tree_shown: None,
             lamp_clock_ms: 0.0,
             net: None,
@@ -742,7 +739,7 @@ impl App {
             Some(r) => {
                 let sim = &r.sim;
                 let mut ask = |c: Command| sim.ask(c);
-                self.gold.key_down(&name, repeat, chord, shift, (weather, mask), &mut ask)
+                self.gold.key_down(&name, repeat, chord, shift, (weather, mask), &b, &mut ask)
             }
             None => Default::default(),
         };
@@ -782,6 +779,14 @@ impl App {
             if b.is("pause", &name) {
                 self.set_paused(true);
             }
+            return;
+        }
+        if b.is("recenterCamera", &name) && !combination {
+            self.rig.recenter_camera();
+            return;
+        }
+        if !combination && (b.is("viewForward", &name) || b.is("viewBackward", &name)) {
+            self.rig.select_direction(b.is("viewBackward", &name));
             return;
         }
         // A watched race: B the free camera, Left and Right the truck watched (not in GOLD's slew mode).
@@ -947,14 +952,8 @@ impl App {
                 }
             }
         }
-        // View Forward in the full cockpit, facing forward, switches the rear-view mirror (0x4ed1c0), kept for the next
-        // races as CP4 keeps it (monster.ini mirrorOn).
-        if b.is("cameraUp", &name) && !repeat {
-            let turn = self.rig.cockpit_turn(self.view_keys()) as u32;
-            if omc_rules::hud::cockpit::view_forward_switches_mirror(self.rig.view, self.dash_mode(), turn, self.gold.claims(&name, chord)) {
-                self.shell.settings.mirror_on = !self.shell.settings.mirror_on;
-                self.save_settings();
-            }
+        if b.is("toggleMirror", &name) && !repeat {
+            self.toggle_rearview_mirror();
         }
         // The Drag beam lines key (I): the strip's lines on the ground, kept for the next races.
         if b.is("dragBeams", &name) && !repeat && self.looks_has_beams() {
@@ -966,15 +965,12 @@ impl App {
         }
     }
 
-    /// The View keys held (race.js `cockpitTurn`'s inputs).
-    fn view_keys(&self) -> ViewKeys {
-        ViewKeys {
-            view_left: self.keyboard.held("viewLeft"),
-            view_right: self.keyboard.held("viewRight"),
-            camera_up: self.keyboard.held("cameraUp"),
-            camera_down: self.keyboard.held("cameraDown"),
-            shift: false,
-            look_back: self.keyboard.is_down("Backspace"),
+    /// The mirror is independent of the View Forward binding.
+    fn toggle_rearview_mirror(&mut self) {
+        let turn = self.rig.cockpit_panel_turn();
+        if omc_rules::hud::cockpit::view_forward_switches_mirror(self.rig.view, self.dash_mode(), turn, false) {
+            self.shell.settings.mirror_on = !self.shell.settings.mirror_on;
+            self.save_settings();
         }
     }
 
@@ -1347,7 +1343,27 @@ impl App {
         let ps = &self.pad_settings;
         let pad = self.pads.pad().filter(|_| driving_pad);
         let pad_sample = self.gamepad.sample(pad, ps.pedals, &ps.bindings, ps.dead_zone);
-        let pad_tilt = self.gamepad.camera(pad, &ps.bindings).tilt;
+        let camera_input = driving_pad && self.prompt.is_none() && !self.chat.as_ref().is_some_and(|c| c.typing);
+        let pad_camera = self.gamepad.camera(pad.filter(|_| camera_input), &ps.bindings);
+        let pad_tilt = pad_camera.tilt;
+        // The pad's camera buttons are sampled independently of the keyboard bindings.
+        let camera_held = |id: &str| self.keyboard.held(id) || pad.is_some_and(|p| {
+            omc_rules::input::pad_bindings::pad_held(&p.pressed, ps.bindings.buttons(id))
+        });
+        let camera_keys = if camera_input {
+            ViewKeys {
+                view_left: camera_held("viewLeft"),
+                view_right: camera_held("viewRight"),
+                camera_up: camera_held("cameraUp"),
+                camera_down: camera_held("cameraDown"),
+                shift: self.keyboard.is_down("ShiftLeft") || self.keyboard.is_down("ShiftRight"),
+                look_forward: camera_held("viewForward"),
+                // External direction changes are latched on the press, not while held.
+                look_back: self.rig.view == 0 && camera_held("viewBackward"),
+            }
+        } else {
+            ViewKeys::default()
+        };
         let held = self.keyboard.sample();
         let mut drive = drive_input(held, pad_sample, ps.steering);
         // The harness's rescues (`OMC_SHOT_HELI=n`, with --bench only): the helicopter key pressed n times through the
@@ -1601,14 +1617,7 @@ impl App {
             }
             let tf = &frame.trucks[target];
             let watched = WatchedTruck { pos: watched_pos, matrix: shown[target].matrix, yaw: tf.yaw, course: tf.course, speed: tf.speed };
-            let keys = ViewKeys {
-                view_left: self.keyboard.held("viewLeft"),
-                view_right: self.keyboard.held("viewRight"),
-                camera_up: self.keyboard.held("cameraUp"),
-                camera_down: self.keyboard.held("cameraDown"),
-                shift: self.keyboard.is_down("ShiftLeft") || self.keyboard.is_down("ShiftRight"),
-                look_back: self.keyboard.is_down("Backspace"),
-            };
+            let keys = camera_keys;
             let terrain = self.terrain.as_ref();
             let height = |x: f64, z: f64| terrain.map(|t| terrain_height_at(t, x, z)).unwrap_or(0.0);
             // The views follow what is drawn (race.js `ground = scenery.surfaceAt`): the drawn ground with Smooth terrain.
@@ -1633,7 +1642,7 @@ impl App {
             // CP4 beta 0.54 hotfix 4's chase cameras and the surface models (race.js `surfaces: surfaceSight`).
             let sight = self.surface_models.as_deref().map(|m| move |a: [f64; 3], b: [f64; 3]| m.segment_hit(&a, &b));
             let world = CameraWorld { height: &drawn_height, straights: &self.straights, centroid, surfaces: sight.as_ref().map(|f| f as omc_rules::cameras::BlockedFn) };
-            let mut view = self.rig.frame(&watched, keys, pad_tilt, if self.frozen { 0.0 } else { dt }, &world);
+            let mut view = self.rig.frame_with_pad_turn(&watched, keys, pad_tilt, pad_camera.turn, if self.frozen { 0.0 } else { dt }, &world);
             // The free camera of a watched race flies instead (ui/fly-controller.js `step`, `apply`).
             if let Some(f) = self.flyer.as_mut().filter(|f| f.enabled()) {
                 f.set_blocked(self.paused || self.finish_sent || self.shell.blocks_game_input());
@@ -1642,7 +1651,7 @@ impl App {
             }
             // Community Patch 4's 3D cockpit in place of the 2D one, where the truck the camera is on has one (race.js
             // `placeCameraNow`, render/cockpit3d.js `placeCamera`): its own eye and lens, the head turned by the View
-            // keys and the smooth look ([Control] cockpitLook: the right stick, in the 3D cockpit only).
+            // keys and the self-centring right-stick look, shared with the fallback cockpit.
             let flying = self.flyer.as_ref().is_some_and(|f| f.enabled());
             let cockpit = (self.rig.view == 0 && dash_mode == 0 && !flying && self.shell.settings.cockpit3d)
                 .then(|| self.slot_models.get(target).and_then(|m| self.looks.truck_cockpits.get(*m).copied().flatten()))
@@ -1651,16 +1660,13 @@ impl App {
             match cockpit {
                 Some(k) => {
                     let layout = &self.looks.cockpit_layouts[k];
-                    let driving_pad = !self.paused && self.replay.is_none() && !self.shell.blocks_game_input();
-                    let stick = self.pads.pad().filter(|_| driving_pad).map(|pad| self.gamepad.camera(Some(pad), &self.pad_settings.bindings)).map(|c| (c.turn, c.tilt));
-                    self.cockpit_look = if self.shell.settings.cockpit_look { omc_rules::cockpit3d::step_cockpit_look(self.cockpit_look, stick, if self.frozen { 0.0 } else { dt }) } else { (0.0, 0.0) };
-                    let turn = self.rig.cockpit_turn(keys) / 65536.0 * std::f64::consts::TAU;
+                    let (turn, (yaw, pitch)) = self.rig.cockpit_angles();
                     let eye = layout.eye.unwrap_or(omc_rules::cockpit3d::DEFAULT_EYE);
-                    let e = omc_rules::cockpit3d::cockpit_camera(&shown[target].matrix, watched_pos, eye, turn, self.cockpit_look.0, self.cockpit_look.1);
+                    let e = omc_rules::cockpit3d::cockpit_camera(&shown[target].matrix, watched_pos, eye, turn, yaw, pitch);
                     view = omc_rules::camera_rig::CameraView { position: e.position, forward: e.forward, up: e.up, fov_deg: omc_rules::cockpit3d::layout_vertical_fov(layout) };
                     seated = Some((k, turn, e));
                 }
-                None => self.cockpit_look = (0.0, 0.0),
+                None => {},
             }
             // GOLD's Z-mode zoom (ui/gold-mode.js `setZoom`, three.js `camera.zoom`).
             let zoom = self.gold.zoom();
@@ -1792,17 +1798,10 @@ impl App {
                 slot_models: &self.slot_models,
                 camera: &camera,
                 seated,
-                cockpit_look: self.cockpit_look,
+                cockpit_look: self.rig.cockpit_angles().1,
                 view: self.rig.view,
                 dash_mode,
-                turn: self.rig.cockpit_turn(ViewKeys {
-                    view_left: self.keyboard.held("viewLeft"),
-                    view_right: self.keyboard.held("viewRight"),
-                    camera_up: self.keyboard.held("cameraUp"),
-                    camera_down: self.keyboard.held("cameraDown"),
-                    shift: false,
-                    look_back: self.keyboard.is_down("Backspace"),
-                }) as u32,
+                turn: self.rig.cockpit_panel_turn(),
                 flying: self.flyer.as_ref().is_some_and(|f| f.enabled()) || fly_by,
                 fly_by,
                 lamp_switches: &self.lamps,
@@ -1824,14 +1823,6 @@ impl App {
         let board_strings = self.shell.strings();
         let race_skill = omc_rules::loading_bar::race_and_skill(&self.name, difficulty, &|tag, args| board_strings.t(tag, args));
         let cockpit_mode = dash_mode;
-        let view_keys = ViewKeys {
-            view_left: self.keyboard.held("viewLeft"),
-            view_right: self.keyboard.held("viewRight"),
-            camera_up: self.keyboard.held("cameraUp"),
-            camera_down: self.keyboard.held("cameraDown"),
-            shift: false,
-            look_back: self.keyboard.is_down("Backspace"),
-        };
         // A name tag behind a hill or a building is not drawn (`name_sight`).
         let terrain = self.terrain.as_ref();
         let sight_height = |x: f64, z: f64| terrain.map(|t| terrain_height_at(t, x, z)).unwrap_or(f64::NEG_INFINITY);
@@ -1881,7 +1872,7 @@ impl App {
             steer: shown.get(target).map(|p| p.steer).unwrap_or(0.0),
             view: self.rig.view,
             cockpit_mode,
-            look: self.rig.cockpit_turn(view_keys) as u32,
+            look: self.rig.cockpit_panel_turn(),
             flying: self.flyer.as_ref().is_some_and(|f| f.enabled()) || fly_by,
             // The panels' FPS counter shows the rate where they are up; the HUD's own in a race without them.
             fps: self.fps_shown.filter(|_| self.shell.ui.is_none()),
@@ -2950,7 +2941,7 @@ impl App {
     /// button presses and lets go of its action's first key (Y Helicopter, X Camera, A Dashboard, B Map, Start Pause,
     /// D-pad up Drive Mode by default). Otherwise the keys it holds are let go, and on the instant replay B is Escape.
     fn pad_race_keys(&mut self, driving: bool, event_loop: &ActiveEventLoop) {
-        use omc_rules::input::pad_bindings::{pad, pad_key_changes};
+        use omc_rules::input::pad_bindings::{pad, pad_key_changes, PAD_CAMERA_ACTIONS};
         let captured = self.shell.ui.as_ref().is_some_and(|u| u.pad_captured());
         let Some(now) = self.pads.pad().map(|p| p.pressed.clone()) else {
             self.pad_prev.clear();
@@ -2962,6 +2953,24 @@ impl App {
         }
         if driving {
             for (action, down) in pad_key_changes(&self.pad_settings.bindings, &self.pad_prev, &now) {
+                if PAD_CAMERA_ACTIONS.contains(&action) {
+                    // Continuous controls are read from the pad each frame. Only the discrete actions need edges.
+                    if down && !self.chat.as_ref().is_some_and(|c| c.typing) && self.prompt.is_none() {
+                        match action {
+                            "recenterCamera" => self.rig.recenter_camera(),
+                            "viewForward" => self.rig.select_direction(false),
+                            "viewBackward" => self.rig.select_direction(true),
+                            _ => {}
+                        }
+                    }
+                    continue;
+                }
+                if action == "toggleMirror" {
+                    if down && !self.chat.as_ref().is_some_and(|c| c.typing) && self.prompt.is_none() {
+                        self.toggle_rearview_mirror();
+                    }
+                    continue;
+                }
                 let Some(code) = self.keyboard.bindings().keys(action).first().cloned() else { continue };
                 if down {
                     self.pad_held_keys.push(code.clone());
