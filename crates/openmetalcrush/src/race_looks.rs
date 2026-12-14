@@ -211,7 +211,9 @@ pub fn frame_looks(cx: &LooksCx, mirror_tick: &mut u32) -> LooksFrame {
             cockpit: k,
             truck: cx.target,
             turns,
-            gear_lamp: layout.gear_lamps[lit].as_ref().and_then(|l| l.model.as_ref()).map(|_| lit),
+            // The printed selector needs the selected row even if a separate lamp model is absent.
+            // Custom layouts without a lamp have an empty draw for that row.
+            gear_lamp: Some(lit),
             shift_light: c3::shift_light_lit(layout.shift_light.as_ref(), rpm) && layout.shift_light.as_ref().is_some_and(|l| l.model.is_some()),
         });
         // Its rear-view mirror, once View Forward has switched it on (`drawMirror`): where the mirror's corners fall on

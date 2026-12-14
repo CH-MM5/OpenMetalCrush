@@ -1875,6 +1875,7 @@ impl App {
             speed_ft: watched.map(|t| t.speed).unwrap_or(0.0),
             rpm: watched.map(|t| t.rpm).unwrap_or(0.0),
             gear: watched.map(|t| t.gear).unwrap_or(3),
+            instruments_on: self.lamps.get(target).copied().unwrap_or(0) != 0,
             gears: watched.map(|t| t.gears).unwrap_or(3),
             // The indicator: the player's Evo vehicle's transfer case, shown all along (not with the camera flown free).
             drive: self.shown_transfer.filter(|_| self.player_evo && !(self.flyer.as_ref().is_some_and(|f| f.enabled()) || fly_by)),
