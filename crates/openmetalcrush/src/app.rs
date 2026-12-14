@@ -1778,6 +1778,26 @@ impl App {
         let mut pools = crate::race_looks::ground_pools(&pool_trucks, self.shell.settings.truck_lamps, self.weather, camera.position);
         // The sparks' light in the dark (tire-effects.js `sparkLight`), with "Rich particles" in a race begun in it.
         pools.extend(self.effects.as_ref().and_then(|fx| fx.spark_light()));
+        // Custom patch: reserve at most four rear lights, nearest the camera first.
+        let mut rear_pools = Vec::new();
+        if self.shell.settings.truck_lamps {
+            let daylight = omc_rules::weather::weather_look(self.weather).light;
+            let mut rear = Vec::new();
+            for (i, pose) in shown.iter().enumerate() {
+                let Some(list) = self.slot_models.get(i).and_then(|&m| self.looks.truck_lamps.get(m)) else { continue };
+                let tf = frame.trucks.get(i);
+                let state = omc_rules::truck_lights::LampState {
+                    lamps: self.lamps.get(i).copied().unwrap_or(0),
+                    braking: tf.is_some_and(|t| t.brake_rear > omc_rules::truck_lights::BRAKE_ON),
+                    reverse: tf.is_some_and(|t| t.gear == 2),
+                    ..Default::default()
+                };
+                rear.extend(crate::race_looks::rear_pools(pose, list, &state, self.body_dents.knocks(i), daylight, self.lamp_clock_ms));
+            }
+            let distance = |p: &omc_render::renderer::PoolLight| (p.position[0] as f64 - camera.position[0]).hypot(p.position[2] as f64 + camera.position[2]);
+            rear.sort_by(|a, b| distance(a).total_cmp(&distance(b)));
+            rear_pools.extend(rear.into_iter().take(4));
+        }
         // The lamps, the cockpit the view sits in, the mirror and the drag tree (`race_looks`).
         self.lamp_clock_ms += if self.paused { 0.0 } else { dt * 1000.0 };
         let knocks: Vec<&[omc_rules::truck_lights::Knock]> = (0..shown.len()).map(|i| self.body_dents.knocks(i)).collect();
@@ -1964,6 +1984,7 @@ impl App {
                 sun: self.enhanced.then_some(omc_render::renderer::SunDraw { test: sun_test.map(|h| omc_render::sun_flare::SunTest { height_at: h, wraps: true, world_ft: self.world_ft }), flare: self.shell.settings.sun_flare }),
                 contact: &contact,
                 pools: &pools,
+                rear_pools: &rear_pools,
                 // The classic ground's lit twin in the weathers that light the lamps (weather-scene.js `set`).
                 ground_lit: omc_rules::weather::weather_look(self.weather).headlights,
                 // What the extension mode does to the trucks, its loose wheels and Time Attack's ghost (race_scene).

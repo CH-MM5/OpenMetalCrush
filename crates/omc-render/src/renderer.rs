@@ -165,6 +165,7 @@ pub struct RaceDraw<'a> {
     /// is summed at each lit point, put out or not; none while none is lit. Drawn only where the race's pipelines have
     /// them (`RenderVisuals::pools`).
     pub pools: &'a [PoolLight],
+    pub rear_pools: &'a [PoolLight],
     /// The classic look's ground is lit (weather-scene.js `set`: its lit twin in the weathers that light the lamps).
     pub ground_lit: bool,
     /// Time Attack's see-through ghost truck (race.js `ghostTruck`), drawn with the extension scene's pipeline.
@@ -2823,7 +2824,7 @@ impl Renderer {
         };
         // The lights on the ground, where the race's pipelines sum them (`RenderVisuals::pools`): the headlights' pools,
         // the gantry's light and the track lights' nearest pools.
-        let pools: Vec<PoolLight> = f.race.pools.iter().copied().chain(gantry.light).chain(crate::track_lights::pools(&track_lights)).collect();
+        let pools: Vec<PoolLight> = f.race.pools.iter().copied().chain(gantry.light).chain(crate::track_lights::pools(&track_lights)).chain(f.race.rear_pools.iter().copied()).collect();
         let pool_u = pool_uniform(if self.visuals.pools { &pools } else { &[] }, self.visuals.pools && f.race.ground_lit);
         let mut u = ViewUniform {
             view_proj: (drawn_proj * view).to_cols_array(),
@@ -3254,7 +3255,8 @@ impl Renderer {
                 if let (Some((at, dir, intensity)), Some(beam)) = (l.beam, lamp.beam) {
                     if l.rich {
                         // The eye the shaft is aimed at is the frame's camera's, the mirror's too (`aimShaft`).
-                        shaft_verts.extend(crate::glow::shaft(body, scene_local(at), scene_local(dir), &beam, eye, l.tone.map(|c| c * intensity)));
+                        let beam = crate::scene::Beam { rim: beam.base + (beam.rim - beam.base).max(0.0) * 1.5, ..beam };
+                        shaft_verts.extend(crate::glow::shaft(body, scene_local(at), scene_local(dir), &beam, eye, l.tone.map(|c| c * intensity)).into_iter().map(|mut v| { v.shape[3] += 2.0; v }));
                     } else if let Some(fuzz) = beam.fuzz {
                         let verts = crate::glow::beam_cone(body, scene_local(at), scene_local(dir), &beam, intensity);
                         crate::glow::push_run(&mut beam_runs, &mut beam_verts, fuzz.array as usize + 1, &verts);
