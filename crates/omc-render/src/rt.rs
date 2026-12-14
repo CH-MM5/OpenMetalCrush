@@ -523,14 +523,18 @@ impl Texels {
             usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::STORAGE_BINDING,
             view_formats: &[wgpu::TextureFormat::Rgba8UnormSrgb],
         });
+        // Each view says what it is for: a view takes the texture's usages otherwise, and the sRGB one cannot be stored to
+        // (wgpu's validation stopped every ray-traced race as it loaded).
         let storage_view = tex.create_view(&wgpu::TextureViewDescriptor {
             format: Some(wgpu::TextureFormat::Rgba8Unorm),
             dimension: Some(wgpu::TextureViewDimension::D2Array),
+            usage: Some(wgpu::TextureUsages::STORAGE_BINDING),
             ..Default::default()
         });
         let read_view = tex.create_view(&wgpu::TextureViewDescriptor {
             format: Some(wgpu::TextureFormat::Rgba8UnormSrgb),
             dimension: Some(wgpu::TextureViewDimension::D2Array),
+            usage: Some(wgpu::TextureUsages::TEXTURE_BINDING),
             ..Default::default()
         });
         let module = shaders.module(d, crate::shader::RT_TEXELS, &[])?;
