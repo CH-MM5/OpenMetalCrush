@@ -3156,6 +3156,8 @@ impl Renderer {
                     (slot, draws)
                 }
                 let mut placed: Vec<(u32, &[Draw])> = vec![add(body, &lc.cab, &mut inst)];
+                // Cockpit instances have no truck grime. Its unused y word carries the selected PRN123 row (1..6).
+                inst[placed[0].0 as usize].info[1] = cd.gear_lamp.filter(|&k| k < 6).map_or(0, |k| k as u32 + 1);
                 for (k, part) in lc.parts.iter().enumerate() {
                     if let Some((draws, pivot)) = part {
                         let (axis, angle) = cd.turns[k];
@@ -3163,8 +3165,10 @@ impl Renderer {
                         placed.push(add(body * Mat4::from_rotation_translation(turn, *pivot), draws, &mut inst));
                     }
                 }
-                if let Some(l) = cd.gear_lamp.and_then(|k| lc.gear_lamps.get(k)) {
-                    placed.push(add(body, l, &mut inst));
+                // The stock plate is recoloured in its own material. Custom cockpits can still draw a separate lamp.
+                let cab_slot = placed[0].0;
+                if let Some(lamp) = cd.gear_lamp.and_then(|k| lc.gear_lamps.get(k)) {
+                    placed.push((cab_slot, lamp));
                 }
                 if cd.shift_light {
                     placed.push(add(body, &lc.shift_light, &mut inst));
@@ -4599,11 +4603,12 @@ pub(crate) fn material_vertex(mat: &Material, pos: [f32; 3], uv: [f32; 2], norma
     let color = std::array::from_fn(|k| ((vc[k] as u32 * mat.color[k] as u32) / 255) as u8);
     // A layer is under 256 (track_scene.rs `MAX_LAYERS`): bits 8 to 15 hold the alpha test and the emissive light.
     let layer = mat.texture.map(|t| t.layer).unwrap_or(0) & 0xff;
-    let lamp = match mat.lamp {
+    // The fourth value in the lamp bits identifies the stock cockpit selector, not a start lamp.
+    let lamp = if mat.gear_selector { 3 } else { match mat.lamp {
         None => 0,
         Some(StartLamp::Red) => 1,
         Some(StartLamp::Green) => 2,
-    };
+    } };
     let (lit, smooth) = match mat.lighting {
         Lighting::Unlit => (0, 0),
         Lighting::Flat => (1, 0),
