@@ -55,6 +55,8 @@ pub const WATER_GAME: (&str, &str) = ("water_game.wgsl", include_str!("shaders/w
 /// The port's own water and its ice (water_surface.rs).
 pub const WATER: (&str, &str) = ("water.wgsl", include_str!("shaders/water.wgsl"));
 pub const WATER_ICE: (&str, &str) = ("water_ice.wgsl", include_str!("shaders/water_ice.wgsl"));
+/// "Realistic water" (OMC's own, docs/WATER.md): the open water mirroring the world's mirrored picture.
+pub const WATER_REAL: (&str, &str) = ("water_real.wgsl", include_str!("shaders/water_real.wgsl"));
 /// The land in the water and its smaller pictures (water_land.rs), the ripples' step (water_ripples.rs).
 pub const WATER_LAND: (&str, &str) = ("water_land.wgsl", include_str!("shaders/water_land.wgsl"));
 pub const WATER_HALF: (&str, &str) = ("water_half.wgsl", include_str!("shaders/water_half.wgsl"));
@@ -216,6 +218,9 @@ mod tests {
             (crate::ground::GROUND, &["NATURAL_LIGHT", "GROUND_PBR", "BOXES"]),
             // Terrain maps with every other feature that reads textures in the ground's fragment stage.
             (crate::ground::GROUND, &["NATURAL_LIGHT", "GROUND_PBR", "GROUND_DETAIL", "GROUND_WET", "GROUND_WEATHER", "GROUND_RIPPLES", "POOLS", "WATER_BED", "SSR", "RT_REFLECTIONS", "VOLUMETRIC", "FADE_SOLID"]),
+            // "Realistic water"'s bed, with the waves' light on it.
+            (crate::ground::GROUND, &["NATURAL_LIGHT", "GROUND_PBR", "GROUND_WET", "GROUND_WEATHER", "GROUND_RIPPLES", "POOLS", "WATER_BED", "WATER_BED_REAL", "RT_SHADOWS", "REALISTIC_SKY"]),
+            (crate::ground::GROUND, &["WATER_BED", "WATER_BED_REAL"]),
             // The ground boxes' faces take the terrain maps too, with the weather and their grain.
             (crate::ground::GROUND, &["NATURAL_LIGHT", "GROUND_PBR", "GROUND_DETAIL", "GROUND_WET", "GROUND_SNOW", "GROUND_WEATHER", "POOLS", "REALISTIC_SKY", "VOLUMETRIC", "FADE_SOLID", "BOXES"]),
             (WORLD, &[]),
@@ -244,6 +249,10 @@ mod tests {
             (WORLD, &["WORLD_COPIES", "CP3", "REALISTIC_SKY"]),
             (crate::ground::GROUND, &["NATURAL_LIGHT", "GROUND_WET", "GROUND_WEATHER", "GROUND_SNOW", "POOLS", "REALISTIC_SKY"]),
             (WATER, &["NATURAL_LIGHT", "VOLUMETRIC", "SSR", "REALISTIC_SKY"]),
+            (WATER_REAL, &[]),
+            (WATER_REAL, &["NATURAL_LIGHT", "VOLUMETRIC", "SSR", "REALISTIC_SKY"]),
+            (WATER_REAL, &["NATURAL_LIGHT", "MIRROR_DEPTH_MS"]),
+            (WATER_REAL, &["NATURAL_LIGHT", "VOLUMETRIC", "RT_REFLECTIONS", "RT_SHADOWS", "REALISTIC_SKY"]),
             (WATER_ICE, &["REALISTIC_SKY"]),
             (WATERFALLS, &["VOLUMETRIC", "REALISTIC_SKY"]),
             (LINE, &[]),

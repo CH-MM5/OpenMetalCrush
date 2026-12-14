@@ -605,6 +605,11 @@ pub struct Settings {
     /// the next race.
     pub realistic_sky: bool,
     pub cloud_quality: u32,
+    /// OMC desktop graphics addition (not in OpenMTM2; user, 2026-12-13): with Reflective water, the water mirrors the
+    /// world in its plane as a picture of its own, broken up by the waves, its wave crests let the light through, its
+    /// shallows show the bed and the light the waves focus on it, and foam runs in to the shore (omc-render
+    /// water_surface.rs, docs/WATER.md). Off by default, from the next race.
+    pub realistic_water: bool,
     /// OMC desktop graphics additions (not in OpenMTM2): physically based material layers over stock models, trucks
     /// and terrain (omc-rules `materials`, docs/PBR_MATERIALS.md). Off by default, from the next race.
     pub pbr_materials: bool,
@@ -823,6 +828,7 @@ impl Default for Settings {
             rt_lamp_shadows: false,
             realistic_sky: false,
             cloud_quality: crate::sky::DEFAULT_CLOUD_QUALITY,
+            realistic_water: false,
             pbr_materials: false,
             pbr_auto_maps: true,
             pbr_material_strength: crate::materials::DEFAULT_PBR_STRENGTH,

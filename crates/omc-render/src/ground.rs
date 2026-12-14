@@ -128,6 +128,8 @@ pub struct GroundKey {
     pub snow: bool,
     /// "Reflective water" dresses the ground (not the boxes) as the water's bed (water.rs `Bed`, group 2).
     pub water_bed: bool,
+    /// "Realistic water"'s bed: clearer water over it and the waves' light on it (`WATER_BED_REAL`).
+    pub water_real: bool,
     /// The puddles read the waves the trucks stir (water_ripples.rs through water.rs `Bed`, group 2: `GFX_RIPPLES`).
     pub ripples: bool,
     /// With the volume and the backdrops drawn, the ground and the boxes faded into them too (`FADE_SOLID`).
@@ -163,6 +165,9 @@ impl GroundKey {
         } else {
             if self.water_bed {
                 d.push("WATER_BED");
+                if self.water_real {
+                    d.push("WATER_BED_REAL");
+                }
             }
             if self.ripples && self.puddles {
                 d.push("GROUND_RIPPLES");
@@ -1313,6 +1318,23 @@ impl Ground {
         self.runs.chunks.iter().map(|c| ([c.x as f32, (c.low + c.high) / 2.0, -c.z as f32], [half, (c.high - c.low) / 2.0, half])).collect()
     }
 
+    /// Which copies of each chunk a view (`view_proj`) can see any of, a bit a copy (`copies` the frame's world copies):
+    /// for a view with no Skip hidden scenery of its own (renderer.rs, the water's mirror, cut at the water's plane, where
+    /// a chunk wholly under the water is left out too).
+    pub fn chunks_seen(&self, view_proj: &glam::Mat4, copies: &[[f32; 4]; 9]) -> Vec<u16> {
+        let frustum = crate::occlusion::Frustum::new(view_proj);
+        let half = (CHUNK_FT / 2.0) as f32;
+        self.runs
+            .chunks
+            .iter()
+            .map(|c| {
+                let mid = glam::Vec3::new(c.x as f32, (c.low + c.high) / 2.0, -c.z as f32);
+                let size = glam::Vec3::new(half, (c.high - c.low) / 2.0, half);
+                copies.iter().enumerate().filter(|(_, copy)| frustum.meets_box(mid + glam::Vec3::new(copy[0], 0.0, copy[1]), size)).fold(0u16, |m, (k, _)| m | 1 << k)
+            })
+            .collect()
+    }
+
     /// Whether chunk `c` is drawn in copy `k` this frame: within the view's range (`seen`).
     pub fn chunk_drawn(&self, c: usize, k: usize, copies: &[[f32; 4]; 9]) -> bool {
         let (Some(ch), Some(copy)) = (self.runs.chunks.get(c), copies.get(k)) else { return false };
@@ -1321,8 +1343,9 @@ impl Ground {
     }
 
     /// `hidden(chunk, copy)`: a chunk left out of the race camera's picture (Skip hidden scenery, occlusion.rs).
+    /// `fine_within`: a chunk is drawn fine only where its nearest edge is this near the eye too, feet (a mirror's).
     #[allow(clippy::too_many_arguments)]
-    pub fn draw(&self, pass: &mut wgpu::RenderPass, group0: &wgpu::BindGroup, vertices: &wgpu::Buffer, indices: &wgpu::Buffer, copies: &[[f32; 4]; 9], bed: Option<&wgpu::BindGroup>, ssr: Option<&wgpu::BindGroup>, fade: Option<(f64, [bool; 9])>, hidden: Option<&dyn Fn(usize, usize) -> bool>) -> (u32, u64) {
+    pub fn draw(&self, pass: &mut wgpu::RenderPass, group0: &wgpu::BindGroup, vertices: &wgpu::Buffer, indices: &wgpu::Buffer, copies: &[[f32; 4]; 9], bed: Option<&wgpu::BindGroup>, ssr: Option<&wgpu::BindGroup>, fade: Option<(f64, [bool; 9])>, hidden: Option<&dyn Fn(usize, usize) -> bool>, fine_within: Option<f64>) -> (u32, u64) {
         let (eye_game, draw_distance_ft) = (self.eye_game, self.draw_distance_ft);
         let (mut calls, mut tris) = (0u32, 0u64);
         let shown: Vec<u32> = (0..if self.single_copy { 1 } else { 9 }).filter(|&k| k == 0 || copies[k as usize][3] != 0.0).collect();
@@ -1384,7 +1407,9 @@ impl Ground {
                 }
                 // A chunk any of which lies where the far fade is: blended (`reachesFade`).
                 use_pipe(pass, if fading.is_some_and(|(_, (start, _))| away + c.radius >= start) { 2 } else { 0 });
-                run(pass, if near[k as usize] { &c.fine } else { &c.coarse }, k);
+                let half = CHUNK_FT / 2.0;
+                let fine = near[k as usize] && fine_within.is_none_or(|r| (dx.abs() - half).max(0.0).hypot((dz.abs() - half).max(0.0)) < r);
+                run(pass, if fine { &c.fine } else { &c.coarse }, k);
             }
         }
         (calls, tris)
@@ -1512,8 +1537,11 @@ mod tests {
 
     #[test]
     fn the_switches_compile_in_their_parts() {
-        let key = GroundKey { format: wgpu::TextureFormat::Bgra8UnormSrgb, samples: 1, defines: vec!["GLOSS", "NATURAL_LIGHT"], detail: false, box_grain: false, puddles: false, snow: false, water_bed: false, ripples: false, fade: false, ssr: false, pbr: false };
+        let key = GroundKey { format: wgpu::TextureFormat::Bgra8UnormSrgb, samples: 1, defines: vec!["GLOSS", "NATURAL_LIGHT"], detail: false, box_grain: false, puddles: false, snow: false, water_bed: false, water_real: false, ripples: false, fade: false, ssr: false, pbr: false };
         assert_eq!(key.shader_defines(false), ["NATURAL_LIGHT"]);
+        let bed = GroundKey { water_bed: true, water_real: true, ..key.clone() };
+        assert_eq!(bed.shader_defines(false), ["NATURAL_LIGHT", "WATER_BED", "WATER_BED_REAL"]);
+        assert_eq!(bed.shader_defines(true), ["NATURAL_LIGHT", "BOXES"], "the boxes are no bed");
         let pbr_key = GroundKey { pbr: true, ..key.clone() };
         assert_eq!(pbr_key.shader_defines(false), ["NATURAL_LIGHT", "GROUND_PBR"]);
         let all = GroundKey { detail: true, puddles: true, snow: true, ..key };

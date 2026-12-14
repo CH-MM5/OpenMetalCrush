@@ -58,6 +58,9 @@ pub struct RenderVisuals {
     /// Physically based material layers (pbr.wgsl, docs/PBR_MATERIALS.md), and surface relief scale percent.
     pub pbr: bool,
     pub pbr_relief_percent: u32,
+    /// "Realistic water" (water_real.wgsl, docs/WATER.md): with Reflective water in the enhanced look, the water mirrors
+    /// the world drawn mirrored in its plane, and its bed takes the waves' light.
+    pub water_real: bool,
 }
 
 /// Hardware ray tracing's switches (Options, Advanced; an OpenMetalCrush desktop addition): the sun's shadow, the
@@ -81,7 +84,7 @@ impl RtSwitches {
 impl Default for RenderVisuals {
     /// The game's own picture, drawn straight to the window: what the menus' truck previews draw.
     fn default() -> Self {
-        RenderVisuals { on: Visuals::default(), light: false, aa: AaChoice::Off, render_scale: 1.0, weather_level: 0, box_grain: false, water_reflections: false, truck_reflections: false, pools: false, backdrops: false, weather: 0, gtao: false, ssr: false, taau: false, sharpness: 0.0, rt: RtSwitches::default(), sky: false, clouds: 0, pbr: false, pbr_relief_percent: omc_rules::materials::DEFAULT_PBR_STRENGTH }
+        RenderVisuals { on: Visuals::default(), light: false, aa: AaChoice::Off, render_scale: 1.0, weather_level: 0, box_grain: false, water_reflections: false, truck_reflections: false, pools: false, backdrops: false, weather: 0, gtao: false, ssr: false, taau: false, sharpness: 0.0, rt: RtSwitches::default(), sky: false, clouds: 0, pbr: false, pbr_relief_percent: omc_rules::materials::DEFAULT_PBR_STRENGTH, water_real: false }
     }
 }
 
@@ -117,6 +120,7 @@ impl RenderVisuals {
             clouds: omc_rules::sky::cloud_level(settings),
             pbr: settings.pbr_materials && enhanced,
             pbr_relief_percent: settings.pbr_material_strength.min(omc_rules::materials::MAX_PBR_STRENGTH),
+            water_real: settings.realistic_water && on.water && enhanced,
         }
     }
 
@@ -220,6 +224,19 @@ mod tests {
         let refl = Settings { rt_reflections: true, ..Default::default() };
         assert_eq!(RenderVisuals::from_settings(&refl, true).defines(), ["RT_REFLECTIONS"]);
         assert!(RenderVisuals::from_settings(&refl, true).traced(false).defines().is_empty());
+    }
+
+    /// "Realistic water" is off by default, needs Reflective water and the enhanced look, and adds no world define (only
+    /// the water's and the bed's own programs change).
+    #[test]
+    fn realistic_water_is_off_by_default_and_needs_reflective_water() {
+        assert!(!RenderVisuals::from_settings(&Settings::default(), true).water_real);
+        let alone = Settings { realistic_water: true, ..Default::default() };
+        assert!(!RenderVisuals::from_settings(&alone, true).water_real, "not without Reflective water");
+        let on = Settings { realistic_water: true, enhanced_water: true, ..Default::default() };
+        assert!(RenderVisuals::from_settings(&on, true).water_real);
+        assert!(!RenderVisuals::from_settings(&on, false).water_real, "the classic look draws the game's water");
+        assert!(RenderVisuals::from_settings(&on, true).defines().is_empty());
     }
 
     #[test]
