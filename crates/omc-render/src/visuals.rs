@@ -226,17 +226,21 @@ mod tests {
         assert!(RenderVisuals::from_settings(&refl, true).traced(false).defines().is_empty());
     }
 
-    /// "Realistic water" is off by default, needs Reflective water and the enhanced look, and adds no world define (only
-    /// the water's and the bed's own programs change).
+    /// "Realistic water" is Reflective water's by default: it needs Reflective water and the enhanced look (so the
+    /// game's own picture, the default, has none), and adds no world define (only the water's and the bed's own programs
+    /// change).
     #[test]
-    fn realistic_water_is_off_by_default_and_needs_reflective_water() {
-        assert!(!RenderVisuals::from_settings(&Settings::default(), true).water_real);
-        let alone = Settings { realistic_water: true, ..Default::default() };
-        assert!(!RenderVisuals::from_settings(&alone, true).water_real, "not without Reflective water");
-        let on = Settings { realistic_water: true, enhanced_water: true, ..Default::default() };
+    fn realistic_water_is_reflective_waters_by_default() {
+        assert!(!RenderVisuals::from_settings(&Settings::default(), true).water_real, "not without Reflective water");
+        let on = Settings { enhanced_water: true, ..Default::default() };
         assert!(RenderVisuals::from_settings(&on, true).water_real);
         assert!(!RenderVisuals::from_settings(&on, false).water_real, "the classic look draws the game's water");
         assert!(RenderVisuals::from_settings(&on, true).defines().is_empty());
+        let off = Settings { realistic_water: false, ..on.clone() };
+        assert!(!RenderVisuals::from_settings(&off, true).water_real, "switched off, Reflective water's own");
+        let mut max = Settings::default();
+        omc_rules::settings::apply_open_mtm2(&mut max);
+        assert!(RenderVisuals::from_settings(&max, true).water_real, "Setup's Enhanced graphics");
     }
 
     #[test]

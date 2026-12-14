@@ -608,7 +608,9 @@ pub struct Settings {
     /// OMC desktop graphics addition (not in OpenMTM2; user, 2026-12-13): with Reflective water, the water mirrors the
     /// world in its plane as a picture of its own, broken up by the waves, its wave crests let the light through, its
     /// shallows show the bed and the light the waves focus on it, and foam runs in to the shore (omc-render
-    /// water_surface.rs, docs/WATER.md). Off by default, from the next race.
+    /// water_surface.rs, docs/WATER.md). On by default, so it is Enhanced graphics' water wherever Reflective water is on
+    /// (High, Max, Setup's Enhanced; user, 2026-12-13); the game's own picture has no Reflective water. From the next
+    /// race.
     pub realistic_water: bool,
     /// OMC desktop graphics additions (not in OpenMTM2): physically based material layers over stock models, trucks
     /// and terrain (omc-rules `materials`, docs/PBR_MATERIALS.md). Off by default, from the next race.
@@ -828,7 +830,7 @@ impl Default for Settings {
             rt_lamp_shadows: false,
             realistic_sky: false,
             cloud_quality: crate::sky::DEFAULT_CLOUD_QUALITY,
-            realistic_water: false,
+            realistic_water: true,
             pbr_materials: false,
             pbr_auto_maps: true,
             pbr_material_strength: crate::materials::DEFAULT_PBR_STRENGTH,

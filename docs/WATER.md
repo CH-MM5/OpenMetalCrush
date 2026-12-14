@@ -2,8 +2,10 @@
 
 OpenMetalCrush's own, not in OpenMTM2. OpenMTM2's Reflective water (`docs/VISUALS.md` there, "Water"; ported as
 `water.wgsl`) is drawn in one pass that needs no second view of the scene: it mirrors the sky art and a small map of the
-land round the water. Realistic water builds on it and spends what that leaves out. Off by default and taken from the
-next race; off, the picture is OpenMTM2's.
+land round the water. Realistic water builds on it and spends what that leaves out. It is on by default, so it is the
+water of Enhanced graphics wherever Reflective water is on (High, Max and Setup's Enhanced; Low and the game's own
+picture, the default, have no Reflective water; user 2026-12-13). Taken from the next race; off, the picture is
+OpenMTM2's.
 
 | Setting (settings JSON) | Options (Display, Advanced) | What it does |
 |---|---|---|
@@ -17,8 +19,8 @@ For a run only: `--realistic-water`, which turns Reflective water on too (not st
   screen's size, cut at the plane (the pass MTM2's own Water reflections use, `renderer.rs` "water mirror"), and its
   smaller pictures are made from it (`water_half.wgsl`). The banks, the trees, the trucks, the clouds and the sun stand
   whole and upside down in the water. Each wave tilts the way a point's reflection leaves it, so the picture is read
-  where that way leads: the reflection breaks up near the eye and is drawn out up and down far off. It is blurred as much
-  as the water is rough there: across the reflection by the smaller pictures, up and down by three reads along the
+  where that way leads: the reflection breaks up near the eye and is drawn out up and down far off. It is blurred as
+  much as the water is rough there: across the reflection by the smaller pictures, up and down by three reads along the
   streak. Where the mirror's picture does not reach (its edges, a lake at a level of its own, the eye under the water)
   the water mirrors as Reflective water does, with the screen's or the rays' reflections where those are on. The mirror
   is drawn only while the eye is above the water's level; a headset draws without it.
@@ -26,11 +28,11 @@ For a run only: `--realistic-water`, which turns Reflective water on too (not st
   mirror's own depth says the thing mirrored stands, and short of a bank it meets on the way (six steps over the ground
   map), so the far shore of a lake stands in the water at its foot and not in a patch of sky. The waves turn the way
   less than they tilt it (40 %), so a tree's reflection breaks up without coming apart into sky.
-- **The crests.** Looking toward a low sun, the light that went into a wave's sunward face comes out through its thin top
-  in the water's colour, so the crests glow green over deep water.
-- **Clearer water.** A foot of it takes 30 % of red, 7.5 % of green and 5.5 % of blue (Reflective water's pond water takes
-  42, 11.5 and 8 %), so a truck's depth still shows its bed and the colour deepens from the shore out. Seen low over deep
-  water it sends back more of its own light, as a longer path through it does.
+- **The crests.** Looking toward a low sun, the light that went into a wave's sunward face comes out through its thin
+  top in the water's colour, so the crests glow green over deep water.
+- **Clearer water.** A foot of it takes 30 % of red, 7.5 % of green and 5.5 % of blue (Reflective water's pond water
+  takes 42, 11.5 and 8 %), so a truck's depth still shows its bed and the colour deepens from the shore out. Seen low
+  over deep water it sends back more of its own light, as a longer path through it does.
 - **The waves' light on the bed.** Sunlight is bent at the surface toward each facet's normal, a quarter of the facet's
   slope aside per foot of depth. Each of the 32 pictures of Reflective water's wave field is lit so once a run
   (`omc-rules` `caustics`): every point sends its light down and adds it where it lands, which gathers it into bright
@@ -38,8 +40,8 @@ For a run only: `--realistic-water`, which turns Reflective water on too (not st
   are laid at, in step with them, from the finest under a little water to the next deeper, where the sun's light came in
   through the surface. It comes in over the first foot, fades out between 7 and 16 ft, and is as strong as the weather
   shows the sun and the wind raises waves; none under ice.
-- **Foam that runs in.** Over Reflective water's lace at the shore, bands of foam run in toward the shoreline through the
-  shallows and break up.
+- **Foam that runs in.** Over Reflective water's lace at the shore, bands of foam run in toward the shoreline through
+  the shallows and break up.
 
 The waves, the ripples and wakes, the rain's rings, Normal-Water, the glint, the shadows, the ice and the water seen
 from below are Reflective water's.
