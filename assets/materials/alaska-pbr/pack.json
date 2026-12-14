@@ -151,7 +151,7 @@
       "layer": {
         "preset": "grass",
         "roughness": 0.92,
-        "normalStrength": 1.0,
+        "normalStrength": 0.55,
         "aoStrength": 0.8,
         "wetRoughness": 0.42,
         "wetDarken": 0.22,
@@ -204,7 +204,7 @@
       "layer": {
         "preset": "grass",
         "roughness": 0.92,
-        "normalStrength": 1.0,
+        "normalStrength": 0.55,
         "aoStrength": 0.8,
         "wetRoughness": 0.42,
         "wetDarken": 0.22,

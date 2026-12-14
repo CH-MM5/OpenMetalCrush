@@ -702,17 +702,17 @@ def ground(name, preset, maps=None, kind=None, texture=None, feet=None, **layer)
     return out
 
 
-JUNGLE = dict(roughness=0.88, normalStrength=1.3, aoStrength=0.6, wetRoughness=0.48, wetDarken=0.22)
+JUNGLE = dict(roughness=0.88, normalStrength=0.85, aoStrength=0.6, wetRoughness=0.48, wetDarken=0.22)
 
 
 def ground_rules():
     return [
         ground("jungle grass (grass): lush tussocks", "grass", "JUNGLE", kind="grass", feet=8, **JUNGLE),
         ground("the course (dirt): rocky jungle dirt, pebbles and old tire tracks, mud when wet", "dirt", "PATH",
-               kind="dirt", feet=16, roughness=0.9, normalStrength=1.6, aoStrength=0.8, wetRoughness=0.34,
+               kind="dirt", feet=16, roughness=0.9, normalStrength=1.1, aoStrength=0.8, wetRoughness=0.34,
                wetDarken=0.38),
         ground("the island's rock (rock): jointed, pitted volcanic rock", "rock", "ROCK", kind="rock", feet=32,
-               roughness=0.88, normalStrength=1.5, aoStrength=0.85, wetRoughness=0.4, wetDarken=0.32),
+               roughness=0.88, normalStrength=0.9, aoStrength=0.85, wetRoughness=0.4, wetDarken=0.32),
         ground("default (the grass tiles of no kind)", "grass", "JUNGLE", kind="default", feet=8, **JUNGLE),
     ]
 

@@ -837,9 +837,9 @@ def ground(name, preset, maps=None, kind=None, texture=None, feet=None, **layer)
     return out
 
 
-GRASS = dict(roughness=0.9, normalStrength=1.6, aoStrength=0.8, wetRoughness=0.5, wetDarken=0.2)
+GRASS = dict(roughness=0.9, normalStrength=0.75, aoStrength=0.8, wetRoughness=0.5, wetDarken=0.2)
 DIRT = dict(roughness=0.88, normalStrength=1.6, aoStrength=0.8, wetRoughness=0.3, wetDarken=0.36)
-GRAVEL = dict(roughness=0.82, normalStrength=1.6, aoStrength=0.85, wetRoughness=0.34, wetDarken=0.3)
+GRAVEL = dict(roughness=0.82, normalStrength=0.65, aoStrength=0.85, wetRoughness=0.34, wetDarken=0.3)
 CONCRETE = dict(roughness=0.8, metallic=0.0, normalStrength=1.4, aoStrength=0.85, wetRoughness=0.32, wetDarken=0.26)
 
 
@@ -858,7 +858,7 @@ def ground_rules():
         rules.append(ground(f"{what} ({stem})", "dirt", "FARMDIRT", texture=stem, feet=32, **DIRT))
     rules += [
         ground("railroad (TP8TK00): ballast, timber ties, steel tie plates and rails", "rock", "RAILS",
-               texture="TP8TK00", roughness=0.84, metallic=0.0, normalStrength=1.4, aoStrength=0.9,
+               texture="TP8TK00", roughness=0.84, metallic=0.0, normalStrength=0.65, aoStrength=0.9,
                wetRoughness=0.3, wetDarken=0.24),
         ground("bridge deck (TP8BG00): concrete, stone kerb at the left", "concrete", "DECK_L", texture="TP8BG00",
                **CONCRETE),

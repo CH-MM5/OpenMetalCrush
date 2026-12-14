@@ -520,7 +520,7 @@ fn lit_as_ground(c: vec3<f32>, n: vec3<f32>, geo: vec3<f32>, world: vec3<f32>, d
     }
 #ifdef TRACK_PBR
     let v = normalize(view.eye.xyz - world);
-    let s = PbrSurface(c, n, SNOW_ROUGHNESS, 0.0, SNOW_CLEARCOAT, SNOW_CLEARCOAT_ROUGHNESS, 1.0, SNOW_F0, 0.0);
+    let s = PbrSurface(c, n, SNOW_ROUGHNESS, 0.0, SNOW_CLEARCOAT, SNOW_CLEARCOAT_ROUGHNESS, 1.0, SNOW_F0, 0.0, n);
     let back = reflect(-v, n);
     var rgb = pbr_sun_light(s, v, shadow) + pbr_indirect_light(s, v, snow_env(back, SNOW_ROUGHNESS), snow_env(back, SNOW_CLEARCOAT_ROUGHNESS));
 #ifdef POOLS

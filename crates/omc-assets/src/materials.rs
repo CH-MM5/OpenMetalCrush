@@ -1428,9 +1428,14 @@ mod tests {
     /// a name no other pack has, every file of its `maps/` is built in, decodes and is used (named by a rule, or the
     /// sidecar of a texture a rule names), every map a rule names is in the pack, a rule's normal, ORM and emissive maps
     /// are one size (and square for a terrain rule), every normal (a `_N` map or one a rule names as its `normalMap`)
-    /// points outward with unit length, a `mapFeet` is a length, and its maps stay within 4 MiB.
+    /// points outward with unit length, a `mapFeet` is a length, and its maps stay within 4 MiB. A ground terrain rule's
+    /// normal map, at the rule's strength, is no steeper than `GROUND_SLOPE_MAX` (root mean square): how far its slopes
+    /// spread is how far its sheen spreads, and the ground's kinds meet without one glittering beside the next.
     #[test]
     fn every_built_in_pack_is_sound() {
+        /// The steepest root mean square slope (rise over run) a ground terrain rule's normal map draws at its strength:
+        /// tussocks, clods and gravel at about 0.6, packed dirt and sand from 0.15.
+        const GROUND_SLOPE_MAX: f32 = 0.7;
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/materials");
         let built = LoadedMaterialPack::built_in_named();
         let mut dirs: Vec<PathBuf> =
@@ -1459,6 +1464,7 @@ mod tests {
 
             let mut used = BTreeSet::new();
             let mut normals = BTreeSet::new();
+            let mut slopes: HashMap<String, f32> = HashMap::new();
             for rule in &pack.manifest.rules {
                 let l = &rule.layer;
                 if let Some(key) = l.normal_map.as_deref().and_then(sanitize_rel_path) {
@@ -1484,6 +1490,28 @@ mod tests {
                 }
                 if let Some(feet) = l.map_feet {
                     assert!(feet.is_finite() && feet > 0.0, "{folder}: rule {:?} mapFeet {feet} is not a length", rule.name);
+                }
+                let ground = l.preset.is_none_or(SurfacePreset::is_ground);
+                if let (MaterialScope::Terrain, true, Some(key)) = (rule.target.scope, ground, l.normal_map.as_deref().and_then(sanitize_rel_path)) {
+                    let rms = *slopes.entry(key.clone()).or_insert_with(|| {
+                        let px = images[&key].rgba.as_chunks::<4>().0;
+                        let n = px.len().max(1) as f32;
+                        let sum: f32 = px
+                            .iter()
+                            .map(|p| {
+                                let [x, y, z] = [p[0], p[1], p[2]].map(|c| c as f32 / 255.0 * 2.0 - 1.0);
+                                (x * x + y * y) / z.max(0.05).powi(2)
+                            })
+                            .sum();
+                        (sum / n).sqrt()
+                    });
+                    let strength = l.normal_strength.or(l.preset.map(|p| ResolvedMaterial::from_preset(p).normal_strength)).unwrap_or(1.0);
+                    assert!(
+                        rms * strength <= GROUND_SLOPE_MAX,
+                        "{folder}: terrain rule {:?} draws {key} at a slope of {:.2} (map {rms:.2} x strength {strength}), over {GROUND_SLOPE_MAX}",
+                        rule.name,
+                        rms * strength
+                    );
                 }
             }
             for rel in &maps {

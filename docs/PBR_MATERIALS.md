@@ -40,7 +40,12 @@ clean-room rules. Any omitted field in a higher layer preserves the value from l
    - `truck-tire`: matte vulcanized rubber (high roughness, zero metallic/clearcoat, strong tread relief)
    - `truck-axle`, `truck-driveshaft`, `truck-suspension`: brushed painted steel
    - `truck-cockpit`: matte vinyl/plastic interior
-   - `terrain`, `ground-box`: physical defaults derived from the tile's `.TTY` surface kind (`cement`, `dirt`, `mud`, `sand`, `grass`, `gravel`, `ice`, `snow`, `metal`, `wood`, `rock`)
+   - `terrain`, `ground-box`: physical defaults derived from the tile's `.TTY` surface kind (`cement`, `dirt`, `mud`, `sand`, `grass`, `gravel`, `ice`, `snow`, `metal`, `wood`, `rock`).
+     Ground of every kind (dirt, grass, sand, mud, rock, concrete, asphalt, brick and wood, whichever layer gave the
+     preset) shares one reflectance, 0.38 (F0 about 0.023), unless a rule sets `reflectance` itself
+     (`GROUND_REFLECTANCE`): their presets differ for the models that take them, but on the ground a gravel lane at
+     the stone's 0.04 beside dirt at 0.02 shone twice as bright in the sky's reflection, a patch with no reason to
+     stand out. Snow, ice and metal keep their own.
 2. **Built-in semantic stem rules (Layer 1)**:
    - Clean-room pattern matching for common surface categories (`*CHROME*`, `*GLASS*`, `*TIRE*`, `*WOOD*`, `*BRICK*`, `*ROCK*`, `*ASPH*`, `*METAL*`, `*RUST*`, `*TREE*`, `*LITE*`, `*CAR*`, etc.), plus model flags (`foliage`, `blended`, `shiny`). They match the ground's textures by stem too, so a road or
      grate tile whose `.TTY` value says nothing (`0`) still reads as asphalt or metal.
@@ -159,6 +164,11 @@ How they are drawn:
 - The map normal takes the place of the micro relief the shader draws from the tile's colours, scaled by the rule's
   `normalStrength` and Surface relief strength. It fades out with distance: from about 6 to 32 repeats of the map
   away (one repeat is a cell for a `tile` map, `mapFeet` for a `world` map), and never nearer than 45 to 260 feet.
+- The slopes the map no longer draws become roughness: those a smaller copy of the map averages away, and as the map
+  fades out all of them. Each smaller copy of a normal map keeps the spread of the slopes it averaged in its alpha
+  (`ground.rs` `map_mip`, up to `MAP_VAR_MAX`), added to the roughness as a spread of facets (Toksvig, LEAN mapping).
+  So bumpy ground stays as dull far off as its bumps make it near, and two kinds whose maps fade at different
+  distances do not part into a smooth patch that mirrors the sky beside one still drawn bumpy.
 - The ORM's occlusion darkens the ground's ambient light, scaled by `aoStrength`; its roughness, metallic and
   clearcoat take the place of the rule's. An ORM with no alpha (or alpha 255 everywhere) leaves clearcoat at the
   rule's value. Rain, puddles and snow then work on them as on any ground.
@@ -178,6 +188,11 @@ Authoring advice:
 - A power of two for `mapFeet` (4, 8, 16, 32, 64 ...) keeps the repeat aligned with the cells and with the world's
   copies. A map that repeats over a few feet hides its repeat best when it has no strong single features.
 - Keep the maps square and a rule's normal and ORM one size; 512 or 1024 is plenty for a world map of 16 to 64 feet.
+- Keep a ground map's slopes moderate: its root mean square slope (rise over run, the map's own times
+  `normalStrength`) at most 0.7. Tussocks, clods and gravel look right at about 0.6, packed dirt and sand from 0.15.
+  How far the slopes spread is how far the sheen spreads, so a map much steeper than its neighbours glitters and its
+  patch of ground stands out. `every_built_in_pack_is_sound` holds the built-in packs' ground rules to it; scale
+  `normalStrength` rather than redrawing the map.
 - `--dump-materials` lists the track's ground textures, one rule each (`Terrain texture <STEM> (<kind>, .TTY
   <value>, slot <n>)`), after the rule for each surface kind, ready to be given maps.
 
@@ -302,14 +317,19 @@ object, or full track (modeled on `assets/materials/snakebite-pbr/`):
   Fresnel, energy-conserving diffuse, and a glTF-style clearcoat specular lobe (attenuating the base layer).
 - **Indirect IBL**: hemisphere ambient diffuse modulated by cavity AO plus Karis's analytical split-sum
   environment BRDF reading the mipmapped race sky (automatically using the live dynamic clouds when Realistic
-  sky is enabled) blended with ground bounce below the horizon.
+  sky is enabled) blended with ground bounce below the horizon. On the ground the sky is read along the lobe's
+  dominant direction, which leans from the mirror direction toward the normal as roughness grows (Lagarde and de
+  Rousiers, `pbr_spec_dir`), and the edge between sky and ground bounce widens with roughness, so a rough face that
+  tips a little toward the sky does not jump from the ground's light to the sky's.
 - **Hardware ray-traced reflections**: when `rtReflections` is enabled alongside PBR material layers, glossy
   paint, chrome, glass, and wet metallic surfaces trace live reflections of the surrounding track and trucks.
 - **PBR spot lights**: truck headlights, start gantry bars, and Community Patch 3 track lights evaluate full
   Cook-Torrance specular and clearcoat highlights (with ray-traced lamp shadows when `rtLampShadows` is on).
 - **Weather response**: Rain dynamically darkens porous materials, lowers surface roughness according to
   `wetRoughness`, and adds a thin water clearcoat film on upward-facing surfaces; Dusk and Night automatically
-  bring up `emissiveNightOnly` lamps and signs.
+  bring up `emissiveNightOnly` lamps and signs. On the ground the film has a normal of its own (`coat_normal`): the
+  ground's shape with a third of its relief (`GROUND_COAT_RELIEF`), as water lies over the small bumps, so a bumpy
+  map does not break the film into frosty glitter.
 - **Terrain PBR**: `ground.wgsl` (`GROUND_PBR`) reads per-slot PBR properties packed into rows 1 and 2 of the
   ground tile `place` table and, in row 3, which pair of terrain maps a slot has and how it lies (the maps in one
   texture array at group 1 binding 17, bound only with PBR on). It applies the slot's map normal, or else
@@ -411,8 +431,8 @@ and 0.51 ms with tire tracks off (0.63 ms and 0.53 ms with the ribbons alone, be
 - Rules compose field by field and no value clears a field: a later rule cannot take away a map an earlier rule gave
   (target the ground by texture rather than by kind to leave some of it without).
 - The clear coat rain lays on ground that faces up cannot be turned off or roughened by a rule, so grass still has a
-  wet sheen in the rain (its relief breaks it into glints). A texture used both above and below water takes the same
-  maps in both.
+  wet sheen in the rain (only a third of its relief reaches the film). A texture used both above and below water
+  takes the same maps in both.
 - Placed models the SIT marks as not colliding (box types 6 and 7, or a priority above the detail level) are drawn
   by `omc-render` `forest.rs`, which has no PBR variant: no pack reaches them (the start gantry's `STLITE` on every
   track, WAR's checkpoint arches and spike stakes, GRAVEY's mausoleum, JUNK's banners, and others).

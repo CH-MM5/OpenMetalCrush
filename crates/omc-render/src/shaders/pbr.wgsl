@@ -22,6 +22,9 @@ struct PbrSurface {
     ao: f32,
     f0_dielectric: f32,
     foliage: f32,
+    // The clear coat's own normal: a lacquer or a film of water lies over the surface's finest relief, not in it. The
+    // surface's normal where the coat follows every bump (paint, glass); the ground's film a smoother one (ground.wgsl).
+    coat_normal: vec3<f32>,
 };
 
 // Trowbridge-Reitz GGX normal distribution function.
@@ -42,6 +45,15 @@ fn pbr_f_schlick(vdh: f32, f0: vec3<f32>) -> vec3<f32> {
     let x = clamp(1.0 - vdh, 0.0, 1.0);
     let x2 = x * x;
     return f0 + (vec3<f32>(1.0) - f0) * (x2 * x2 * x);
+}
+
+// The direction most of a rough lobe's reflection comes from, between the mirror direction and the normal, the more
+// so the rougher (Lagarde and de Rousiers, "Moving Frostbite to PBR", 2014, `getSpecularDominantDir`). A rough surface
+// seen low reflects the sky above it more than the horizon in front of it.
+fn pbr_spec_dir(n: vec3<f32>, v: vec3<f32>, roughness: f32) -> vec3<f32> {
+    let r = clamp(roughness, 0.0, 1.0);
+    let smooth_ = 1.0 - r;
+    return normalize(mix(n, reflect(-v, n), smooth_ * (sqrt(smooth_) + r)));
 }
 
 // Roughness-attenuated Schlick Fresnel for IBL (prevents bright rim halos on rough surfaces).
@@ -89,7 +101,8 @@ fn pbr_wet_surface(s: PbrSurface, wet: f32, wet_roughness: f32, wet_darken: f32)
     if wet <= 0.001 {
         return out;
     }
-    let up_facing = smoothstep(-0.1, 0.65, s.normal.y);
+    // The film lies on the coat's face.
+    let up_facing = smoothstep(-0.1, 0.65, s.coat_normal.y);
     let w = wet * mix(0.45, 1.0, up_facing);
     // Porous non-metals darken and become more saturated when wet.
     let porosity = (1.0 - s.metallic) * wet_darken * w;
@@ -130,15 +143,18 @@ fn pbr_direct_light(s: PbrSurface, v: vec3<f32>, l: vec3<f32>, radiance: vec3<f3
 
     var brdf = diff + spec_base;
 
-    // Automotive / lacquer clearcoat layer (glTF KHR_materials_clearcoat).
-    if s.clearcoat > 0.005 && ndl > 1e-5 {
+    // Automotive / lacquer clearcoat layer (glTF KHR_materials_clearcoat), on the coat's own normal.
+    let cndl = max(dot(s.coat_normal, l), 0.0);
+    if s.clearcoat > 0.005 && cndl > 1e-5 {
         let cr = clamp(s.clearcoat_roughness, 0.02, 1.0);
         let ca = cr * cr;
         let ca2 = max(ca * ca, 1e-5);
+        let cndv = max(dot(s.coat_normal, v), 1e-4);
+        let cndh = max(dot(s.coat_normal, h), 0.0);
         let fc = pbr_f_schlick(vdh, vec3<f32>(0.04)).x;
-        let dc = pbr_d_ggx(ndh, ca2);
-        let vc = pbr_v_smith_ggx(ndv, ndl, ca2);
-        let coat_spec = (dc * vc * fc) * s.clearcoat * ndl;
+        let dc = pbr_d_ggx(cndh, ca2);
+        let vc = pbr_v_smith_ggx(cndv, cndl, ca2);
+        let coat_spec = (dc * vc * fc) * s.clearcoat * cndl;
         brdf = brdf * (1.0 - s.clearcoat * fc) + vec3<f32>(coat_spec);
     }
 
@@ -163,7 +179,8 @@ fn pbr_indirect_light(s: PbrSurface, v: vec3<f32>, env_base: vec3<f32>, env_coat
 
     if s.clearcoat > 0.005 {
         let cr = clamp(s.clearcoat_roughness, 0.02, 1.0);
-        let fc = pbr_f_schlick_rough(ndv, vec3<f32>(0.04), cr).x * s.clearcoat;
+        let cndv = max(dot(s.coat_normal, v), 1e-4);
+        let fc = pbr_f_schlick_rough(cndv, vec3<f32>(0.04), cr).x * s.clearcoat;
         let coat_ao = mix(1.0, spec_ao, 0.5);
         out = out * (1.0 - fc) + env_coat * fc * coat_ao;
     }

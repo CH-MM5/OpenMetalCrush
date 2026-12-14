@@ -552,6 +552,7 @@ fn fs_main(in: VertexOut, @builtin(front_facing) front: bool) -> @location(0) ve
             ao,
             pbr_mat.params1.z,
             foliage,
+            n,
         );
         // Dynamic weather and truck-grime wetness (indoor parts keep dry via view.pbr.x == 0 or inst_flags bit 2 for cockpit).
         if (in.inst_flags & 2u) == 0u {

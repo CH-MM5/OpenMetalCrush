@@ -1053,7 +1053,7 @@
       "layer": {
         "preset": "dirt",
         "roughness": 0.94,
-        "normalStrength": 1.0,
+        "normalStrength": 0.45,
         "aoStrength": 0.85,
         "wetRoughness": 0.36,
         "wetDarken": 0.38,

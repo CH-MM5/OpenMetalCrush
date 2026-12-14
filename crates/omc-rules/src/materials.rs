@@ -88,6 +88,31 @@ pub enum SurfacePreset {
     EmissiveLamp,
 }
 
+impl SurfacePreset {
+    /// Whether the preset is ground or the plain matter laid in it: dirt, grass, sand, mud, rock, concrete, asphalt,
+    /// brick and wood. Ground of these kinds shares `GROUND_REFLECTANCE`.
+    pub fn is_ground(self) -> bool {
+        matches!(
+            self,
+            SurfacePreset::Dirt
+                | SurfacePreset::Grass
+                | SurfacePreset::Sand
+                | SurfacePreset::Mud
+                | SurfacePreset::Rock
+                | SurfacePreset::Concrete
+                | SurfacePreset::Asphalt
+                | SurfacePreset::Brick
+                | SurfacePreset::Wood
+        )
+    }
+}
+
+/// The reflectance all ground of a kind that `SurfacePreset::is_ground` names takes in the terrain and ground box scopes
+/// (F0 about 0.023, as dirt and grass), unless a rule sets its own. Their presets differ (rock and concrete 0.5, dirt
+/// 0.35) for the models that take them, but on the ground a gravel lane beside dirt then shone twice as bright in the
+/// sky's reflection: a patch that stood out for no reason anyone could see.
+pub const GROUND_REFLECTANCE: f32 = 0.38;
+
 /// How a terrain rule's `normalMap` and `ormMap` lie on the ground (`mapSpace`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -628,6 +653,16 @@ impl ResolvedMaterial {
         m
     }
 
+    /// A preset's values as the ground takes them when no rule names the ground: its own, with the reflectance ground
+    /// shares when it is ground (`GROUND_REFLECTANCE`).
+    pub fn ground_preset(preset: SurfacePreset) -> Self {
+        let mut m = Self::from_preset(preset);
+        if preset.is_ground() {
+            m.reflectance = GROUND_REFLECTANCE;
+        }
+        m
+    }
+
     /// Dielectric F0 reflectance derived from `reflectance` (`0.16 * r^2`, matching Filament/glTF).
     pub fn dielectric_f0(&self) -> f32 {
         let r = self.reflectance.clamp(0.0, 1.0);
@@ -893,10 +928,13 @@ impl MaterialLayerStack {
     /// Resolves the final PBR surface material for `q`.
     pub fn resolve(&self, q: &MaterialQuery<'_>) -> ResolvedMaterial {
         let mut out = base_for_query(q);
+        // Whether a rule that matched set the reflectance itself (below).
+        let mut reflectance_set = false;
         // Layer 1: built-in clean-room semantic rules (stock texture/model naming patterns).
         for rule in &self.builtin {
             if rule.target.matches(q) {
                 out.apply(&rule.layer, None);
+                reflectance_set |= rule.layer.reflectance.is_some();
             }
         }
         // Mesh-level hints from stock model flags (foliage translucency, shiny facets, blended glass).
@@ -919,6 +957,7 @@ impl MaterialLayerStack {
             for rule in &pack.rules {
                 if rule.target.matches(q) {
                     out.apply(&rule.layer, Some(*pack_idx));
+                    reflectance_set |= rule.layer.reflectance.is_some();
                     matched = true;
                 }
             }
@@ -928,6 +967,10 @@ impl MaterialLayerStack {
         }
         if !self.auto_synthesize {
             out.auto_synthesize = false;
+        }
+        // Ground of every kind shares one reflectance, so kinds meet without a seam in their sheen.
+        if matches!(q.scope, MaterialScope::Terrain | MaterialScope::GroundBox) && !reflectance_set && out.preset.is_ground() {
+            out.reflectance = GROUND_REFLECTANCE;
         }
         out
     }
@@ -1246,6 +1289,48 @@ mod tests {
         // A query without the stem (as before ground textures were named) meets only the kind's rule.
         let unnamed = stack.resolve(&MaterialQuery { scope: MaterialScope::Terrain, track: Some("BAJA"), tty_value: Some(702), ..Default::default() });
         assert!((unnamed.roughness - 0.9).abs() < 1e-6 && unnamed.maps.normal_map.is_none());
+    }
+
+    /// Ground of every kind shares one reflectance whatever its preset, unless a rule sets its own; a model keeps its
+    /// preset's.
+    #[test]
+    fn ground_of_every_kind_shares_one_reflectance() {
+        let stack = MaterialLayerStack::new(Vec::new(), true);
+        let at = |scope: MaterialScope, tty: i32| stack.resolve(&MaterialQuery { scope, tty_value: Some(tty), ..Default::default() });
+        // Asphalt, dirt, mud, sand, grass, rock and wood ground.
+        for tty in [100, 200, 300, 500, 600, 700, 1100] {
+            let r = at(MaterialScope::Terrain, tty);
+            assert!(r.preset.is_ground(), "{tty}: {:?}", r.preset);
+            assert!((r.reflectance - GROUND_REFLECTANCE).abs() < 1e-6, "{tty}: {:?} {}", r.preset, r.reflectance);
+        }
+        // Snow and ice keep theirs, as does a rock model.
+        assert!((at(MaterialScope::Terrain, 900).reflectance - 0.52).abs() < 1e-6);
+        assert!((at(MaterialScope::Terrain, 800).reflectance - 0.45).abs() < 1e-6);
+        let rock_model = stack.resolve(&MaterialQuery { scope: MaterialScope::TrackModel, texture: Some("ROCK01"), ..Default::default() });
+        assert_eq!(rock_model.preset, SurfacePreset::Rock);
+        assert!((rock_model.reflectance - 0.5).abs() < 1e-6);
+        assert!((ResolvedMaterial::ground_preset(SurfacePreset::Concrete).reflectance - GROUND_REFLECTANCE).abs() < 1e-6);
+
+        // A pack's rock is ground too, until a rule sets the reflectance itself.
+        let pack = |layer: &str| {
+            MaterialPackManifest::parse_json(&format!(
+                r#"{{"format":"omc-material-layer","version":1,"rules":[
+                    {{"target":{{"scope":"terrain","surfaceKind":"gravel"}},"layer":{layer}}}]}}"#
+            ))
+            .unwrap()
+        };
+        let r = MaterialLayerStack::new(vec![pack(r#"{"preset":"rock","roughness":0.9}"#)], true).resolve(&MaterialQuery {
+            scope: MaterialScope::Terrain,
+            tty_value: Some(702),
+            ..Default::default()
+        });
+        assert!((r.reflectance - GROUND_REFLECTANCE).abs() < 1e-6);
+        let r = MaterialLayerStack::new(vec![pack(r#"{"preset":"rock","reflectance":0.6}"#)], true).resolve(&MaterialQuery {
+            scope: MaterialScope::Terrain,
+            tty_value: Some(702),
+            ..Default::default()
+        });
+        assert!((r.reflectance - 0.6).abs() < 1e-6);
     }
 
     #[test]

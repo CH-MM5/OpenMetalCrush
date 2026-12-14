@@ -501,7 +501,7 @@ def manifest():
              regions=[{"rect": [0.0, 0.75, 1.0, 1.0], "roughness": 0.84}]),
     ]
     # The ground. Later rules win: surface kinds first, then texture patterns.
-    gravel = dict(roughness=0.88, normalStrength=1.0, aoStrength=0.85, wetRoughness=0.34, wetDarken=0.28)
+    gravel = dict(roughness=0.88, normalStrength=0.65, aoStrength=0.85, wetRoughness=0.34, wetDarken=0.28)
     mud = dict(roughness=0.84, normalStrength=1.0, aoStrength=0.85, wetRoughness=0.26, wetDarken=0.34)
     rock = dict(roughness=0.84, normalStrength=1.0, aoStrength=0.9, wetRoughness=0.3, wetDarken=0.28)
     rules += [

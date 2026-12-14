@@ -497,7 +497,7 @@ def manifest():
     ]
     # The ground. Later rules win: surface kinds first, then texture patterns.
     mud = dict(roughness=0.84, normalStrength=1.0, aoStrength=0.85, wetRoughness=0.22, wetDarken=0.36)
-    grass = dict(roughness=0.92, normalStrength=1.0, aoStrength=0.8, wetRoughness=0.42, wetDarken=0.22)
+    grass = dict(roughness=0.92, normalStrength=0.55, aoStrength=0.8, wetRoughness=0.42, wetDarken=0.22)
     rock = dict(roughness=0.82, normalStrength=1.0, aoStrength=0.9, wetRoughness=0.3, wetDarken=0.3)
     rules += [
         ground("dirt (the course's churned mud)", "dirt", "MUD", kind="dirt", feet=32, **mud),

@@ -222,7 +222,7 @@
       "layer": {
         "preset": "rock",
         "roughness": 0.88,
-        "normalStrength": 1.0,
+        "normalStrength": 0.65,
         "aoStrength": 0.85,
         "wetRoughness": 0.34,
         "wetDarken": 0.28,

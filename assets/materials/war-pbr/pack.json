@@ -124,7 +124,7 @@
       "layer": {
         "preset": "dirt",
         "roughness": 0.88,
-        "normalStrength": 1.4,
+        "normalStrength": 1.05,
         "aoStrength": 0.78,
         "wetRoughness": 0.34,
         "wetDarken": 0.36,
@@ -141,7 +141,7 @@
       "layer": {
         "preset": "dirt",
         "roughness": 0.88,
-        "normalStrength": 1.4,
+        "normalStrength": 1.05,
         "aoStrength": 0.78,
         "wetRoughness": 0.34,
         "wetDarken": 0.36,

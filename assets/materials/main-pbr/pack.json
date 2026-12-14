@@ -302,7 +302,7 @@
       "layer": {
         "preset": "grass",
         "roughness": 0.88,
-        "normalStrength": 1.3,
+        "normalStrength": 0.85,
         "aoStrength": 0.6,
         "wetRoughness": 0.48,
         "wetDarken": 0.22,
@@ -323,7 +323,7 @@
       "layer": {
         "preset": "dirt",
         "roughness": 0.9,
-        "normalStrength": 1.6,
+        "normalStrength": 1.1,
         "aoStrength": 0.8,
         "wetRoughness": 0.34,
         "wetDarken": 0.38,
@@ -344,7 +344,7 @@
       "layer": {
         "preset": "rock",
         "roughness": 0.88,
-        "normalStrength": 1.5,
+        "normalStrength": 0.9,
         "aoStrength": 0.85,
         "wetRoughness": 0.4,
         "wetDarken": 0.32,
@@ -365,7 +365,7 @@
       "layer": {
         "preset": "grass",
         "roughness": 0.88,
-        "normalStrength": 1.3,
+        "normalStrength": 0.85,
         "aoStrength": 0.6,
         "wetRoughness": 0.48,
         "wetDarken": 0.22,

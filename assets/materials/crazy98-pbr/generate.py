@@ -923,7 +923,7 @@ def ground_rule(name, preset, maps=None, kind=None, texture=None, feet=None, **l
 
 ROAD = dict(roughness=0.86, normalStrength=1.0, aoStrength=0.7, wetRoughness=0.24, wetDarken=0.32)
 LAWN = dict(roughness=0.9, normalStrength=1.0, aoStrength=0.75, wetRoughness=0.6, wetDarken=0.2)
-LOAM = dict(roughness=0.94, normalStrength=1.0, aoStrength=0.85, wetRoughness=0.36, wetDarken=0.38)
+LOAM = dict(roughness=0.94, normalStrength=0.45, aoStrength=0.85, wetRoughness=0.36, wetDarken=0.38)
 CONCRETE = dict(roughness=0.88, normalStrength=1.0, aoStrength=0.8, wetRoughness=0.4, wetDarken=0.3)
 
 

@@ -263,9 +263,14 @@ const RUT_MAP_BINDING: u32 = 18;
 /// and 2 and its terrain maps in row 3.
 const PLACE_ROWS_PBR: u32 = 4;
 
+/// The slope variance a terrain normal map's alpha holds at its fullest (ground.wgsl `MAP_VAR_MAX`): alpha 255 is none,
+/// 0 this much.
+pub const MAP_VAR_MAX: f32 = 4.0;
+
 /// The terrain maps as a texture array with their smaller copies, each made on the CPU from the one above (`map_mip`),
 /// and the pairs it holds: the track's maps, or a 1 x 1 pair of nothing (0 pairs) where there are none or they do not
-/// fit the card.
+/// fit the card. A normal map's alpha is its own (OMC only): how much its slopes vary within a texel, which its smaller
+/// copies average away and the ground's shader puts back as roughness; none in the map itself.
 fn upload_terrain_maps(d: &wgpu::Device, q: &wgpu::Queue, maps: Option<&crate::scene::GroundPbrMaps>) -> (wgpu::TextureView, u64, u32) {
     let limits = d.limits();
     let usable = maps.filter(|m| {
@@ -292,6 +297,11 @@ fn upload_terrain_maps(d: &wgpu::Device, q: &wgpu::Queue, maps: Option<&crate::s
     for (layer, px) in layers.iter().enumerate() {
         let normal = layer % 2 == 0;
         let mut level = px.to_vec();
+        if normal {
+            for t in level.as_chunks_mut::<4>().0 {
+                t[3] = 255;
+            }
+        }
         let mut s = side;
         for mip in 0..mips {
             q.write_texture(
@@ -312,20 +322,33 @@ fn upload_terrain_maps(d: &wgpu::Device, q: &wgpu::Queue, maps: Option<&crate::s
 }
 
 /// A square map layer `side` across halved: each texel the mean of the four under it, a normal's put back to unit
-/// length and kept facing out (`upload_terrain_maps`).
+/// length and kept facing out (`upload_terrain_maps`). A normal's alpha keeps the variance of the slopes it stands
+/// for: the mean of the four's own and how far their slopes spread about their mean (as LEAN mapping keeps it), so a
+/// bumpy map seen far off is drawn as rough as its bumps make it, not as a smooth face.
 fn map_mip(level: &[u8], side: u32, normal: bool) -> Vec<u8> {
     let (s, n) = (side as usize, (side as usize / 2).max(1));
     let mut out = vec![0u8; n * n * 4];
     for y in 0..n {
         for x in 0..n {
             let mut sum = [0f32; 4];
-            for (dx, dy) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
+            let mut slopes = [[0f32; 2]; 4];
+            let mut variance = 0.0;
+            for (k, (dx, dy)) in [(0, 0), (1, 0), (0, 1), (1, 1)].into_iter().enumerate() {
                 let (sx, sy) = ((x * 2 + dx).min(s - 1), (y * 2 + dy).min(s - 1));
+                let t = &level[(sy * s + sx) * 4..(sy * s + sx) * 4 + 4];
                 for (c, v) in sum.iter_mut().enumerate() {
-                    *v += level[(sy * s + sx) * 4 + c] as f32 / 4.0;
+                    *v += t[c] as f32 / 4.0;
+                }
+                if normal {
+                    let [nx, ny, nz] = [t[0], t[1], t[2]].map(|v| v as f32 / 255.0 * 2.0 - 1.0);
+                    slopes[k] = [nx / nz.max(0.1), ny / nz.max(0.1)];
+                    variance += (1.0 - t[3] as f32 / 255.0) * MAP_VAR_MAX / 4.0;
                 }
             }
             if normal {
+                let mean = [0, 1].map(|c| slopes.iter().map(|sl| sl[c]).sum::<f32>() / 4.0);
+                variance += slopes.iter().map(|sl| (sl[0] - mean[0]).powi(2) + (sl[1] - mean[1]).powi(2)).sum::<f32>() / 4.0;
+                sum[3] = (1.0 - (variance / MAP_VAR_MAX).min(1.0)) * 255.0;
                 let [nx, ny, nz] = [sum[0], sum[1], sum[2]].map(|v| v / 255.0 * 2.0 - 1.0);
                 let nz = nz.max(0.01);
                 let inv = 1.0 / (nx * nx + ny * ny + nz * nz).sqrt();
@@ -937,7 +960,7 @@ impl Ground {
                     let slot_pbr = tiles.pbr_slots.get(s).copied().unwrap_or_else(|| {
                         let tty = tiles.slot_values.get(s).copied().unwrap_or(0) as i32;
                         let preset = omc_rules::materials::tty_surface_preset(tty);
-                        let m = omc_rules::materials::ResolvedMaterial::from_preset(preset);
+                        let m = omc_rules::materials::ResolvedMaterial::ground_preset(preset);
                         crate::scene::GroundSlotPbr {
                             roughness: m.roughness,
                             metallic: m.metallic,
@@ -1531,6 +1554,12 @@ mod tests {
         let down = map_mip(&level, 2, true);
         assert_eq!(down.len(), 4);
         assert!((down[0] as i32 - 128).abs() <= 1 && (down[1] as i32 - 128).abs() <= 1 && down[2] >= 254, "{down:?}");
+        // What the average smoothed away it keeps as variance: slopes of -0.75 and +0.75 about a mean of 0, so 0.5625,
+        // in the alpha as a share of MAP_VAR_MAX; a copy of that copy keeps it, its texels all alike.
+        let variance = |t: &[u8]| (1.0 - t[3] as f32 / 255.0) * MAP_VAR_MAX;
+        assert!((variance(&down) - 0.5625).abs() < 0.02, "{down:?}");
+        let again = map_mip(&[down.clone(), down.clone(), down.clone(), down].concat(), 2, true);
+        assert!((variance(&again) - 0.5625).abs() < 0.03, "{again:?}");
         let orm: Vec<u8> = [[200, 100, 0, 255], [100, 50, 255, 255], [200, 100, 0, 255], [100, 50, 255, 255]].concat();
         assert_eq!(map_mip(&orm, 2, false), [150, 75, 128, 255]);
     }

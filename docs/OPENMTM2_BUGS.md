@@ -691,6 +691,15 @@ keeps the art's places wherever the art has the control.
 - **OMC:** copied (2026-12-08): `tracks.wgsl` `fs_main` (`cover *= press`). Checked with the clamp in a test build:
   the rectangles go and the ruts read as packed snow.
 
+### The smoothed ground's light steps under a low sun
+
+- **OpenMTM2:** `src/worker/relief-mesh.js` (`buildReliefMesh`, `put`: a vertex's normal kept in normalized bytes).
+- **What happens:** a byte's steps of 1/127 tip the normal by up to 0.45 degrees from one vertex to the next. Under a
+  sun 8 degrees up (Dusk) one step is about 5% of the light on flat ground, so a smooth hill's light can fall in faint
+  terraces along its contours. Fix: keep the normal in floats.
+- **OMC:** fixed (2026-12-13): `relief_mesh.rs` `put` keeps the normal whole (the vertex holds floats either way);
+  rounded to bytes the normals are still the JS's (`js_mesh::the_mesh_is_openmtm2s`).
+
 ## Found in OpenMTM2-Server (the LAN codecs OMC ports natively)
 
 These are in the server project's code that OMC speaks directly instead of through the desktop helper. They are

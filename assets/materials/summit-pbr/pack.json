@@ -33,7 +33,7 @@
       "layer": {
         "preset": "dirt",
         "roughness": 0.92,
-        "normalStrength": 1.8,
+        "normalStrength": 0.5,
         "aoStrength": 0.8,
         "wetRoughness": 0.34,
         "wetDarken": 0.36,
@@ -358,7 +358,7 @@
       "layer": {
         "preset": "grass",
         "roughness": 0.9,
-        "normalStrength": 1.5,
+        "normalStrength": 0.95,
         "aoStrength": 0.7,
         "wetRoughness": 0.5,
         "wetDarken": 0.22,

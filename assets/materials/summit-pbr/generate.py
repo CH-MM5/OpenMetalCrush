@@ -482,7 +482,7 @@ def manifest():
         # SUMMIT1: indoor, so rain never falls on it; wet values matter only to a wet-weather override.
         ground("SUMMIT1", "concrete pads (cement)", "concrete", kind="cement", **CONCRETE),
         ground("SUMMIT1", "the floor (dirt): dark loose soil churned by the trucks", "dirt", "ARENADIRT", kind="dirt",
-               feet=16, roughness=0.92, normalStrength=1.8, aoStrength=0.8, wetRoughness=0.34, wetDarken=0.36),
+               feet=16, roughness=0.92, normalStrength=0.5, aoStrength=0.8, wetRoughness=0.34, wetDarken=0.36),
         ground("SUMMIT1", "arena walls (13CROAD): dark cast concrete", "concrete", texture="13CROAD", **CONCRETE),
         ground("SUMMIT1", "hazard stripes (8RKS00): painted steel, the paint kept flat", "painted-metal",
                texture="8RKS00", roughness=0.5, metallic=0.0, clearcoat=0.1, normalStrength=0.3, aoStrength=0.6,
@@ -517,7 +517,7 @@ def manifest():
         ground("SUMMIT3", "pen walls and roof (the textures of no kind): cast concrete", "concrete", kind="default",
                **CONCRETE),
         ground("SUMMIT3", "tundra grass (grass)", "grass", "TUNDRA", kind="grass", feet=8, roughness=0.9,
-               normalStrength=1.5, aoStrength=0.7, wetRoughness=0.5, wetDarken=0.22),
+               normalStrength=0.95, aoStrength=0.7, wetRoughness=0.5, wetDarken=0.22),
         ground("SUMMIT3", "rocky hillsides (rock): stony soil, broken stones half buried", "rock", "ROCKSOIL",
                kind="rock", feet=16, roughness=0.88, normalStrength=1.3, aoStrength=0.6, wetRoughness=0.36,
                wetDarken=0.3),

@@ -43,7 +43,7 @@ var<private> puddle_ripple_slope: vec2<f32>;
 #endif
 #ifdef GROUND_PBR
 // Physically based terrain material layers (pbr.wgsl, docs/PBR_MATERIALS.md).
-#import omc::pbr::{PbrSurface, pbr_wet_surface, pbr_sun_light, pbr_indirect_light}
+#import omc::pbr::{PbrSurface, pbr_wet_surface, pbr_sun_light, pbr_indirect_light, pbr_spec_dir}
 #ifdef POOLS
 #import omc::pbr::pbr_pools_light
 #endif
@@ -119,6 +119,18 @@ struct Ground {
 
 const SNOW_DEPTH_SCALE_FT: f32 = 2.0;
 #ifdef GROUND_PBR
+// OMC only: how much of the ground's relief (its maps', the tile's) a coat on it follows: a film of water fills the
+// finest of it.
+const GROUND_COAT_RELIEF: f32 = 0.35;
+// OMC only: the slope variance a terrain normal map's alpha holds at its fullest (ground.rs `MAP_VAR_MAX`).
+const MAP_VAR_MAX: f32 = 4.0;
+
+// OMC only: `roughness` with slopes of `variance` more under it (Toksvig's way: GGX's alpha squared and the slopes'
+// variance add), at most fully rough.
+fn rough_with(roughness: f32, variance: f32) -> f32 {
+    let a = roughness * roughness;
+    return min(sqrt(sqrt(a * a + max(variance, 0.0))), 1.0);
+}
 // The numbers below are omc-rules' (ground.rs checks them): `SOFT_MAP`, `PLOUGH_MAP.edge`, `SOFT_LOOK` (pbr_ruts.rs),
 // `RUT.under_water` (particles.rs).
 const RUT_CUT_FT: f32 = 0.6;
@@ -470,7 +482,9 @@ fn rut_read(xz: vec2<f32>) -> Rut {
 }
 #endif
 
-// Samples the race sky (realistic round sky or painted dome) with roughness-based mip blur for terrain IBL.
+// Samples the race sky (realistic round sky or painted dome) with roughness-based mip blur for terrain IBL. OMC only:
+// where the sky meets the ground below the horizon is blurred as much as the sky is, so a rough lobe takes some of both
+// and a few degrees of tilt (a bump of a terrain map, a facet) do not turn a rough ground's sheen from sky to earth.
 fn ground_pbr_env(way: vec3<f32>, roughness: f32) -> vec3<f32> {
     let mip = clamp(roughness * 5.0, 0.0, 5.0);
 #ifdef REALISTIC_SKY
@@ -482,7 +496,8 @@ fn ground_pbr_env(way: vec3<f32>, roughness: f32) -> vec3<f32> {
     let sky_c = mix(textureSampleLevel(sky_art, sky_sampler, uv, 0, mip).rgb, ground.sky_cap.rgb, smoothstep(1.0, 1.178, elevation));
 #endif
     let ground_c = mix(view.ground_light.rgb, view.gloss_ground.rgb, 0.5) * 0.45;
-    return mix(ground_c, sky_c, smoothstep(-0.2, 0.08, way.y)) * view.pbr.z;
+    let spread = roughness * roughness;
+    return mix(ground_c, sky_c, smoothstep(-0.2 - 0.6 * spread, 0.08 + 0.4 * spread, way.y)) * view.pbr.z;
 }
 #endif
 
@@ -520,6 +535,10 @@ fn fs_main(in: VertexOut, @builtin(front_facing) front: bool) -> @location(0) ve
     var map_n = vec3<f32>(0.0, 0.0, 1.0);
     var map_orm = vec4<f32>(1.0);
     var map_feet = 32.0;
+    // OMC only: the slopes of the normal map that a read averages away (its smaller copies keep them, ground.rs
+    // `map_mip`) and all of the map's (its smallest copy's), unscaled.
+    var map_var = 0.0;
+    var map_var_all = 0.0;
     // How much of a world map a face takes: laid over the world from above, it stretches up a steep slope or a box's
     // wall, and there it gives way to the slot's values. A tile's map lies on any face.
     var map_up = 1.0;
@@ -538,7 +557,10 @@ fn fs_main(in: VertexOut, @builtin(front_facing) front: bool) -> @location(0) ve
         }
         let pair = i32(map_at.r) * 2;
         if (map_flags & 1u) != 0u {
-            map_n = textureSampleGrad(terrain_maps, detail_sampler, map_uv, pair, map_dx, map_dy).xyz * 2.0 - 1.0;
+            let nt = textureSampleGrad(terrain_maps, detail_sampler, map_uv, pair, map_dx, map_dy);
+            map_n = nt.xyz * 2.0 - 1.0;
+            map_var = (1.0 - nt.w) * MAP_VAR_MAX;
+            map_var_all = (1.0 - textureSampleLevel(terrain_maps, detail_sampler, map_uv, pair, 16.0).w) * MAP_VAR_MAX;
         }
         if (map_flags & 2u) != 0u {
             map_orm = textureSampleGrad(terrain_maps, detail_sampler, map_uv, pair + 1, map_dx, map_dy);
@@ -796,6 +818,8 @@ fn fs_main(in: VertexOut, @builtin(front_facing) front: bool) -> @location(0) ve
         // Distance-faded surface micro-normal perturbation from detail noise and tile relief.
         let pbr_dist = distance(view.eye.xyz, in.world);
         let pbr_fade = 1.0 - smoothstep(45.0, 260.0, pbr_dist);
+        // OMC only: the ground's own shape, before its maps and relief, which a film of rain lies on (below).
+        var n_macro = n;
         // OMC only: snow lying on the ground hides the tile under it, its relief, its maps and its hollows' shade, as
         // much as it covers it (the snow's own values take the rest, below).
 #ifdef GROUND_WEATHER
@@ -808,10 +832,16 @@ fn fs_main(in: VertexOut, @builtin(front_facing) front: bool) -> @location(0) ve
         // relief; a tile's map over its 32 ft cell). Where a face takes a world map only in part, the relief has the rest.
         let has_map_n = (map_flags & 1u) != 0u;
         let relief_w = select(1.0, 1.0 - map_up, has_map_n) * bare;
+        // OMC only: the map's slopes that are not drawn, as roughness (below): those a read averaged away, and as the
+        // map fades out with distance all of them. So a bumpy ground far off stays as dull as its bumps make it,
+        // instead of turning into a smooth face that mirrors the sky beside a ground whose map has not faded yet.
+        var hidden_var = 0.0;
         if has_map_n {
             let world_space = (map_flags & 4u) != 0u;
             let reach = max(select(32.0, map_feet, world_space) / 8.0, 1.0);
-            let map_s = g_nscale * (1.0 - smoothstep(45.0 * reach, 260.0 * reach, pbr_dist)) * map_up * bare;
+            let map_full = g_nscale * map_up * bare;
+            let map_s = map_full * (1.0 - smoothstep(45.0 * reach, 260.0 * reach, pbr_dist));
+            hidden_var = map_var * map_s * map_s + map_var_all * max(map_full * map_full - map_s * map_s, 0.0);
             if map_s > 0.001 {
                 n = ground_map_normal(vec3<f32>(map_n.xy * map_s, max(map_n.z, 0.05)), n, world_space, wx, wy, across, down);
             }
@@ -841,6 +871,7 @@ fn fs_main(in: VertexOut, @builtin(front_facing) front: bool) -> @location(0) ve
         // floor sees less of the sky; pressed ground is smoother.
         if rut.dark + abs(rut.height) > 0.0 {
             n = normalize(n + vec3<f32>(-rut.slope.x, 0.0, -rut.slope.y) * (pbr_fade * view.pbr.w));
+            n_macro = normalize(n_macro + vec3<f32>(-rut.slope.x, 0.0, -rut.slope.y) * (pbr_fade * view.pbr.w));
             g_ao *= 1.0 - RUT_AO_PER_FT * max(-rut.height, 0.0);
             g_rough *= 1.0 - RUT_SMOOTHER * clamp(rut.dark / RUT_PRESSED_DARK, 0.0, 1.0);
         }
@@ -857,16 +888,22 @@ fn fs_main(in: VertexOut, @builtin(front_facing) front: bool) -> @location(0) ve
         let live_wet = max(view.pbr.x, rut.mud * RUT_MUD_WET);
 #endif
         let view_dir = normalize(view.eye.xyz - in.world);
-        var g_surf = PbrSurface(albedo_lit, n, g_rough, g_metal, g_coat, 0.12, g_ao, g_f0, 0.0);
+        // OMC only: a coat (rain's film, a mud's sheen) lies over the finest relief, following it only in part.
+        let coat_n = normalize(mix(n_macro, n, GROUND_COAT_RELIEF));
+        var g_surf = PbrSurface(albedo_lit, n, g_rough, g_metal, g_coat, 0.12, g_ao, g_f0, 0.0, coat_n);
         // Ground weather already darkens wet albedo when GROUND_WEATHER is active; avoid double darkening.
 #ifdef GROUND_WEATHER
         g_surf = pbr_wet_surface(g_surf, live_wet, g_wet_rough, 0.0);
 #else
         g_surf = pbr_wet_surface(g_surf, live_wet, g_wet_rough, g_wet_darken);
 #endif
-        let refl_dir = reflect(-view_dir, g_surf.normal);
-        let env_base = ground_pbr_env(refl_dir, g_surf.roughness);
-        let env_coat = ground_pbr_env(refl_dir, g_surf.clearcoat_roughness);
+        // OMC only: the relief not drawn, as roughness (`hidden_var`), after the water smoothed what it wets; a coat
+        // over it as much as it follows the relief.
+        g_surf.roughness = rough_with(g_surf.roughness, hidden_var);
+        g_surf.clearcoat_roughness = rough_with(g_surf.clearcoat_roughness, hidden_var * GROUND_COAT_RELIEF * GROUND_COAT_RELIEF);
+        // OMC only: each lobe's sky read where most of its light comes from (pbr.wgsl `pbr_spec_dir`).
+        let env_base = ground_pbr_env(pbr_spec_dir(g_surf.normal, view_dir, g_surf.roughness), g_surf.roughness);
+        let env_coat = ground_pbr_env(pbr_spec_dir(g_surf.coat_normal, view_dir, g_surf.clearcoat_roughness), g_surf.clearcoat_roughness);
         rgb = pbr_sun_light(g_surf, view_dir, shadow) + pbr_indirect_light(g_surf, view_dir, env_base, env_coat);
 #ifdef POOLS
         rgb += pbr_pools_light(g_surf, in.world, view_dir);
