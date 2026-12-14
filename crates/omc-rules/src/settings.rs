@@ -577,6 +577,8 @@ pub struct Settings {
     /// OMC only (user, 2026-12-07): with the ray-traced shadows, what glossy paint, Community Patch 3's shiny materials and
     /// rain puddles mirror traced against the world (view.wgsl `rt_reflect`). Off by default.
     pub rt_reflections: bool,
+    /// Independent hard shadows from vehicle light pools; off by default.
+    pub rt_vehicle_lights: bool,
     pub texture_size: u32,
     pub draw_cells: u32,
     pub backdrops: bool,
@@ -771,6 +773,7 @@ impl Default for Settings {
             rt_ao: false,
             rt_gi: false,
             rt_reflections: false,
+            rt_vehicle_lights: false,
             texture_size: 2048,
             draw_cells: 128,
             backdrops: false,

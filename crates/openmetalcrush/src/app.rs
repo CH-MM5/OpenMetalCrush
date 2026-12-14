@@ -989,7 +989,7 @@ impl App {
         // The race's own pipelines in place of the game's picture's (`RenderOptions::first`): nothing else in this run
         // draws with those.
         let first = |window: &Window, adapter: &str| self.race_visuals(self.shell.settings.clone(), window, adapter, filtered).1;
-        let (window, renderer) = open_window(&self.args, event_loop, filtered, self.shell.settings.pipeline_cache, self.shell.settings.rt_shadows, Some(&first))?;
+        let (window, renderer) = open_window(&self.args, event_loop, filtered, self.shell.settings.pipeline_cache, self.shell.settings.rt_shadows || self.shell.settings.rt_vehicle_lights, Some(&first))?;
         self.load_times.stages.push(("window and GPU", clock.elapsed().as_secs_f64() * 1e3));
         self.attach(window, renderer)
     }

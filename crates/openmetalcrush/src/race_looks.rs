@@ -283,6 +283,7 @@ pub fn ground_pools(trucks: &[tl::PoolTruck], rich: bool, weather: i32, camera: 
     slots
         .iter()
         .map(|s| omc_render::renderer::PoolLight {
+            vehicle: true,
             position: f32s(s.position),
             target: f32s(s.target),
             angle: s.angle as f32,
@@ -294,6 +295,9 @@ pub fn ground_pools(trucks: &[tl::PoolTruck], rich: bool, weather: i32, camera: 
         })
         .collect()
 }
+
+/// Custom Patch: dim only the projected rear lights, not their visible lenses.
+const REAR_SURFACE_LIGHT_SCALE: f64 = 0.70;
 
 /// Custom patch: rear surface lights are independent of camera-facing lens sprites.
 /// Use the actual TRK lamp positions and aim down slightly to illuminate the road.
@@ -312,10 +316,11 @@ pub fn rear_pools(pose: &TruckPose, list: &[tl::Lamp], state: &LampState, knocks
         let target: [f64; 3] = std::array::from_fn(|j| position[j] + dir[j] * 10.0);
         let (distance, intensity) = if lamp.kind == 5 { (45.0, 1.5) } else { (22.0, 1.2) };
         out.push(omc_render::renderer::PoolLight {
+            vehicle: true,
             position: f32s([position[0], position[1], -position[2]]),
             target: f32s([target[0], target[1], -target[2]]),
             angle: 1.35, penumbra: 1.0, distance, decay: 0.0,
-            intensity: (intensity * level * tl::headlight_reach(daylight)) as f32,
+            intensity: (intensity * level * REAR_SURFACE_LIGHT_SCALE * tl::headlight_reach(daylight)) as f32,
             colour: f32s(tl::lamp_tone(lamp).unwrap_or([1.0; 3])),
         });
     }
@@ -349,6 +354,10 @@ mod tests {
         assert_eq!(running.len(), 1);
         assert_eq!(braking.len(), 2);
         assert!(braking[0].intensity > running[0].intensity * 3.0);
+        let day_factor = tl::headlight_reach(0.0);
+        assert!((f64::from(running[0].intensity) - 1.2 * tl::TAIL_RUNNING * day_factor * 0.7).abs() < 1e-6);
+        assert!((f64::from(braking[0].intensity) - 1.2 * day_factor * 0.7).abs() < 1e-6);
+        assert!((f64::from(braking[1].intensity) - 1.5 * day_factor * 0.7).abs() < 1e-6);
         assert!(braking[1].target[2] > braking[1].position[2]);
         assert!(braking[1].target[1] < braking[1].position[1]);
         assert!(rear_pools(&p, &lamps, &LampState::default(), &[], 0.0, 0.0).is_empty());

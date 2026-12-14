@@ -476,6 +476,10 @@ impl OptionsPanel {
         toggle_enabled(ui, &t.s("Ray-traced global illumination"), &mut self.draft.rt_gi, rt_card && self.draft.rt_shadows, Some(&gi_hint));
         let reflect_hint = t.s("With Ray-traced shadows: glossy paint, shiny Community Patch 3 materials and rain puddles mirror the trucks and the world around them, not only the sky. Not in OpenMTM2. From the next race");
         toggle_enabled(ui, &t.s("Ray-traced reflections"), &mut self.draft.rt_reflections, rt_card && self.draft.rt_shadows, Some(&reflect_hint));
+        let vehicle_hint = t.s("Hard ray-traced shadows from vehicle headlights, rear lights and reverse lights. Independent of sun shadows; needs Smooth textures and active vehicle lights. From the next race (restart if ray tracing was not enabled at startup)");
+        if toggle_enabled(ui, &t.s("Ray-traced vehicle lights"), &mut self.draft.rt_vehicle_lights, rt_card, Some(&vehicle_hint)) && self.draft.rt_vehicle_lights && !rt_now {
+            self.alert = Some(t.s("Restart the game to use ray-traced vehicle lights"));
+        }
     }
 
     fn sound(&mut self, ui: &mut Ui, t: &Tr) {
