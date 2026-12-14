@@ -198,7 +198,7 @@ fn rt_texel(run: vec4<u32>, first: u32, bary: vec2<f32>) -> vec4<f32> {
             flags = rt_vertices[v + 6u];
         }
     }
-    let layer = run.z + select(flags & 0xffffu, 0u, run.w != 0u);
+    let layer = run.z + select(flags & 0xffu, 0u, run.w != 0u);
     return textureSampleLevel(rt_atlas, rt_atlas_sampler, uv, layer, 0.0);
 }
 
@@ -326,7 +326,7 @@ fn rt_surface(origin: vec3<f32>, dir: vec3<f32>, near: f32, reach: f32) -> RtSur
             flags = rt_vertices[v + 6u];
         }
     }
-    let layer = run.z + select(flags & 0xffffu, 0u, run.w != 0u);
+    let layer = run.z + select(flags & 0xffu, 0u, run.w != 0u);
     let tex = textureSampleLevel(rt_atlas, rt_atlas_sampler, uv, layer, 0.0).rgb;
     var wn = -dir;
     if dot(n, n) > 1e-8 {
