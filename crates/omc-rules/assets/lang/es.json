@@ -8566,5 +8566,13 @@
  {
   "tag": "The weather's clouds in the realistic sky, lit by the sun where it stands and drifting on the wind: a few heaps on a clear day and at Dusk, broken cloud when Cloudy, a low grey deck in the fogs, Rain and Snow. Higher is finer and costs more. From the next race",
   "text": "Las nubes del clima en el cielo realista, iluminadas por el sol desde donde está y arrastradas por el viento: unos pocos cúmulos en un día despejado y al Atardecer, nubes dispersas cuando está Nublado, una capa gris y baja en la niebla, la Lluvia y la Nieve. Más alto es más fino y cuesta más. Desde la próxima carrera"
+ },
+ {
+  "tag": "Realistic water",
+  "text": "Agua realista"
+ },
+ {
+  "tag": "With Reflective water: the banks, the trucks and the clouds stand whole and upside down in the water, broken up by its waves and drawn out far off; the crests glow when the sun is behind them, the shallows show their bed with the waves' light dancing on it, and foam runs in to the shore. The water mirrors this in place of screen-space or ray-traced reflections. From the next race",
+  "text": "Con Agua reflectante: las orillas, los camiones y las nubes se ven enteros y al revés en el agua, quebrados por sus olas y alargados a lo lejos; las crestas brillan cuando el sol está detrás, los bajíos muestran su fondo con la luz de las olas bailando sobre él, y la espuma llega hasta la orilla. El agua refleja esto en lugar de los reflejos en pantalla o trazados por rayos. Desde la próxima carrera"
  }
 ]

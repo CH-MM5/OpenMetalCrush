@@ -33,6 +33,12 @@ use std::time::Instant;
 use wgpu::util::DeviceExt;
 
 pub(crate) const DEPTH: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
+/// How far round what "Realistic water" can show its mirror is drawn (water.rs `mirror_reach`), in the picture's -1 to
+/// 1 across (as much again up): the waves' turn of what the water mirrors, and its blur.
+const MIRROR_MARGIN: f32 = 0.12;
+/// How near the eye a ground chunk is drawn fine in the water's mirror, feet (ground.rs `FINE_RANGE_FT` in the eye's
+/// picture): farther off, the coarse ground's reflection is the fine one's through the waves.
+const MIRROR_FINE_FT: f64 = 150.0;
 /// Where the world is drawn, in worlds: the original first, then its eight neighbours (track-scene.js `WORLD_COPIES`).
 const WORLD_COPIES: [[i32; 2]; 9] = [[0, 0], [-1, -1], [-1, 0], [-1, 1], [0, -1], [0, 1], [1, -1], [1, 0], [1, 1]];
 /// A copy is drawn while the camera is within the draw distance and this of it (track-scene.js `COPY_MARGIN_FT`).
@@ -1005,6 +1011,17 @@ struct MirrorTarget {
     depth: wgpu::TextureView,
     /// The depth readable as a texture (for the rich particles in the mirror).
     readable: bool,
+    /// "Realistic water"'s mirror (OMC's own): `shown`'s smaller pictures, made after each pass (`make_mips`).
+    mips: Option<MirrorMips>,
+}
+
+/// The smaller pictures of a mirror's picture (water_half.wgsl, each the mean of the four it covers): every level as
+/// one view, and each pass from a level to the next.
+struct MirrorMips {
+    all: wgpu::TextureView,
+    levels: u32,
+    pipeline: wgpu::RenderPipeline,
+    steps: Vec<(wgpu::BindGroup, wgpu::TextureView)>,
 }
 
 impl MirrorTarget {
@@ -1013,25 +1030,88 @@ impl MirrorTarget {
     }
 
     fn with_depth(d: &wgpu::Device, format: wgpu::TextureFormat, samples: u32, size: [u32; 2], readable: bool) -> MirrorTarget {
+        Self::build(d, None, format, samples, size, readable)
+    }
+
+    /// The water's mirror with its smaller pictures, down to about 16 texels across, for "Realistic water".
+    fn with_mips(d: &wgpu::Device, shaders: &mut Shaders, format: wgpu::TextureFormat, samples: u32, size: [u32; 2]) -> MirrorTarget {
+        let levels = (32 - size[0].min(size[1]).max(1).leading_zeros()).saturating_sub(4).clamp(1, 7);
+        // Its depth is read too (water_real.wgsl `mirror_depth`: how far off what the water mirrors stands).
+        Self::build(d, Some((shaders, levels)), format, samples, size, true)
+    }
+
+    fn build(d: &wgpu::Device, mips: Option<(&mut Shaders, u32)>, format: wgpu::TextureFormat, samples: u32, size: [u32; 2], readable: bool) -> MirrorTarget {
+        let levels = mips.as_ref().map_or(1, |m| m.1);
         let extent = wgpu::Extent3d { width: size[0].max(1), height: size[1].max(1), depth_or_array_layers: 1 };
         let gamma_f = if format.is_srgb() { gamma_format(format) } else { format };
         let extra = [gamma_f];
         let views: &[wgpu::TextureFormat] = if gamma_f != format { &extra } else { &[] };
-        let make = |samples: u32| {
+        let mut chain = None;
+        let mut make = |samples: u32| {
+            let mip_level_count = if samples == 1 { levels } else { 1 };
             let tex = d.create_texture(&wgpu::TextureDescriptor {
                 label: Some("mirror"),
                 size: extent,
-                mip_level_count: 1,
+                mip_level_count,
                 sample_count: samples,
                 dimension: wgpu::TextureDimension::D2,
                 format,
                 usage: wgpu::TextureUsages::RENDER_ATTACHMENT | if samples == 1 { wgpu::TextureUsages::TEXTURE_BINDING } else { wgpu::TextureUsages::empty() },
                 view_formats: views,
             });
-            (tex.create_view(&wgpu::TextureViewDescriptor::default()), tex.create_view(&wgpu::TextureViewDescriptor { format: Some(gamma_f), ..Default::default() }))
+            let level = |mip: u32, f: Option<wgpu::TextureFormat>| tex.create_view(&wgpu::TextureViewDescriptor { format: f, base_mip_level: mip, mip_level_count: Some(1), ..Default::default() });
+            if mip_level_count > 1 {
+                chain = Some((tex.create_view(&wgpu::TextureViewDescriptor::default()), (1..mip_level_count).map(|m| (level(m - 1, None), level(m, None))).collect::<Vec<_>>()));
+            }
+            (level(0, None), level(0, Some(gamma_f)))
         };
         let (view, gamma) = make(samples);
         let (shown, shown_gamma) = if samples > 1 { make(1) } else { (view.clone(), gamma.clone()) };
+        let mips = match (mips, chain) {
+            (Some((shaders, levels)), Some((all, pairs))) => match shaders.module(d, crate::shader::WATER_HALF, &[]) {
+                Ok(module) => {
+                    let tex = wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Float { filterable: true }, view_dimension: wgpu::TextureViewDimension::D2, multisampled: false };
+                    let fs = wgpu::ShaderStages::FRAGMENT;
+                    let layout = d.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+                        label: Some("mirror halves"),
+                        entries: &[
+                            wgpu::BindGroupLayoutEntry { binding: 0, visibility: fs, ty: tex, count: None },
+                            wgpu::BindGroupLayoutEntry { binding: 1, visibility: fs, ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering), count: None },
+                        ],
+                    });
+                    let sampler = d.create_sampler(&wgpu::SamplerDescriptor { label: Some("mirror halves"), mag_filter: wgpu::FilterMode::Linear, min_filter: wgpu::FilterMode::Linear, ..Default::default() });
+                    let pl = d.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("mirror halves"), bind_group_layouts: &[Some(&layout)], immediate_size: 0 });
+                    let pipeline = d.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                        label: Some("mirror halves"),
+                        layout: Some(&pl),
+                        vertex: wgpu::VertexState { module: &module, entry_point: Some("vs_main"), compilation_options: Default::default(), buffers: &[] },
+                        fragment: Some(wgpu::FragmentState { module: &module, entry_point: Some("fs_main"), compilation_options: Default::default(), targets: &[Some(format.into())] }),
+                        primitive: wgpu::PrimitiveState::default(),
+                        depth_stencil: None,
+                        multisample: wgpu::MultisampleState::default(),
+                        multiview_mask: None,
+                        cache: crate::pipeline_cache::get(d),
+                    });
+                    let steps = pairs
+                        .into_iter()
+                        .map(|(from, to)| {
+                            let g = d.create_bind_group(&wgpu::BindGroupDescriptor {
+                                label: Some("mirror half"),
+                                layout: &layout,
+                                entries: &[wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&from) }, wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(&sampler) }],
+                            });
+                            (g, to)
+                        })
+                        .collect();
+                    Some(MirrorMips { all, levels, pipeline, steps })
+                }
+                Err(e) => {
+                    eprintln!("mirror halves: {e}");
+                    None
+                }
+            },
+            _ => None,
+        };
         let depth = d
             .create_texture(&wgpu::TextureDescriptor {
                 label: Some("mirror depth"),
@@ -1044,7 +1124,26 @@ impl MirrorTarget {
                 view_formats: &[],
             })
             .create_view(&wgpu::TextureViewDescriptor::default());
-        MirrorTarget { size, format, samples, view, shown, gamma, shown_gamma, depth, readable }
+        MirrorTarget { size, format, samples, view, shown, gamma, shown_gamma, depth, readable, mips }
+    }
+
+    /// The smaller pictures of what the pass drew (`mips`), each from the one before.
+    fn make_mips(&self, encoder: &mut wgpu::CommandEncoder) -> u32 {
+        let Some(m) = &self.mips else { return 0 };
+        for (group, to) in &m.steps {
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("mirror half"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment { view: to, depth_slice: None, resolve_target: None, ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::BLACK), store: wgpu::StoreOp::Store } })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            pass.set_pipeline(&m.pipeline);
+            pass.set_bind_group(0, group, &[]);
+            pass.draw(0..3, 0..1);
+        }
+        m.steps.len() as u32
     }
 }
 
@@ -1489,13 +1588,13 @@ impl Renderer {
         let visuals = &self.traced(visuals);
         let (size, chain, key) = self.chain_for(visuals);
         // The ground's pipelines (ground.rs), on a thread of their own.
-        let gk = crate::ground::GroundKey { format: key.format, samples: key.samples, defines: key.defines.clone(), detail: visuals.on.detail, box_grain: visuals.on.detail && visuals.box_grain, puddles: visuals.on.puddles, snow: visuals.on.snow, water_bed: visuals.on.water, ripples: visuals.on.puddles, fade: visuals.weather_level > 0 && visuals.backdrops, ssr: visuals.ssr && visuals.on.puddles && self.xr.is_none(), pbr: visuals.pbr };
+        let gk = crate::ground::GroundKey { format: key.format, samples: key.samples, defines: key.defines.clone(), detail: visuals.on.detail, box_grain: visuals.on.detail && visuals.box_grain, puddles: visuals.on.puddles, snow: visuals.on.snow, water_bed: visuals.on.water, water_real: visuals.water_real, ripples: visuals.on.puddles, fade: visuals.weather_level > 0 && visuals.backdrops, ssr: visuals.ssr && visuals.on.puddles && self.xr.is_none(), pbr: visuals.pbr };
         if self.ground_spare.as_ref().map(|g| &g.key) != Some(&gk) && self.ground_pending.as_ref().map(|g| &g.key) != Some(&gk) {
             self.ground_pending = Some(crate::ground::prepare(&self.device, &self.pipelines.view_layout, world_vertex_layout(), gk));
         }
         // The water's wave field and noise, made once a run (water_surface.rs).
         if visuals.on.water {
-            crate::water_surface::warm();
+            crate::water_surface::warm(visuals.water_real);
         }
         let have_set = self.pipelines.set.key == key || self.pipelines.spare.iter().any(|s| s.key == key);
         if have_set && chain.direct() {
@@ -2077,6 +2176,7 @@ impl Renderer {
             puddles: self.visuals.on.puddles,
             snow: self.visuals.on.snow,
             water_bed: self.visuals.on.water,
+            water_real: self.visuals.water_real,
             ripples: self.visuals.on.puddles,
             fade: self.visuals.weather_level > 0 && self.visuals.backdrops,
             ssr: self.ssr.is_some() && self.visuals.on.puddles,
@@ -2842,7 +2942,7 @@ impl Renderer {
         bytes += heli.as_ref().and_then(|h| h.teryl.as_ref()).map(|t| t.0.bytes).unwrap_or(0);
         bytes += forest.as_ref().map(|v| v.bytes).unwrap_or(0) + evo_grass.as_ref().map(|v| v.bytes).unwrap_or(0) + evo_life.as_ref().map(|v| v.bytes).unwrap_or(0);
         // The ground's water group: its bed under "Reflective water", the ripples' field for "Rain puddles".
-        let water_bed = (self.visuals.on.water || self.visuals.on.puddles).then(|| crate::water::Bed::new(&self.device, &self.queue, water.as_ref().and_then(|w| w.ripple_view())));
+        let water_bed = (self.visuals.on.water || self.visuals.on.puddles).then(|| crate::water::Bed::new(&self.device, &self.queue, water.as_ref().and_then(|w| w.ripple_view()), self.visuals.water_real));
         // The ground (ground.rs), drawn after the rest of what is opaque.
         if ground_pipelines.as_ref().is_some_and(|p| p.key.detail || p.key.puddles || p.key.snow) && self.shared_noise.is_none() {
             let n = crate::ground::SharedNoise::new(d, &self.queue);
@@ -3049,16 +3149,18 @@ impl Renderer {
         // MTM2's water reflections (render/water-mirror.js): with the eye over the game's water, the world mirrored in the
         // water's plane is drawn first into a picture of its own, half the screen's size, cut at the plane by an oblique
         // near plane, without the water and the trucks' reflections; the game's water shows it at its own opacity.
-        let mirror_level = self.track.as_ref().and_then(|t| t.water.as_ref()).and_then(|w| w.mirror_level(f.light.weather)).filter(|l| self.visuals.water_reflections && f.layer.is_none() && eye.y > *l);
+        // "Realistic water" (OMC's own, docs/WATER.md) mirrors the same picture, with its smaller ones.
+        let mirror_level = self.track.as_ref().and_then(|t| t.water.as_ref()).and_then(|w| w.mirror_level(f.light.weather)).filter(|l| (self.visuals.water_reflections || self.visuals.water_real) && f.layer.is_none() && eye.y > *l);
         let mut water_mirror_view = None;
         if let Some(level) = mirror_level {
             let (format, samples) = (self.pipelines.set.key.format, self.pipelines.set.key.samples);
             let size = [(self.config.width / 2).max(1), (self.config.height / 2).max(1)];
             if self.water_mirror.as_ref().is_none_or(|(t, _)| t.size != size || t.format != format || t.samples != samples) {
-                let target = MirrorTarget::new(&self.device, format, samples, size);
+                let target = if self.visuals.water_real { MirrorTarget::with_mips(&self.device, &mut self.shaders, format, samples, size) } else { MirrorTarget::new(&self.device, format, samples, size) };
                 let buf = self.device.create_buffer(&wgpu::BufferDescriptor { label: Some("water mirror view"), size: std::mem::size_of::<ViewUniform>() as u64, usage: wgpu::BufferUsages::COPY_SRC | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
                 if let Some(w) = self.track.as_mut().and_then(|t| t.water.as_mut()) {
-                    w.set_mirror(&self.device, Some(&target.shown));
+                    let all = target.mips.as_ref().map_or((&target.shown, 1), |m| (&m.all, m.levels));
+                    w.set_mirror(&self.device, Some(&target.shown), Some((all.0, &target.depth, size, all.1)));
                 }
                 self.water_mirror = Some((target, buf));
             }
@@ -3155,6 +3257,22 @@ impl Renderer {
                     let dz = (z0 - c.position[2]).max(0.0).max(c.position[2] - (z0 + w));
                     let shown = dx.hypot(dz) <= reach;
                     copies[k] = [x0 as f32, -z0 as f32, 0.0, shown as u32 as f32];
+                }
+            }
+        }
+        // "Realistic water"'s mirror is drawn only within what of the picture its water can read (water.rs
+        // `mirror_reach`), and not at all where none of it is in view. Its margin is the same turn either way.
+        let mut mirror_within = None;
+        if let (Some((mvp, _, _)), Some(level), true) = (water_mirror_view, mirror_level, self.visuals.water_real) {
+            if let Some(w) = self.track.as_mut().and_then(|t| t.water.as_mut()) {
+                let aspect = self.config.width as f32 / self.config.height.max(1) as f32;
+                match w.mirror_reach(&mvp, eye, &copies, level, [MIRROR_MARGIN, MIRROR_MARGIN * aspect]) {
+                    crate::water::MirrorReach::Whole => {}
+                    crate::water::MirrorReach::Nothing => {
+                        water_mirror_view = None;
+                        w.mirror_matrix(&self.queue, None);
+                    }
+                    crate::water::MirrorReach::Within(r) => mirror_within = Some(r),
                 }
             }
         }
@@ -4132,6 +4250,7 @@ impl Renderer {
                     sky_weather: !omc_rules::weather::weather_look(f.light.weather).no_sky || t.weather.atmosphere.on,
                     flare: t.weather.flare.as_ref().filter(|_| f.layer.is_none()),
                     truck_reflections: true,
+                    ground_seen: None,
                     occlusion: None,
                     ssr: self.ssr.as_ref().map(|s| s.disabled_group()),
                     real_sky: self.real_sky.as_ref().filter(|_| f.layer.is_none()).map(|r| (r, false)),
@@ -4182,7 +4301,7 @@ impl Renderer {
             self.queue.write_buffer(&self.view_buffer, 0, bytemuck::bytes_of(&u));
         }
         if let Some((mvp, me, mf)) = water_mirror_view {
-            let wu = ViewUniform {
+            let mut wu = ViewUniform {
                 view_proj: mvp.to_cols_array(),
                 eye: [me.x, me.y, me.z, 0.0],
                 forward: [mf.x, mf.y, mf.z, 0.0],
@@ -4191,7 +4310,24 @@ impl Renderer {
                 lamps_air: [0.0, u.lamps_air[1], u.lamps_air[2], u.lamps_air[3]],
                 ..u
             };
+            // "Realistic water" breaks up and blurs what it mirrors: the mirrored world is drawn without the sun's
+            // shadows (with ray-traced shadows, a ray a texel saved).
+            if self.visuals.water_real {
+                wu.shadow.params[0] = 0.0;
+            }
             if let (Some(t), Some((mt, buf))) = (&self.track, &self.water_mirror) {
+                // The part of the picture drawn (`mirror_within`), in texels, and the view cut down to it.
+                let within = mirror_within.map(|r| {
+                    let [w, h] = mt.size.map(|v| v as f32);
+                    let (x0, x1) = (((r[0] * 0.5 + 0.5) * w).floor(), ((r[2] * 0.5 + 0.5) * w).ceil().min(w));
+                    let (y0, y1) = (((0.5 - r[3] * 0.5) * h).floor(), ((0.5 - r[1] * 0.5) * h).ceil().min(h));
+                    let (sx, sy) = (2.0 / (r[2] - r[0]), 2.0 / (r[3] - r[1]));
+                    let crop = glam::Mat4::from_cols(glam::Vec4::new(sx, 0.0, 0.0, 0.0), glam::Vec4::new(0.0, sy, 0.0, 0.0), glam::Vec4::Z, glam::Vec4::new(-(r[0] + r[2]) * 0.5 * sx, -(r[1] + r[3]) * 0.5 * sy, 0.0, 1.0));
+                    ([x0 as u32, y0 as u32, (x1 - x0).max(1.0) as u32, (y1 - y0).max(1.0) as u32], crop * mvp)
+                });
+                // The ground the mirrored camera sees: none of what is out of its view (or the part drawn) or under the
+                // water.
+                let ground_seen = t.ground.as_ref().map(|g| g.chunks_seen(&within.map_or(mvp, |w| w.1), &copies));
                 self.queue.write_buffer(buf, 0, bytemuck::bytes_of(&wu));
                 self.queue.write_buffer(&self.view_staging, 0, bytemuck::bytes_of(&u));
                 encoder.copy_buffer_to_buffer(buf, 0, &self.view_buffer, 0, std::mem::size_of::<ViewUniform>() as u64);
@@ -4210,13 +4346,17 @@ impl Renderer {
                         })],
                         depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
                             view: &mt.depth,
-                            depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Clear(1.0), store: wgpu::StoreOp::Discard }),
+                            depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Clear(1.0), store: if mt.readable { wgpu::StoreOp::Store } else { wgpu::StoreOp::Discard } }),
                             stencil_ops: None,
                         }),
-                        timestamp_writes: timer.and_then(|t| t.begin(crate::timing::WATER)),
+                        // Timed with the mirrors: it is drawn after the builds and the shadows (`timing::PASSES`).
+                        timestamp_writes: timer.and_then(|t| t.begin(crate::timing::MIRROR)),
                         occlusion_query_set: None,
                         multiview_mask: None,
                     });
+                    if let Some(([x, y, w, h], _)) = within {
+                        pass.set_scissor_rect(x, y, w, h);
+                    }
                     let w = WorldDraw {
                         pipelines: &self.pipelines,
                         t,
@@ -4237,12 +4377,15 @@ impl Renderer {
                         sky_weather: !omc_rules::weather::weather_look(f.light.weather).no_sky || t.weather.atmosphere.on,
                         flare: None,
                         truck_reflections: false,
+                        // Coarse far off only for "Realistic water", which blurs it; MTM2's own mirror keeps its ground.
+                        ground_seen: ground_seen.as_deref().map(|s| (s, if self.visuals.water_real { MIRROR_FINE_FT } else { f64::INFINITY })),
                         occlusion: None,
                         ssr: self.ssr.as_ref().map(|s| s.disabled_group()),
                         real_sky: self.real_sky.as_ref().filter(|_| f.layer.is_none()).map(|r| (r, false)),
                     };
                     draw_world(&w, &mut pass, &mut stats);
                 }
+                stats.draw_calls += mt.make_mips(&mut encoder);
                 encoder.copy_buffer_to_buffer(&self.view_staging, 0, &self.view_buffer, 0, std::mem::size_of::<ViewUniform>() as u64);
             }
         }
@@ -4378,6 +4521,7 @@ impl Renderer {
                     sky_weather: !omc_rules::weather::weather_look(f.light.weather).no_sky || t.weather.atmosphere.on,
                     flare: t.weather.flare.as_ref().filter(|_| f.layer.is_none()),
                     truck_reflections: true,
+                    ground_seen: None,
                     occlusion: t.occlusion.as_ref().filter(|(o, _, _)| o.active && f.layer.is_none()).map(|(o, solid, blend)| (o, solid, blend, asking)),
                     ssr: self.ssr.as_ref().map(|s| s.read_group()),
                     real_sky: self.real_sky.as_ref().filter(|_| f.layer.is_none()).map(|r| (r, true)),
@@ -4666,6 +4810,9 @@ struct WorldDraw<'a> {
     sky_weather: bool,
     /// MTM2's truck reflections are drawn (not in the water's mirrored picture).
     truck_reflections: bool,
+    /// For a view without Skip hidden scenery of its own: which copies of each ground chunk it sees (ground.rs
+    /// `chunks_seen`), the rest left out, and how near the eye a chunk is drawn fine (feet); None for all, as the eye's.
+    ground_seen: Option<(&'a [u16], f64)>,
     /// The race camera's picture with Skip hidden scenery (occlusion.rs): the culled bundles, the chunks left out, and
     /// this frame's boxes asked after the solid scene.
     occlusion: Option<(&'a crate::occlusion::Occlusion, &'a Bundles, &'a Bundles, Option<crate::occlusion::Asking>)>,
@@ -4817,7 +4964,13 @@ fn draw_world(w: &WorldDraw, pass: &mut wgpu::RenderPass, stats: &mut FrameStats
     if let Some(g) = &t.ground {
         let fade = w.fade_from.filter(|_| !t.fading.is_empty()).map(|(_, start, _)| (start as f64, std::array::from_fn(fades)));
         let hidden = w.occlusion.map(|o| move |c: usize, k: usize| o.0.chunk_hidden(c, k));
-        let (calls, triangles) = g.draw(pass, &t.static_group, &t.vertices, &t.indices, w.copies, t.water_bed.as_ref().map(|b| &b.group), w.ssr, fade, hidden.as_ref().map(|h| h as &dyn Fn(usize, usize) -> bool));
+        let unseen = w.ground_seen.map(|(seen, _)| move |c: usize, k: usize| seen.get(c).is_some_and(|m| m & (1 << k) == 0));
+        let hidden: Option<&dyn Fn(usize, usize) -> bool> = match (&hidden, &unseen) {
+            (Some(h), _) => Some(h),
+            (None, Some(u)) => Some(u),
+            (None, None) => None,
+        };
+        let (calls, triangles) = g.draw(pass, &t.static_group, &t.vertices, &t.indices, w.copies, t.water_bed.as_ref().map(|b| &b.group), w.ssr, fade, hidden, w.ground_seen.map(|g| g.1));
         stats.draw_calls += calls;
         stats.triangles += triangles;
     }
@@ -5791,6 +5944,7 @@ fn build_parts(i: &PartsInput) -> Parts {
             land_tones: scene.water.as_ref().and_then(|w| w.land_tones.as_deref()),
             wraps: !scene.single_copy,
             ssr: i.visuals.ssr,
+            realistic: i.visuals.water_real,
         });
         // A level with no water still has the ripples' field for its puddles ("Rain puddles").
         let no_water = crate::water::WaterScene::default();

@@ -12,6 +12,7 @@ pub mod camera_look;
 pub mod camera_rig;
 pub mod cameras;
 pub mod catalog;
+pub mod caustics;
 pub mod chat;
 pub mod cheats;
 pub mod choice;

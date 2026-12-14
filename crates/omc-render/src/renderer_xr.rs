@@ -944,6 +944,7 @@ impl Renderer {
                             sky_weather: !omc_rules::weather::weather_look(f.light.weather).no_sky || t.weather.atmosphere.on,
                             flare: t.weather.flare.as_ref(),
                             truck_reflections: true,
+                            ground_seen: None,
                             occlusion: None,
                             ssr: self.ssr.as_ref().map(|s| s.disabled_group()),
                             real_sky: self.real_sky.as_ref().map(|r| (r, false)),

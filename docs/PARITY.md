@@ -318,6 +318,20 @@ JSON, which OpenMTM2 leaves alone); a track with a flat sky or none keeps its ow
 Code: `omc_rules::sky`, `omc_render::real_sky`, `shaders/sky_model.wgsl`, `sky_passes.wgsl`, `sky_dome.wgsl`,
 `sky_noise.wgsl`; Options' Sky rows in `omc_ui::panels::options`.
 
+## OMC's own: realistic water (desktop)
+
+Not in OpenMTM2, whose Reflective water needs no second view of the scene (user 2026-12-13). With Reflective water on,
+Realistic water mirrors the world drawn mirrored in the water's plane (the pass of MTM2's own Water reflections, with
+its smaller pictures), broken up by the waves and blurred as the water is rough, in place of the screen-space or
+ray-traced reflections and the land in the water; the crests glow toward a low sun, the water is clearer, the bed takes
+the light the waves focus on it, and foam runs in to the shore. Setting `realisticWater` (kept in the settings JSON,
+which OpenMTM2 leaves alone), on by default (user 2026-12-13): with Reflective water on (High, Max, Setup's Enhanced)
+the water departs from OpenMTM2's unless it is switched off; the game's own picture, the default, is untouched. Off, the
+picture is OpenMTM2's. See `docs/WATER.md`.
+
+Code: `omc_rules::caustics`, `omc_render::water_surface` (`SurfaceInputs::realistic`), `shaders/water_real.wgsl`,
+`water_bed.wgsl` (`WATER_BED_REAL`); Options' Realistic water row in `omc_ui::panels::options`.
+
 ## Gaps closed in the tracked release
 
 - **Ploughed snow and the hollows a crash leaves (render/tire-tracks.js, tire-effects.js `pressBody`):** done. A rut

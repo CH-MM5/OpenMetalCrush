@@ -37,6 +37,8 @@ pub const USAGE: &str = "Usage: openmetalcrush [--menu <screen>] [options]      
   --realistic-sky        this run with the realistic sky in place of the painted one (not stored; a dev check)
   --clouds <0-3>         this run with the realistic sky and its clouds at that step: 0 none, 1 Low, 2 Medium,
                          3 High (not stored; a dev check)
+  --realistic-water      this run with Reflective water and Realistic water on (its default): the world mirrored whole
+                         in the water, the crests lit through, the waves' light on the bed (not stored; a dev check)
   --pbr                  this run with physically based material layers over stock models, trucks and terrain
   --material-pack <dir>  an external PBR material layer pack folder layered over stock art (repeatable; implies --pbr)
   --pbr-strength <0-200> surface relief strength percent for PBR material layers (default 100)
@@ -132,6 +134,8 @@ pub struct Args {
     /// `--realistic-sky`, `--clouds`: the realistic sky for this run, and its clouds' step.
     pub realistic_sky: bool,
     pub clouds: Option<u32>,
+    /// `--realistic-water`: Reflective water with "Realistic water" for this run.
+    pub realistic_water: bool,
     /// `--pbr`, `--material-pack`, `--pbr-strength`, `--no-pbr-auto`, `--dump-materials`: PBR material layer overrides.
     pub pbr: bool,
     pub material_packs: Vec<String>,
@@ -223,6 +227,7 @@ pub fn parse(mut it: impl Iterator<Item = String>) -> Result<Args, String> {
                 }
             }
             "--realistic-sky" => a.realistic_sky = true,
+            "--realistic-water" => a.realistic_water = true,
             "--clouds" => a.clouds = Some((num(it.next(), "--clouds")? as u32).min(3)),
             "--pbr" => a.pbr = true,
             "--material-pack" => {
@@ -277,6 +282,8 @@ impl Args {
         if let Some(c) = self.clouds {
             settings.cloud_quality = c;
         }
+        settings.realistic_water |= self.realistic_water;
+        settings.enhanced_water |= self.realistic_water;
         settings.pbr_materials |= self.pbr || !self.material_packs.is_empty();
         if let Some(s) = self.pbr_strength {
             settings.pbr_material_strength = s;

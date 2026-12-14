@@ -48,6 +48,11 @@ struct Surface {
     plane: vec4<f32>,
     // Community Patch 4's Normal-Water (`uWaterDetailAt`): on, the strength, the detail's clock (s), the mask's world (ft).
     detail: vec4<f32>,
+    // "Realistic water" (OMC's own, water_real.wgsl): the mirrored camera's projection times its view and the way back,
+    // and x 1 where its picture is drawn this frame, y its smallest picture's level, z and w its size in texels.
+    mirror: mat4x4<f32>,
+    mirror_back: mat4x4<f32>,
+    mirror_at: vec4<f32>,
 };
 
 @group(1) @binding(0) var<uniform> surface: Surface;
@@ -65,6 +70,9 @@ struct Surface {
 @group(1) @binding(11) var water_detail: texture_2d<f32>;
 @group(1) @binding(12) var water_mask: texture_2d<f32>;
 @group(1) @binding(13) var detail_sampler: sampler;
+// "Realistic water": the world mirrored in the water's plane and its smaller pictures (renderer.rs "water mirror").
+@group(1) @binding(16) var mirror_pic: texture_2d<f32>;
+@group(1) @binding(17) var mirror_sampler: sampler;
 
 struct WaterOut {
     @builtin(position) clip: vec4<f32>,

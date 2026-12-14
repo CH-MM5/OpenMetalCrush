@@ -502,6 +502,8 @@ impl OptionsPanel {
             slider_u32(ui, &t.s("RCAS sharpness"), &mut s.sharpness, SHARPNESS_MIN, SHARPNESS_MAX, SHARPNESS_STEP, &|v| format!("{v}%"), Some(&t.s("Robust Contrast Adaptive Sharpening after temporal upscaling (0% off, 50% default). From the next race")));
         }
         toggle(ui, &t.s("Ambient occlusion (GTAO)"), &mut s.ambient_occlusion, Some(&t.s("Ground-Truth Ambient Occlusion: half-resolution horizon-based contact shadows with depth-aware bilateral filtering around trucks, bridges, rocks and terrain creases. From the next race")));
+        // Realistic water (an OpenMetalCrush desktop addition, docs/WATER.md): with Reflective water, which it builds on.
+        toggle_enabled(ui, &t.s("Realistic water"), &mut s.realistic_water, s.enhanced_water, Some(&t.s("With Reflective water: the banks, the trucks and the clouds stand whole and upside down in the water, broken up by its waves and drawn out far off; the crests glow when the sun is behind them, the shallows show their bed with the waves' light dancing on it, and foam runs in to the shore. The water mirrors this in place of screen-space or ray-traced reflections. From the next race")));
         toggle(ui, &t.s("Screen-space reflections"), &mut s.screen_space_reflections, Some(&t.s("Adds local screen-space reflections of trucks, buildings and scenery onto Reflective water and Rain puddles, falling back to the sky and horizon map at screen edges. From the next race")));
         // The realistic sky (an OpenMetalCrush desktop addition, docs/SKY.md): in the painted sky's place, with the
         // weather's clouds at a quality step.
