@@ -208,6 +208,7 @@ pub fn frame_looks(cx: &LooksCx, mirror_tick: &mut u32) -> LooksFrame {
         ];
         let lit = c3::gear_index(gear);
         out.cockpit = Some(CockpitDraw {
+            instruments_on: cx.lamp_switches.get(cx.target).copied().unwrap_or(0) != 0,
             cockpit: k,
             truck: cx.target,
             turns,

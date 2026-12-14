@@ -280,6 +280,7 @@ pub struct PoolLight {
 /// lamp lit and the shift light.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct CockpitDraw {
+    pub instruments_on: bool,
     pub cockpit: usize,
     pub truck: usize,
     pub turns: [([f32; 3], f32); 4],
@@ -496,6 +497,8 @@ struct LoadedHeli {
 
 /// A loaded 3D cockpit: its cab's, moving parts' (with each pivot in the body's scene frame) and lamps' draws.
 struct LoadedCockpit {
+    lit_cab: Vec<Draw>,
+    lit_needles: [Option<Vec<Draw>>; 2],
     cab: Vec<Draw>,
     parts: [Option<(Vec<Draw>, Vec3)>; 4],
     gear_lamps: [Vec<Draw>; 6],
@@ -2140,6 +2143,8 @@ impl Renderer {
             .iter()
             .map(|c| LoadedCockpit {
                 cab: geo.add(&c.cab),
+                lit_cab: geo.add(&c.lit_cab),
+                lit_needles: std::array::from_fn(|i| c.lit_needles[i].as_ref().map(|m| geo.add(m))),
                 parts: std::array::from_fn(|i| c.parts[i].as_ref().map(|(m, p)| (geo.add(m), Vec3::new(p[0] as f32, p[1] as f32, -p[2] as f32)))),
                 gear_lamps: std::array::from_fn(|i| geo.add(&c.gear_lamps[i])),
                 shift_light: geo.add(&c.shift_light),
@@ -3155,11 +3160,12 @@ impl Renderer {
                     inst.push(Instance { model: m.to_cols_array(), info: [2, 0, 0, 0] });
                     (slot, draws)
                 }
-                let mut placed: Vec<(u32, &[Draw])> = vec![add(body, &lc.cab, &mut inst)];
+                let mut placed: Vec<(u32, &[Draw])> = vec![add(body, if cd.instruments_on { &lc.lit_cab } else { &lc.cab }, &mut inst)];
                 for (k, part) in lc.parts.iter().enumerate() {
                     if let Some((draws, pivot)) = part {
                         let (axis, angle) = cd.turns[k];
                         let turn = Quat::from_axis_angle(Vec3::from(axis).normalize_or(Vec3::Y), angle);
+                        let draws = if cd.instruments_on { lc.lit_needles.get(k).and_then(|m| m.as_ref()).unwrap_or(draws) } else { draws };
                         placed.push(add(body * Mat4::from_rotation_translation(turn, *pivot), draws, &mut inst));
                     }
                 }
