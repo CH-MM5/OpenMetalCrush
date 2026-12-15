@@ -428,6 +428,10 @@ pub struct TrackScene {
     pub ground_art: Option<TextureRef>,
     /// A stadium: a roof and no sky, lit by its floodlights whatever the weather (game/lighting.js `FLOODLIT`).
     pub indoor: bool,
+    /// The track's own light tint (its .TXV's `lightTint`, omc-rules `ambience`: multipliers with a mean of 1), on the
+    /// sun, the light with no direction and the classic look's unlit ground in every weather (weather-scene.js
+    /// `applyLight`); None for none.
+    pub light_tint: Option<[f32; 3]>,
     /// The trucks' 3D cockpits (`TruckModel`s name theirs by `RenderData`'s order).
     pub cockpits: Vec<CockpitModel>,
     /// The drag tree's lamps' texture layer (TRLFACE.RAW), repainted as the tree runs (`Renderer::paint_layer`).

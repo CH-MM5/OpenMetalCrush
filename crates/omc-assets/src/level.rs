@@ -98,6 +98,9 @@ pub struct Level {
     /// Community Patch 4 beta 0.53's waterfalls as the engine's parser read them (`crate::falls`): the file's size and
     /// what was read; None without a .WFL in the level's archive, or on a CART Precision Racing level.
     pub falls: Option<(usize, openphotex_sim::cp4::falls::FallFile)>,
+    /// The track's own sky, haze and light from its .TXV (omc-rules `ambience`, game/ambience.js; track format version 6
+    /// "Ambience"), or None (`loadLevel`'s `ambience`).
+    pub ambience: Option<omc_rules::ambience::Ambience>,
     box_step: f64,
     box_base: f64,
 }
@@ -207,6 +210,7 @@ pub fn load_level(vfs: &PodSet, sit_path: &str, sit_bytes: Option<Vec<u8>>) -> R
     };
     let txv_lines = txv_bytes.as_deref().map(parse_txv_as_engine);
     let txv = txv_lines.as_deref().map(read_txv_info);
+    let ambience = omc_rules::ambience::read_ambience(txv_lines.as_deref());
     if !v6_track && !cpr && txv_lines.as_deref().is_some_and(txv_uses_v6_keys) {
         return Err(LoadError::Refused(format!("{title}: this level is a version 6 level")));
     }
@@ -438,6 +442,7 @@ pub fn load_level(vfs: &PodSet, sit_path: &str, sit_bytes: Option<Vec<u8>>) -> R
         sky,
         water_level_ft,
         falls,
+        ambience,
         box_step,
         box_base,
     })

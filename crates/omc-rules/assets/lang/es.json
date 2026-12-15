@@ -1072,6 +1072,18 @@
   "text": "Opciones"
  },
  {
+  "tag": "<<1>> setup",
+  "text": "Ajustes de <<1>>"
+ },
+ {
+  "tag": "POD Manager",
+  "text": "Gestor de POD"
+ },
+ {
+  "tag": "Select Track",
+  "text": "Elegir pista"
+ },
+ {
   "tag": "Saved in this browser.",
   "text": "Guardado en este navegador."
  },
@@ -5128,10 +5140,6 @@
   "text": "Copiar también la carpeta VIDEOS (unos 155 MB) la próxima vez que se elija la carpeta del juego (Volver a cargar POD.INI)"
  },
  {
-  "tag": "<<1>> & collaborators",
-  "text": "<<1>> y colaboradores"
- },
- {
   "tag": "Monster Truck Madness 2, version unknown",
   "text": "Monster Truck Madness 2, versión desconocida"
  },
@@ -5314,14 +5322,6 @@
  {
   "tag": "Open source web implementation of MTM2",
   "text": "Implementación web de código abierto de MTM2"
- },
- {
-  "tag": "Developed by",
-  "text": "Desarrollado por"
- },
- {
-  "tag": "Special thanks to <<1>> for enhanced graphics.",
-  "text": "Agradecimiento especial a <<1>> por los gráficos mejorados."
  },
  {
   "tag": "Built on OpenPhotex technology.",
@@ -8056,8 +8056,8 @@
   "text": "Bienvenido a <<1>>"
  },
  {
-  "tag": "Which graphics API draws the game. Auto is Direct3D 12, or Vulkan under Wine or Proton (a Steam Deck). Try Vulkan if a driver draws wrongly, stutters or will not start under Direct3D 12. If the one picked cannot open, the other is used. Not in OpenMTM2. From the next start",
-  "text": "Qué API gráfica dibuja el juego. Automático es Direct3D 12, o Vulkan con Wine o Proton (una Steam Deck). Prueba Vulkan si un controlador dibuja mal, se traba o no arranca con Direct3D 12. Si la elegida no puede abrirse, se usa la otra. No está en OpenMTM2. Desde el próximo inicio"
+  "tag": "Which graphics API draws the game. Auto is Vulkan. Direct3D 12 ray traces only with Microsoft's dxcompiler.dll beside openmetalcrush.exe, and does not run under Wine or Proton. If the one picked cannot open, the other is used. Not in OpenMTM2. From the next start",
+  "text": "Qué API gráfica dibuja el juego. Automático es Vulkan. Direct3D 12 traza rayos solo con dxcompiler.dll de Microsoft junto a openmetalcrush.exe, y no funciona con Wine ni Proton. Si la elegida no puede abrirse, se usa la otra. No está en OpenMTM2. Desde el próximo inicio"
  },
  {
   "tag": "Saved player.pro and MTM2 High Scores in <<1>>.",
@@ -8240,10 +8240,6 @@
   "text": "Sin guardar"
  },
  {
-  "tag": "OpenMTM2 needs <<1>> to run. Add them to the mounted PODs before saving.",
-  "text": "OpenMTM2 necesita <<1>> para funcionar. Agrégalos a los POD montados antes de guardar."
- },
- {
   "tag": "Opened <<1>>",
   "text": "Abierto <<1>>"
  },
@@ -8396,6 +8392,10 @@
   "text": "Sombras del sol nítidas de los camiones, los modelos y el suelo, trazadas con rayos en la tarjeta gráfica; los árboles, las vallas y otros recortes conservan los mapas de sombras. Requiere Texturas suavizadas. No está en OpenMTM2. Desde el próximo inicio"
  },
  {
+  "tag": "Direct3D 12 ray traces only with Microsoft's dxcompiler.dll (DirectX Shader Compiler 1.8.2502 or later, from its GitHub releases, bin\\x64) beside openmetalcrush.exe. Or pick Vulkan in Graphics API",
+  "text": "Direct3D 12 traza rayos solo con dxcompiler.dll de Microsoft (DirectX Shader Compiler 1.8.2502 o posterior, de sus versiones en GitHub, bin\\x64) junto a openmetalcrush.exe. O elige Vulkan en API gráfica"
+ },
+ {
   "tag": "This graphics card or its driver cannot ray trace for the game",
   "text": "Esta tarjeta gráfica o su controlador no puede trazar rayos para el juego"
  },
@@ -8438,5 +8438,97 @@
  {
   "tag": "the camera: a view by number or name, the normal or short cycle, free look, click to look, reverse free look, or reset to the defaults",
   "text": "la cámara: una vista por número o nombre, el ciclo normal o corto, vista libre, clic para mirar, vista libre invertida, o volver a los valores por defecto"
+ },
+ {
+  "tag": "Windowed",
+  "text": "En ventana"
+ },
+ {
+  "tag": "Pod",
+  "text": "Pod"
+ },
+ {
+  "tag": "Hidden room",
+  "text": "Sala oculta"
+ },
+ {
+  "tag": "Version <<1>>, build <<2>>",
+  "text": "Versión <<1>>, compilación <<2>>"
+ },
+ {
+  "tag": "Hood",
+  "text": "Capó"
+ },
+ {
+  "tag": "Skies and 3D cockpit",
+  "text": "Cielos y cabina 3D"
+ },
+ {
+  "tag": "Sounds",
+  "text": "Sonidos"
+ },
+ {
+  "tag": "Pictures",
+  "text": "Imágenes"
+ },
+ {
+  "tag": "Fonts",
+  "text": "Fuentes"
+ },
+ {
+  "tag": "tracks",
+  "text": "pistas"
+ },
+ {
+  "tag": "trucks",
+  "text": "camiones"
+ },
+ {
+  "tag": "More tracks and trucks: <<1>> and <<2>> at mtm2.com (free account). Drop the downloaded POD files here or on the menus.",
+  "text": "Más pistas y camiones: <<1>> y <<2>> en mtm2.com (cuenta gratuita). Suelta aquí o en los menús los archivos POD descargados."
+ },
+ {
+  "tag": "The mounted PODs lack files the game needs to run (<<1>>). Add PODs holding them before saving.",
+  "text": "A los POD montados les faltan archivos que el juego necesita para funcionar (<<1>>). Añade POD que los contengan antes de guardar."
+ },
+ {
+  "tag": "from the next race",
+  "text": "desde la próxima carrera"
+ },
+ {
+  "tag": "Not while a race is on",
+  "text": "No durante una carrera"
+ },
+ {
+  "tag": "Changes here apply from the next race.",
+  "text": "Estos cambios se aplican desde la próxima carrera."
+ },
+ {
+  "tag": "Open source MTM2 engine",
+  "text": "Motor de MTM2 de código abierto"
+ },
+ {
+  "tag": "OpenMetalCrush is the native Win/Mac/Linux rust version of OMTM2",
+  "text": "OpenMetalCrush es la versión nativa en Rust de OMTM2 para Win/Mac/Linux"
+ },
+ {
+  "tag": "Lead dev: <<1>>",
+  "text": "Desarrollador principal: <<1>>"
+ },
+ {
+  "tag": "Enhanced Graphics, XR, PBR: <<1>>",
+  "text": "Gráficos mejorados, XR, PBR: <<1>>"
+ },
+ {
+  "tag": "& the rest of the OMTM2/OMC contributors",
+  "text": "y el resto de los colaboradores de OMTM2/OMC"
+ },
+ {
+  "tag": "Testing",
+  "text": "Pruebas"
+ },
+ {
+  "tag": "Thanks to <<1>> for testing",
+  "text": "Gracias a <<1>> por las pruebas"
  }
 ]

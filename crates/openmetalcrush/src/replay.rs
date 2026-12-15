@@ -24,7 +24,7 @@
 //! play.
 
 use crate::sim_thread::SimCommand;
-use omc_render::fog::weather_fog;
+use omc_render::fog::track_fog;
 use omc_render::{CameraInput, FrameInput, Hud, Light, MovedObject, Renderer, TruckDraw, TruckPose};
 use omc_rules::camera_rig::{CameraRig, CameraWorld, ViewKeys, WatchedTruck};
 use omc_rules::cameras::{course_centroid, Straight};
@@ -229,6 +229,8 @@ pub struct ReplayScene<'a> {
     pub surfaces: Option<&'a omc_sim::mesh_ground::MeshGround>,
     pub weather: i32,
     pub sky_average: [f32; 3],
+    /// The track's own haze in Clear weather (`omc_render::fog::track_fog`).
+    pub ambience: Option<&'a omc_rules::ambience::Ambience>,
     pub backdrops: bool,
     pub time_s: f64,
     /// The race's truck models, whose bodies the film's damage dents, and their lamps (by model).
@@ -912,7 +914,7 @@ impl ReplayView {
             trucks: &trucks,
             moved: &moved,
             start_lights_on: false,
-            fog: weather_fog(s.weather, s.sky_average, DRAW_DISTANCE_FT),
+            fog: track_fog(s.weather, s.sky_average, DRAW_DISTANCE_FT, s.ambience),
             draw_distance_ft: DRAW_DISTANCE_FT,
             time_s: s.time_s,
             light: Light { ambient: ambient as f32, sun: sun as f32, weather: s.weather, flash: flash as f32 },

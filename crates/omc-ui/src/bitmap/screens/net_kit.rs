@@ -148,6 +148,8 @@ pub mod test_support {
                 race_config: &mut self.race_config,
                 results: None,
                 product: ("OMC", "0"),
+                build: "b0",
+                fullscreen: false,
                 exe_version: None,
                 preview: None,
                 preview_second: None,

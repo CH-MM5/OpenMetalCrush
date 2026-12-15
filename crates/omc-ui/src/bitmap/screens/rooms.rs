@@ -17,6 +17,13 @@ use crate::bitmap::ui::{colors, Align, ButtonStyle, FontKind, Ui};
 use super::net_connect::{CLASSIC_REGION, MODERN_REGION};
 
 const ROW: f32 = 22.0;
+/// The padding inside each section's box.
+const PAD: f32 = 8.0;
+
+/// A section's own box (OMC, user 2026-12-14): Create a room, Join by code and Rooms each in one.
+fn section_box(ui: &mut Ui, r: [f32; 4]) {
+    ui.section_box(r);
+}
 /// How often the list is asked for again while the screen is up (`setInterval(..., 10000)`).
 pub const POLL_MS: f64 = 10000.0;
 
@@ -38,7 +45,8 @@ pub struct Rooms {
     /// The Players select's value, and the server's limit it was set for.
     max_players: u32,
     limit_seen: u32,
-    listed: bool,
+    /// "Hidden room" (OMC, user 2026-12-14; OpenMTM2's "Show it in the list" turned round): a room reached by code only.
+    hidden: bool,
     classic: bool,
     relay: bool,
     /// Whether the "A CP4 room" box was shown last frame, so it is ticked each time it appears.
@@ -66,7 +74,7 @@ impl Rooms {
             password: String::new(),
             max_players: 8,
             limit_seen: 0,
-            listed: true,
+            hidden: false,
             classic: false,
             relay: false,
             relay_shown: false,
@@ -100,9 +108,21 @@ impl Rooms {
         }
     }
 
-    fn create_column(&mut self, ui: &mut Ui, ctx: &mut MenuContext, x: f32, mut y: f32, w: f32) {
+    /// The height of the Create a room box: its heading, Name, Password, Players, Hidden room, the boxes the server
+    /// offers, Create Room, and the padding.
+    fn create_height(ui: &Ui, rooms: &crate::bitmap::net::RoomsView) -> f32 {
+        let head = ui.line_height(FontKind::PxBold(13)) + 10.0;
+        let extra = if rooms.classic { 24.0 } else { 0.0 } + if rooms.relay { 24.0 } else { 0.0 };
+        PAD + head + 3.0 * (ROW + 4.0) + 24.0 + extra + ROW + PAD
+    }
+
+    /// Create a room in its own box (OMC, user 2026-12-14); the box's bottom.
+    fn create_column(&mut self, ui: &mut Ui, ctx: &mut MenuContext, x: f32, y: f32, w: f32) -> f32 {
         let busy = ctx.net.busy;
         let rooms = ctx.net.rooms.clone();
+        let boxed = [x, y, w, Self::create_height(ui, &rooms)];
+        section_box(ui, boxed);
+        let (x, mut y, w) = (x + PAD, y + PAD, w - 2.0 * PAD);
         y += subheading(ui, x, y, &ctx.tr("Create a room"));
         let l = label(ui, x, y, ROW, &ctx.tr("Name"));
         ui.text_field("rooms.name", [x + l, y, w - l, ROW], &mut self.room_name, 40);
@@ -129,7 +149,7 @@ impl Rooms {
             self.max_players = counts[at];
         }
         y += ROW + 4.0;
-        ui.checkbox("rooms.listed", [x, y, w, 20.0], &ctx.tr("Show it in the list (otherwise by code only)"), &mut self.listed, true);
+        ui.checkbox("rooms.hidden", [x, y, w, 20.0], &ctx.tr("Hidden room"), &mut self.hidden, true);
         y += 24.0;
         // Rooms Monster Truck Madness 2 itself joins by the server's address, when the server runs its gateway.
         if rooms.classic && ui.checkbox("rooms.classic", [x, y, w, 20.0], &ctx.tr("Open to classic MTM2 players (up to 8)"), &mut self.classic, true) && self.classic {
@@ -163,13 +183,21 @@ impl Rooms {
                     name,
                     password: self.password.trim().to_string(),
                     max_players: self.max_players,
-                    public: self.listed,
+                    public: !self.hidden,
                     classic: self.classic && rooms.classic,
                     relay: self.relay && rooms.relay,
                 },
             );
         }
-        y += ROW + 2.0;
+        boxed[1] + boxed[3]
+    }
+
+    /// Join by code in its own box, apart from Create a room (OMC, user 2026-12-14).
+    fn join_box(&mut self, ui: &mut Ui, ctx: &mut MenuContext, x: f32, y: f32, w: f32) {
+        let busy = ctx.net.busy;
+        let head = ui.line_height(FontKind::PxBold(13)) + 10.0;
+        section_box(ui, [x, y, w, PAD + head + ROW + PAD]);
+        let (x, mut y, w) = (x + PAD, y + PAD, w - 2.0 * PAD);
         y += subheading(ui, x, y, &ctx.tr("Join by code"));
         let cr = [x, y, 70.0, ROW];
         let entered = field_entered(ui, "rooms.code", cr, &mut self.code, 6);
@@ -188,8 +216,10 @@ impl Rooms {
         }
     }
 
-    fn list_column(&mut self, ui: &mut Ui, ctx: &mut MenuContext, x: f32, mut y: f32, w: f32, bottom: f32) {
+    fn list_column(&mut self, ui: &mut Ui, ctx: &mut MenuContext, x: f32, y: f32, w: f32, bottom: f32) {
         let busy = ctx.net.busy;
+        section_box(ui, [x, y, w, bottom - y]);
+        let (x, mut y, w, bottom) = (x + PAD, y + PAD, w - 2.0 * PAD, bottom - PAD);
         y += subheading(ui, x, y, &ctx.tr("Rooms"));
         if ui.button("rooms.refresh", [x, y, 80.0, ROW], &ctx.tr("Refresh"), ButtonStyle::Normal, !busy) {
             Self::net(ctx, NetRequest::RefreshRooms);
@@ -302,8 +332,14 @@ impl Screen for Rooms {
         }
         let left_w = ((w - 12.0) / 2.3).floor();
         let bottom = r[1] + r[3] - 24.0;
-        self.create_column(ui, ctx, x, y, left_w);
-        self.list_column(ui, ctx, x + left_w + 12.0, y, w - left_w - 12.0, bottom);
+        // Nothing to create, list or join until the server has answered (OMC, user 2026-12-14); the line above says
+        // where it is connecting or why it is not.
+        if rooms.connected {
+            let create_bottom = self.create_column(ui, ctx, x, y, left_w);
+            self.join_box(ui, ctx, x, create_bottom + 14.0, left_w);
+            self.list_column(ui, ctx, x + left_w + 12.0, y, w - left_w - 12.0, bottom);
+        }
+
         message(ui, x, bottom + 4.0, w, ctx.net.message.as_ref());
         ui.blocked = outer;
         match self.prompt_box(ui, ctx.strings) {

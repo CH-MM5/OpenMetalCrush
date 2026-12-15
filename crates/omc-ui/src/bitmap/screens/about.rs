@@ -9,8 +9,10 @@ use super::Screen;
 use crate::bitmap::context::MenuContext;
 use crate::bitmap::menus::Nav;
 use crate::bitmap::stage::{frame, Bar, FrameSpec};
-use crate::bitmap::ui::{colors, FontKind, Ui};
-use omc_rules::about::{build_kind, credits_done, credits_offset, openmtm2_credits, original_legal_lines, AboutText, CreditKind, CREDITS_BOX, GAME_CREDITS_HEADING};
+use crate::bitmap::ui::{colors, Align, FontKind, Ui};
+use omc_rules::about::{
+    build_kind, credit_with_name, credits_done, credits_offset, is_content_credit, openmtm2_credits, original_legal_lines, AboutText, CreditKind, CREDITS_BOX, GAME_CREDITS_HEADING,
+};
 
 const STRIP_WIDTH: f32 = 237.0;
 
@@ -49,18 +51,14 @@ fn translated_about(ctx: &MenuContext, legal_raw: Option<&str>) -> AboutText {
     let (product, version) = ctx.product;
     let legal = original_legal_lines(legal_raw);
     let installed = installed_version(ctx);
-    let mut text = vec![
-        format!("{product} {version}"),
-        ctx.t("Installed version: <<1>>", &[&installed]),
-        String::new(),
-        ctx.t("<<1>> is an open-source reimplementation of Monster Truck Madness 2 that plays from your own copy of the game. Apache License 2.0.", &[product]),
-    ];
+    // The two versions are in the box above; the text does not say them again (OMC, user 2026-12-14).
+    let mut text = vec![ctx.t("<<1>> is an open-source reimplementation of Monster Truck Madness 2 that plays from your own copy of the game. Apache License 2.0.", &[product])];
     if !legal.is_empty() {
         text.push(String::new());
         text.push(ctx.tr("Original game"));
         text.extend(legal);
     }
-    AboutText { pairs: vec![(ctx.tr(product), ctx.t("Version <<1>>", &[version])), (ctx.tr("Installed version:"), installed)], text }
+    AboutText { pairs: vec![(ctx.tr(product), ctx.t("Version <<1>>, build <<2>>", &[version, ctx.build])), (ctx.tr("Installed version:"), installed)], text }
 }
 
 pub struct About {
@@ -84,7 +82,7 @@ impl Screen for About {
             return Nav::Bar(a);
         }
         let about = translated_about(ctx, self.legal.as_deref());
-        let (info, text) = if out.art { ([400.0, 10.0, 200.0, 72.0], [10.0, 205.0, 355.0, 260.0]) } else { ([24.0, 64.0, 340.0, 72.0], [24.0, 144.0, 340.0, 246.0]) };
+        let (info, text) = if out.art { ([400.0, 10.0, 200.0, 72.0], [10.0, 205.0, 355.0, 260.0]) } else { ([24.0, 64.0, 340.0, 80.0], [24.0, 152.0, 340.0, 238.0]) };
         if !out.art {
             ui.panel(info);
             ui.panel(text);
@@ -92,8 +90,16 @@ impl Screen for About {
         // `.about-caption` in gold, `.about-value` 16 px in, 6 px between the pairs, all at 12 px.
         let info_font = FontKind::Px(12);
         let mut y = info[1] + 6.0;
-        for (caption, value) in &about.pairs {
-            ui.text(info_font, info[0] + 8.0, y, caption, colors::GOLD);
+        for (k, (caption, value)) in about.pairs.iter().enumerate() {
+            let cw = ui.text(info_font, info[0] + 8.0, y, caption, colors::GOLD);
+            // The product's name, version and build on one line (OMC, user 2026-12-14); the installed game's version
+            // under its caption, on up to two lines.
+            if k == 0 {
+                let x = info[0] + 8.0 + cw + 8.0;
+                ui.text_in(info_font, [x, y, info[0] + info[2] - 8.0 - x, ui.line_height(info_font)], value, colors::WHITE, Align::Left);
+                y += ui.line_height(info_font) + 6.0;
+                continue;
+            }
             y += ui.line_height(info_font);
             // The panel hides what does not fit (`overflow: hidden`).
             let room = (info[1] + info[3] - y).max(0.0);
@@ -122,11 +128,9 @@ impl Screen for About {
         let mut lines: Vec<(String, CreditKind)> = openmtm2_credits()
             .into_iter()
             .map(|(t, k)| {
-                let text = if let Some(name) = t.strip_suffix(" & collaborators") {
-                    ctx.t("<<1>> & collaborators", &[name])
-                } else if let Some(name) = t.strip_prefix("Special thanks to ").and_then(|r| r.strip_suffix(" for enhanced graphics.")) {
-                    ctx.t("Special thanks to <<1>> for enhanced graphics.", &[name])
-                } else if matches!(k, CreditKind::Text | CreditKind::Heading) {
+                let text = if let Some((tag, name)) = credit_with_name(&t) {
+                    ctx.t(tag, &[name])
+                } else if matches!(k, CreditKind::Text | CreditKind::Heading) && !is_content_credit(&t) {
                     ctx.tr(&t)
                 } else {
                     t

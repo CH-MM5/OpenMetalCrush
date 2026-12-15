@@ -95,7 +95,9 @@ pub fn pod_contents(path: &Path) -> Option<PodContents> {
     let entries = &mount.archive.entries;
     let has = |name: &str| entries.iter().any(|e| e.normalized_name.trim_start_matches('/') == name);
     let read = |e: &PodEntry| mount.source.read(e).unwrap_or_default();
-    let mut c = PodContents::default();
+    // The files the game needs that it holds (`omc_rules::mounts::REQUIRED_ROLES`): whether it can be taken out.
+    let required_files = entries.iter().map(|e| e.normalized_name.trim_start_matches('/').to_string()).filter(|n| omc_rules::mounts::is_required_file(n)).collect();
+    let mut c = PodContents { required_files, ..Default::default() };
     for e in entries {
         let n = &e.normalized_name;
         let si3 = n.ends_with(".SI3");

@@ -157,6 +157,10 @@ pub struct PlacedObject {
     pub frame_seconds: Option<f64>,
     /// A 4x4 Evolution tree's far card: its model and matrix.
     pub far: Option<(ModelId, [f32; 16])>,
+    /// A camera-facing model's pitch and roll (theta, phi), column-major scene matrix without the move (track-build.js
+    /// `tilt`): built into its model's geometry, the turn to the camera about the upright taking the place of its
+    /// heading (psi). None for an upright one and for the rest.
+    pub tilt: Option<[f32; 16]>,
 }
 
 /// An indexed mesh (terrain, ground boxes, road).
@@ -312,6 +316,10 @@ pub struct TruckRender {
     /// tires or textures drawn without them. OMC only: OpenMTM2 builds such a truck without a word
     /// (docs/OPENMTM2_BUGS.md); `crate::truck::missing_notice` words it.
     pub missing: Vec<String>,
+    /// An Evolution vehicle's driver's head, body feet, game frame (its TRK's `driverHead.initBPos`, else 3 ft over the
+    /// origin): where 4x42.exe's Hood view sits (OMC only, user 2026-12-14; omc-rules `cameras::evo_hood_eye`). None
+    /// for the other games' trucks.
+    pub driver_head: Option<[f64; 3]>,
 }
 
 /// A lamp of a truck's TRK (truck-build.js `lights`, game/truck-lights.js): its type, where it sits (body feet, game
@@ -360,6 +368,8 @@ pub struct SkySource {
     pub stem: Option<String>,
     /// The level's palette, 768 bytes.
     pub palette: Vec<u8>,
+    /// The track's own sky (omc-rules `ambience`), drawn in Clear weather (track-build.js `loadSky`).
+    pub ambience: Option<omc_rules::ambience::Ambience>,
 }
 
 /// The sky texture and how it is drawn.
@@ -391,6 +401,9 @@ pub struct RenderData {
     pub title: Option<String>,
     pub track_name: Option<String>,
     pub music_name: Option<String>,
+    /// The track's own sky, haze and light (omc-rules `ambience`, game/ambience.js), or None: the weather scene applies
+    /// its haze in Clear weather and its light tint in every weather (track-build.js `ambience`).
+    pub ambience: Option<omc_rules::ambience::Ambience>,
     pub terrain: Terrain,
     /// What the drawn ground is made from besides the heights (track-build.js `relief`: game/terrain-relief.js
     /// `buildReliefData`), with Smooth terrain; None when the drawn ground is the game's own.

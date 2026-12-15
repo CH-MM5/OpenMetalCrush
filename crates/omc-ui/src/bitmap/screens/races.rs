@@ -34,6 +34,8 @@ pub struct Races {
     game_mode: String,
     laps: String,
     filter: String,
+    /// The Type button's choice at the filter's end: the list's tracks of that type alone (OMC only, user 2026-12-14).
+    type_filter: Option<String>,
     spectator: bool,
     selected_opponents: Vec<String>,
     /// A drag strip's one computer truck, kept apart from the list for the other tracks.
@@ -85,7 +87,20 @@ impl Races {
             }
         }
         selected.truncate(if spectator { 8 } else { 7 });
-        let mut r = Races { track: String::new(), game_mode, laps: String::new(), filter: String::new(), spectator, selected_opponents: selected, drag_opponents: None, dialog: None, field: None, zoom: None, track_before_extension: None };
+        let mut r = Races {
+            track: String::new(),
+            game_mode,
+            laps: String::new(),
+            filter: String::new(),
+            type_filter: None,
+            spectator,
+            selected_opponents: selected,
+            drag_opponents: None,
+            dialog: None,
+            field: None,
+            zoom: None,
+            track_before_extension: None,
+        };
         // A track-locking extension takes its own track; the one chosen before comes back with another mode.
         let track = match (track, ext::extension_by_id(&r.game_mode).filter(|e| e.track_locked)) {
             (Some(t), Some(e)) => {
@@ -279,15 +294,20 @@ impl Screen for Races {
         // A mode that needs more trucks (two at least) waits for the opponents (`updateGoButton`).
         let picked = self.opponents_now(ctx, &track).len();
         let short = ext::entrants_shortfall(self.extension(), picked, self.spectator);
-        let out = frame(ui, ctx, &FrameSpec { title: "Races", backdrop: Some("RACES"), current: Some(BarAction::Races), go_enabled: playable && short.is_none(), ..Default::default() });
+        // "SELECT TRACK" over the line with the track picked, as Driver Check-in's "SELECT TRUCK" (modern stage; OMC, user
+        // 2026-12-14).
+        let labels = [("Select Track", [42.0, 66.0, 274.0, 18.0])];
+        let out =
+            frame(ui, ctx, &FrameSpec { title: "Races", backdrop: Some("RACES"), current: Some(BarAction::Races), go_enabled: playable && short.is_none(), labels: &labels, ..Default::default() });
         let art = out.art;
         let mut nav = out.action.map(Nav::Bar).unwrap_or(Nav::Stay);
         let r = |classic: [f32; 4], modern: [f32; 4]| if art { classic } else { modern };
         let list_r = r([42.0, 141.0, 274.0, 189.0], [42.0, 122.0, 274.0, 208.0]);
         let mode_label = r([237.0, 349.0, 58.0, 24.0], [150.0, 350.0, 70.0, 24.0]);
         let mode_r = r([300.0, 349.0, 109.0, 24.0], [222.0, 350.0, 94.0, 24.0]);
-        let opp_r = r([343.0, 81.0, 132.0, 38.0], [343.0, 84.0, 200.0, 32.0]);
         let preview_r = [342.0, 124.0, 258.0, 210.0];
+        // The modern stage centres Computer Opponents over the picture (OMC, user 2026-12-14).
+        let opp_r = r([343.0, 81.0, 132.0, 38.0], [preview_r[0] + (preview_r[2] - 200.0) / 2.0, 84.0, 200.0, 32.0]);
         let length_label = [48.0, 350.0, 58.0, 24.0];
         let length_r = [106.0, 350.0, 38.0, 24.0];
         let weather_label = [427.0, 349.0, 58.0, 24.0];
@@ -298,7 +318,10 @@ impl Screen for Races {
         ui.text_in_shadowed(FontKind::Bold, [42.0, 88.0, 296.0, 24.0], &selected_text, colors::WHITE, Align::Left, SOFT_SHADOW);
         // The filter and the list.
         // `.race-track-filter`: 22 px, #10141f with a #6c7fb3 edge, 700 0.88 em text 6 px in; its placeholder #b8c0d8.
-        let filter_r = [list_r[0], list_r[1], list_r[2], 22.0];
+        // The Type button at the box's end (OMC only, user 2026-12-14): the track types listed, All first to clear it.
+        let type_caption = ctx.tr("Type");
+        let type_w = (ui.text_width(FontKind::Body, &type_caption) + 26.0).max(52.0);
+        let filter_r = [list_r[0], list_r[1], list_r[2] - type_w, 22.0];
         ui.text_field_styled("races.filter", filter_r, &mut self.filter, 40, FontKind::Filter, [0x10, 0x14, 0x1f, 255], [0x6c, 0x7f, 0xb3, 255], 7.0);
         let typed = ui.editing_text("races.filter").map(String::from).unwrap_or_else(|| self.filter.clone());
         if typed.is_empty() {
@@ -309,15 +332,31 @@ impl Screen for Races {
         // A party mode is a filter too: only the tracks it can be played on are listed; a locked one alone.
         let extension = self.extension();
         let locked = extension.is_some_and(|e| e.track_locked);
-        let tracks: Vec<CatalogTrack> = ctx
-            .tracks_shown()
+        let playable_here: Vec<CatalogTrack> = ctx.tracks_shown().into_iter().filter(|t| if locked { t.file == track.file } else { extension.is_none_or(|e| (e.accepts_track)(t)) }).cloned().collect();
+        let mut types: Vec<String> = Vec::new();
+        for t in &playable_here {
+            let l = type_label(ctx, t);
+            if !types.contains(&l) {
+                types.push(l);
+            }
+        }
+        if self.type_filter.as_ref().is_some_and(|f| !types.contains(f)) {
+            self.type_filter = None;
+        }
+        let mut type_options = vec![ctx.tr("All")];
+        type_options.extend(types.iter().cloned());
+        let mut ti = self.type_filter.as_ref().and_then(|f| types.iter().position(|t| t == f)).map_or(0, |i| i + 1);
+        let type_r = [list_r[0] + list_r[2] - type_w, list_r[1], type_w, 22.0];
+        if ui.select_captioned("races.type", type_r, &type_options, &mut ti, true, Some((&type_caption, self.type_filter.is_some()))) {
+            self.type_filter = (ti > 0).then(|| types[ti - 1].clone());
+        }
+        let tracks: Vec<CatalogTrack> = playable_here
             .into_iter()
-            .filter(|t| if locked { t.file == track.file } else { extension.is_none_or(|e| (e.accepts_track)(t)) })
+            .filter(|t| self.type_filter.as_ref().is_none_or(|f| &type_label(ctx, t) == f))
             .filter(|t| {
                 let text = format!("{} {} {}", t.name, type_label(ctx, t), t.file).to_lowercase();
                 words.iter().all(|w| text.contains(w))
             })
-            .cloned()
             .collect();
         let mut rows_r = [list_r[0], list_r[1] + 22.0, list_r[2], list_r[3] - 22.0];
         if !art {
@@ -425,7 +464,15 @@ impl Screen for Races {
             self.remember(ctx);
         }
         // The picture the SIT names, or its facts.
-        let picture = track_preview_bmp(Some(&track)).and_then(|s| ctx.art.track_picture(s));
+        // A 4x4 Evolution track's is `ART\<its SIT>.TIF` in its game's archives (OMC only, user 2026-12-14).
+        let picture = track_preview_bmp(Some(&track)).and_then(|s| ctx.art.track_picture(s)).or_else(|| {
+            let game = track.game.as_str();
+            if !matches!(game, "EVO1" | "EVO2") {
+                return None;
+            }
+            let stem = track.path.rsplit(['\\', '/']).next()?.split('.').next()?.to_string();
+            ctx.art.evo_track_picture(game, &stem)
+        });
         // An MTM1 track's zoom map (MTM1_MONSTER_EXE_ANALYSIS.md 2.10): Zoom is there when the map the SIT names is.
         let zoom_map = track.map_bmp.clone().filter(|m| track.game == "MTM1" && ctx.art.ui_image(m).is_some());
         // `.race-preview-foot`: 4 px in from the picture's bottom right, Zoom last, 6 px between. `.race-zoom`: bold,
@@ -505,15 +552,18 @@ impl Screen for Races {
         let weekend = ctx.tr(if ctx.data.drag_weekend.is_some() { "Resume drag weekend" } else { "Drag weekend" });
         let tourney = ctx.tr(if ctx.data.tournament.is_some() { "Resume tournament" } else { "Tournament" });
         // Left of Tournament, however long a language words both.
-        let weekend_right = 236f32.max(96.0 + ui.utility_rect(96.0, &tourney)[2] + 8.0);
-        if (Self::on_drag_strip(&track) || ctx.data.drag_weekend.is_some()) && ui.button_sound("races.weekend", ui.utility_rect(weekend_right, &weekend), &weekend, ButtonStyle::Utility, true, "STARTOFF") {
+        let tourney_right = crate::bitmap::stage::corner_right(ui, ctx);
+        let weekend_right = 236f32.max(tourney_right + ui.utility_rect(tourney_right, &tourney)[2] + 8.0);
+        if (Self::on_drag_strip(&track) || ctx.data.drag_weekend.is_some())
+            && ui.button_sound("races.weekend", ui.utility_rect(weekend_right, &weekend), &weekend, ButtonStyle::Utility, true, "STARTOFF")
+        {
             if ctx.data.drag_weekend.is_some() {
                 nav = Nav::Go(Route::DragEvent);
             } else {
                 self.field = Some(DragField::new(ctx));
             }
         }
-        if ui.button_sound("races.tourney", ui.utility_rect(96.0, &tourney), &tourney, ButtonStyle::Utility, true, "STARTOFF") {
+        if ui.button_sound("races.tourney", ui.utility_rect(tourney_right, &tourney), &tourney, ButtonStyle::Utility, true, "STARTOFF") {
             self.remember(ctx);
             nav = Nav::Go(Route::Tournament);
         }

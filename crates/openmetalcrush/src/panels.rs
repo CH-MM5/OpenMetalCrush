@@ -67,6 +67,7 @@ pub(crate) struct DesktopHost<'a> {
     adapter: &'a str,
     /// The renderer's ray queries (`Renderer::ray_query`).
     rt: (bool, bool),
+    rt_needs_dxc: bool,
 }
 
 fn dialog(title: &str, filters: &[FileFilter<'_>]) -> rfd::FileDialog {
@@ -80,6 +81,11 @@ fn dialog(title: &str, filters: &[FileFilter<'_>]) -> rfd::FileDialog {
 /// What the graphics preset's Auto reads of this machine (OpenMTM2 src/app/graphics-hardware.js `graphicsHardware`):
 /// the chip's name from wgpu's adapter, and the points a full screen is drawn at, at most two pixels a point. The
 /// memory figure is a browser's (`navigator.deviceMemory`) and is not read.
+/// Microsoft's dxcompiler.dll sits beside the exe, where wgpu loads it for Direct3D 12 (its Dx12Compiler::Auto).
+fn dxc_beside_exe() -> bool {
+    std::env::current_exe().ok().and_then(|e| e.parent().map(|d| d.join("dxcompiler.dll").is_file())).unwrap_or(false)
+}
+
 pub fn graphics_hardware(window: &Window, adapter: &str) -> Hardware {
     let ratio = window.scale_factor().max(1e-3);
     let pixels = match window.current_monitor() {
@@ -107,6 +113,9 @@ impl PanelHost for DesktopHost<'_> {
     }
     fn ray_query(&self) -> (bool, bool) {
         self.rt
+    }
+    fn rt_needs_dxc(&self) -> bool {
+        self.rt_needs_dxc
     }
     fn hardware(&self) -> Hardware {
         graphics_hardware(self.window, self.adapter)
@@ -198,6 +207,8 @@ pub struct UiPanels {
     pub jukebox: omc_ui::panels::jukebox::JukeboxPanel,
     /// The renderer's ray queries, for Options' Ray-traced shadows (`Renderer::ray_query`).
     rt: (bool, bool),
+    /// Direct3D 12 without ray queries and no dxcompiler.dll beside the exe: Options says to bring it.
+    rt_needs_dxc: bool,
 }
 
 impl UiPanels {
@@ -219,6 +230,7 @@ impl UiPanels {
             race_frame: false,
             jukebox: omc_ui::panels::jukebox::JukeboxPanel::new(),
             rt: renderer.ray_query(),
+            rt_needs_dxc: renderer.is_dx12() && !renderer.ray_query().0 && !dxc_beside_exe(),
         }
     }
 
@@ -257,14 +269,17 @@ impl UiPanels {
 
     /// Open Options (`openOptionsModal`).
     #[allow(dead_code)] // for the menu screens, which open the panels
-    pub fn open_options(&mut self, window: &Window, pads: &mut Pads, adapter: &str, settings: &Settings, tab: Option<&str>, extension: Option<&str>) {
-        let mut host = DesktopHost { window, pads, storage: &self.storage, info: &self.info, adapter, rt: self.rt };
+    /// `in_race`: from a race's pause menu (`OptionsPanel::in_race`).
+    #[allow(clippy::too_many_arguments)]
+    pub fn open_options(&mut self, window: &Window, pads: &mut Pads, adapter: &str, settings: &Settings, tab: Option<&str>, extension: Option<&str>, in_race: bool) {
+        let mut host = DesktopHost { window, pads, storage: &self.storage, info: &self.info, adapter, rt: self.rt, rt_needs_dxc: self.rt_needs_dxc };
         self.options.open(settings, &mut host, tab, extension);
+        self.options.in_race = in_race;
     }
 
     /// A panel by its `--panel` name (a dev check): the POD manager, or Kpodman lite and one of its windows.
     pub fn open_named(&mut self, window: &Window, pads: &mut Pads, adapter: &str, settings: &Settings, name: &str) {
-        let mut host = DesktopHost { window, pads, storage: &self.storage, info: &self.info, adapter, rt: self.rt };
+        let mut host = DesktopHost { window, pads, storage: &self.storage, info: &self.info, adapter, rt: self.rt, rt_needs_dxc: self.rt_needs_dxc };
         let mounts = crate::game_folder::effective_mounts(&settings.mounts);
         let (panel, view) = name.split_once(':').unwrap_or((name, ""));
         match panel {
@@ -299,11 +314,13 @@ impl UiPanels {
         let mut actions = Vec::new();
         let live = settings.clone();
         let race_frame = std::mem::take(&mut self.race_frame);
+        // Files dropped on the menus go to the POD manager (`installPodDrop`): not in a race, not on Setup.
+        let dropped: Vec<PathBuf> = if race_frame || self.install.is_open() { Vec::new() } else { input.dropped_files.iter().map(|f| f.path().to_path_buf()).collect() };
         let platform = {
             let exe = self.info.exe_version.clone();
             let kpodman = &mut self.kpodman;
             let (options, pods, install, errors, fps, strings, jukebox) = (&mut self.options, &mut self.pods, &mut self.install, &mut self.errors, &mut self.fps, &self.strings, &mut self.jukebox);
-            let mut host = DesktopHost { window, pads, storage: &self.storage, info: &self.info, adapter: &adapter, rt: self.rt };
+            let mut host = DesktopHost { window, pads, storage: &self.storage, info: &self.info, adapter: &adapter, rt: self.rt, rt_needs_dxc: self.rt_needs_dxc };
             renderer.run_ui(input, hud, |ctx| {
                 actions.extend(install.show(ctx, strings, product::NAME, &mut host));
                 actions.extend(options.show(ctx, strings, &mut host));
@@ -311,6 +328,9 @@ impl UiPanels {
                     actions.remove(i);
                     // The folder the menus mounted, the one Options keeps or the one found (`game_folder`).
                     pods.open(&crate::game_folder::effective_mounts(&live.mounts), &mut host);
+                }
+                if !dropped.is_empty() {
+                    pods.add_dropped(&dropped, &crate::game_folder::effective_mounts(&live.mounts), strings, &mut host);
                 }
                 actions.extend(pods.show(ctx, strings, &mut host));
                 // Kpodman lite, from the POD manager's button, on the folder it listed; when it closes the POD manager

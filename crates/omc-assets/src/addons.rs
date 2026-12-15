@@ -10,7 +10,7 @@
 use crate::install::{find_case_insensitive, mount_file_as};
 use crate::pod_ini::{install_path_key, parse_pod_ini};
 use crate::pod_set::{Mount, PodSet};
-use omc_rules::mounts::{install_key, is_required_pod, missing_required_pods, order_mounts, pod_file_name, Mounts, TRIAL_POD_NAMES};
+use omc_rules::mounts::{install_key, missing_roles, needed_archives, order_mounts, pod_file_name, Mounts, TRIAL_POD_NAMES};
 use openphotex::pod::{pod_path_title, PodArchive, PodEntry};
 use openphotex::truck::manifest::{parse_truck_manifest, TruckManifest};
 use std::path::{Path, PathBuf};
@@ -148,7 +148,8 @@ pub fn mount_all(mounts: &Mounts) -> Mounted {
             }
             match mount_file_as(path, key, "MTM2") {
                 Ok(m) => {
-                    let info = info_of(&m, install_key(key), "Install".into(), path, !is_required_pod(key), true);
+                    // Whether it can be taken out is told by what it holds, below (`needed_archives`).
+                    let info = info_of(&m, install_key(key), "Install".into(), path, true, true);
                     entries.push((m, info));
                 }
                 Err(e) => warnings.push(format!("{key}: {e}")),
@@ -189,6 +190,14 @@ pub fn mount_all(mounts: &Mounts) -> Mounted {
         let info = info_of(&m, a.key.clone(), source, path, true, false);
         entries.push((m, info));
     }
+    // An archive of the install holding files the game needs that no other mounted archive holds stays (by content,
+    // never by name: `omc_rules::mounts::REQUIRED_ROLES`).
+    let names: Vec<Vec<String>> = entries.iter().map(|(m, _)| entry_names(m)).collect();
+    for ((_, info), needed) in entries.iter_mut().zip(needed_archives(&names)) {
+        if info.install && needed {
+            info.removable = false;
+        }
+    }
     let keys: Vec<&str> = entries.iter().map(|(_, i)| i.key.as_str()).collect();
     let order = order_mounts(&keys, &mounts.order);
     let mut slots: Vec<Option<(Mount, MountInfo)>> = entries.into_iter().map(Some).collect();
@@ -200,6 +209,11 @@ pub fn mount_all(mounts: &Mounts) -> Mounted {
         }
     }
     Mounted { pods: PodSet::new(list), infos, install_keys, learned, warnings }
+}
+
+/// An archive's entry names, normalised (upper case, `/`).
+fn entry_names(m: &Mount) -> Vec<String> {
+    m.archive.entries.iter().map(|e| e.normalized_name.trim_start_matches('/').to_string()).collect()
 }
 
 fn info_of(m: &Mount, key: String, source: String, path: &Path, removable: bool, install: bool) -> MountInfo {
@@ -269,10 +283,12 @@ pub fn inspect_install(folder: &Path) -> InstallFound {
         found.message = "None of the archives POD.INI lists are in this folder.".into();
         return found;
     }
-    let names: Vec<&str> = found.files.iter().map(|(k, _)| k.as_str()).collect();
-    let required = missing_required_pods(&names);
+    // What the listed archives hold, read from their directories (never their names: the files may be merged into
+    // one archive, or come under other names, as OpenMTM2's free pack does).
+    let names: Vec<String> = found.files.iter().filter_map(|(k, p)| mount_file_as(p, k, "MTM2").ok()).flat_map(|m| entry_names(&m)).collect();
+    let required = missing_roles(&names);
     if !required.is_empty() {
-        found.message = omc_rules::mounts::required_pods_message(&required);
+        found.message = omc_rules::mounts::required_roles_message(&required);
         return found;
     }
     found.ok = true;

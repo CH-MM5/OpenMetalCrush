@@ -4,7 +4,8 @@
 //! bottom are laid over with invisible hotspots, and the screen's content goes in panels on the art's own empty areas.
 //! Modern: a plain stage that draws what the art would (the title, the labels baked into the art, the bottom bar's
 //! buttons with their names). Without the backdrop the screen falls back to the modern skin. The stage scales to the
-//! window. The headset and fullscreen buttons are the browser's and not drawn (F11 is full screen here).
+//! window. The headset button is the browser's and not drawn; the window button beside the X is OMC's own full screen (F11
+//! too).
 
 use super::context::{MenuContext, MenuAction};
 use super::draw::Image;
@@ -147,6 +148,22 @@ pub fn modern_backdrop() -> &'static Image {
     })
 }
 
+/// `.stage-label`: 700 12 px Arial, upper case, gold, centred in its box. A label wider than its box (a translation)
+/// keeps the box's left edge and runs on to the right, so it never spreads back over the box or tick to its left.
+/// Screens that draw boxes call it after them (the frame's labels go under everything).
+pub fn stage_label(ui: &mut Ui, ctx: &MenuContext, text: &str, r: [f32; 4]) {
+    let text = ctx.tr(text).to_uppercase();
+    let (w, h) = (ui.text_width(FontKind::Label, &text), ui.line_height(FontKind::Label));
+    let x = (r[0] + (r[2] - w) / 2.0).max(r[0]);
+    ui.text_clipped(FontKind::Label, x.round(), (r[1] + (r[3] - h) / 2.0).round(), &text, colors::GOLD, None);
+}
+
+/// Where a screen's own corner button goes (`utility_rect`'s `right`): left of POD Manager, however long a language
+/// words it, and never nearer the corner than OpenMTM2's 96 px.
+pub fn corner_right(ui: &Ui, ctx: &MenuContext) -> f32 {
+    96f32.max(10.0 + ui.utility_rect(10.0, &ctx.tr("POD Manager"))[2] + 8.0)
+}
+
 /// Draws the frame under the screen's content; the bar's action when one was pressed.
 pub fn frame(ui: &mut Ui, ctx: &mut MenuContext, spec: &FrameSpec) -> FrameOut {
     let backdrop = if ui.skin == Skin::Classic { spec.backdrop.and_then(|b| ctx.art.ui_image(b)) } else { None };
@@ -169,7 +186,7 @@ pub fn frame(ui: &mut Ui, ctx: &mut MenuContext, spec: &FrameSpec) -> FrameOut {
         let title = ctx.tr(spec.title);
         let (mut font, title) = if spec.plain_title { (FontKind::TitlePlain, title) } else { (FontKind::Title, title.to_uppercase()) };
         // A title too long for the room left of the corner buttons (a translation) is drawn smaller to fit.
-        let corner = if spec.options { ui.utility_rect(10.0, &ctx.tr("Options"))[0] } else { ui.quit_rect()[0] };
+        let corner = if spec.options { ui.utility_rect(10.0, &ctx.tr("POD Manager"))[0] } else { ui.window_rect()[0] };
         let corner = if spec.bar == Bar::None { corner - 120.0 } else { corner };
         let room = corner - 22.0 - 12.0;
         let wide = ui.text_width(font, &title);
@@ -182,12 +199,7 @@ pub fn frame(ui: &mut Ui, ctx: &mut MenuContext, spec: &FrameSpec) -> FrameOut {
         ui.text_clipped(font, 22.0, y, &title, [0xe9, 0xee, 0xfc, 255], None);
         // `.stage-label`: 700 12 px Arial, upper case, centred in its box (a longer one overflows it, uncut).
         for (text, r) in spec.labels {
-            let text = ctx.tr(text).to_uppercase();
-            let (w, h) = (ui.text_width(FontKind::Label, &text), ui.line_height(FontKind::Label));
-            // A label wider than its box (a translation) keeps the box's left edge and runs on to the right, so it never
-            // spreads back over the box or tick to its left.
-            let x = (r[0] + (r[2] - w) / 2.0).max(r[0]);
-            ui.text_clipped(FontKind::Label, x.round(), (r[1] + (r[3] - h) / 2.0).round(), &text, colors::GOLD, None);
+            stage_label(ui, ctx, text, *r);
         }
     }
     let mut action = None;
@@ -218,15 +230,26 @@ pub fn frame(ui: &mut Ui, ctx: &mut MenuContext, spec: &FrameSpec) -> FrameOut {
     if ui.button("frame.quit", ui.quit_rect(), "X", ButtonStyle::Close, true) {
         ui.quit = true;
     }
+    // Between Options and the X on every screen (OMC only, user 2026-12-14): full screen or windowed, as F11.
+    let window_label = ctx.tr(if ctx.fullscreen { "Windowed" } else { "Fullscreen" });
+    if ui.button("frame.window", ui.window_rect(), &window_label, ButtonStyle::Window { fullscreen: ctx.fullscreen }, true) {
+        ctx.actions.push(MenuAction::ToggleFullscreen);
+    }
+    // Options is the gear left of the window button, and POD Manager takes Options' old place (OMC only, user
+    // 2026-12-14).
     let options = ctx.tr("Options");
-    if spec.options && ui.button("frame.options", ui.utility_rect(10.0, &options), &options, ButtonStyle::Utility, true) {
+    if spec.options && ui.button("frame.options", ui.gear_rect(), &options, ButtonStyle::Gear, true) {
         ctx.actions.push(MenuAction::OpenOptions);
+    }
+    let pods = ctx.tr("POD Manager");
+    if spec.options && ui.button("frame.pods", ui.utility_rect(10.0, &pods), &pods, ButtonStyle::Utility, true) {
+        ctx.actions.push(MenuAction::OpenPodManager);
     }
     // The modern skin has a way back from a screen with no bottom bar.
     let mut back = false;
-    // Left of Options, however long a language words it.
+    // Left of POD Manager, however long a language words it.
     let back_label = ctx.tr("Back");
-    let back_right = 96f32.max(10.0 + ui.utility_rect(10.0, &options)[2] + 8.0);
+    let back_right = corner_right(ui, ctx);
     if !art && spec.bar == Bar::None && ui.button_sound("frame.back", ui.utility_rect(back_right, &back_label), &back_label, ButtonStyle::Utility, true, "STARTOFF") {
         back = true;
     }

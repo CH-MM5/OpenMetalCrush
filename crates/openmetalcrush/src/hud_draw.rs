@@ -20,7 +20,7 @@ pub struct Canvas<'a> {
     pub size: [f64; 2],
 }
 
-/// The version mark in the corner of every screen (OpenMTM2 `src/ui/watermark.js`): "OpenMetalCrush v0.7.5" in the HUD's
+/// The version mark in the corner of every screen (OpenMTM2 `src/ui/watermark.js`): "OpenMetalCrush v0.8.0" in the HUD's
 /// font (FNT1_480, or OpenMTM2's own with "OpenMTM2 font in-game") at the HUD's whole-number scale, white over a black
 /// shadow one font pixel down and right, at 0.7, 8 by 6 points from the right and bottom edges, `lift` points higher
 /// (`liftWatermark`, over the replay's bar). Without the font, plain 18 point text (`.watermark`).

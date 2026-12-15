@@ -16,7 +16,7 @@ fn sun_light() -> vec3<f32> {
 #ifdef NATURAL_LIGHT
     return view.sun_light.rgb;
 #else
-    return vec3<f32>(view.sun.w);
+    return vec3<f32>(view.sun.w) * view.tint.rgb;
 #endif
 }
 
@@ -26,7 +26,7 @@ fn ambient_light(n: vec3<f32>) -> vec3<f32> {
 #ifdef NATURAL_LIGHT
     return mix(view.ground_light.rgb, view.sky_light.rgb, 0.5 * n.y + 0.5);
 #else
-    return vec3<f32>(view.light.x);
+    return vec3<f32>(view.light.x) * view.tint.rgb;
 #endif
 }
 
@@ -43,7 +43,7 @@ fn lambert_ao(c: vec3<f32>, n: vec3<f32>, shadow: f32, ao: f32) -> vec3<f32> {
     return c * (ambient_light(n) * ao + sun_light() * direct) / PI;
 #else
     let direct = max(dot(n, view.sun.xyz), 0.0) * view.sun.w * shadow;
-    return c * (view.light.x * ao + direct) / PI;
+    return c * (view.light.x * ao + direct) * view.tint.rgb / PI;
 #endif
 }
 
@@ -56,7 +56,7 @@ fn lambert_foliage(c: vec3<f32>, n: vec3<f32>, shadow: f32, t: f32, ao: f32) -> 
 #ifdef NATURAL_LIGHT
     return c * (ambient_light(n) * ao + sun_light() * cosine * shadow) / PI;
 #else
-    return c * (view.light.x * ao + cosine * view.sun.w * shadow) / PI;
+    return c * (view.light.x * ao + cosine * view.sun.w * shadow) * view.tint.rgb / PI;
 #endif
 }
 

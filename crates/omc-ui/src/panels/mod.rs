@@ -84,6 +84,10 @@ pub trait PanelHost {
     fn ray_query(&self) -> (bool, bool) {
         (false, false)
     }
+    /// Ray tracing is off because Direct3D 12 draws without dxcompiler.dll beside the exe (Options' hint).
+    fn rt_needs_dxc(&self) -> bool {
+        false
+    }
     /// A native open dialog; empty when cancelled.
     fn pick_open(&mut self, title: &str, filters: &[FileFilter<'_>], many: bool) -> Vec<PathBuf>;
     /// A native save dialog.

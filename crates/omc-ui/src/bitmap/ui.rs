@@ -141,7 +141,13 @@ impl Fonts {
 
     /// The system font and its style for the kind, when the system has one.
     fn system(&self, k: FontKind) -> Option<(&SystemFonts, Style)> {
-        Some((self.system.as_deref()?, k.style()?))
+        let sf = self.system.as_deref()?;
+        // The loading board's text: the bitmap font, or OpenMTM2's own in its place (`Font::system`, "OpenMTM2 font
+        // in-game"), drawn in Russo One at its size.
+        if k == FontKind::Hud {
+            return Some((sf, self.body.as_ref()?.vector_style(1.0)?));
+        }
+        Some((sf, k.style()?))
     }
 }
 
@@ -196,8 +202,25 @@ impl Id {
 enum Edit {
     Text { id: Id, buffer: String },
     /// An open drop-down list: the highlighted row, the rows, the first row shown, and the scroll bar's thumb held.
-    Select { id: Id, highlight: usize, count: usize, top: usize, dragging: bool },
-    Slider { id: Id, value: f64 },
+    Select {
+        id: Id,
+        highlight: usize,
+        count: usize,
+        top: usize,
+        dragging: bool,
+    },
+    Slider {
+        id: Id,
+        value: f64,
+    },
+    /// A combo box being typed in with its list open (`combo`): the text, the highlighted row of the rows shown (none
+    /// until the keys or the pointer pick one), and the first row shown.
+    Combo {
+        id: Id,
+        buffer: String,
+        highlight: Option<usize>,
+        top: usize,
+    },
 }
 
 /// What the controls keep between frames.
@@ -292,6 +315,11 @@ pub enum ButtonStyle {
     /// The X that quits the game, top right (OMC only): the X alone, with the `Utility` box round it only while the
     /// pointer is over it (user 2026-12-03).
     Close,
+    /// The window button between Options and the X (OMC only, user 2026-12-14), drawn as the desktop's maximise box,
+    /// or its restore pair while `fullscreen`; the `Close` X's look otherwise.
+    Window { fullscreen: bool },
+    /// The gear that opens Options (OMC only, user 2026-12-14), drawn as the `Window` box is.
+    Gear,
     /// The modern stage's Computer Opponents (`.stage-modern .stage-panel-opponents .opponents-button`).
     Opponents,
 }
@@ -311,6 +339,21 @@ pub const SOFT_SHADOW: Shadow = Shadow { dx: 0.0, dy: 1.0, blur: 3.0, color: [0,
 pub const INFO_SHADOW: Shadow = Shadow { dx: 0.0, dy: 1.0, blur: 2.0, color: [0, 0, 0, 255] };
 /// `text-shadow: 1px 1px 0 #000` (the Winner's Circle's and the Hall of Fame's lines).
 pub const HARD_SHADOW: Shadow = Shadow { dx: 1.0, dy: 1.0, blur: 0.0, color: [0, 0, 0, 255] };
+
+/// What a combo box did this frame (`Ui::combo`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ComboEvent {
+    /// A row of the options was picked; its text is in the box.
+    pub picked: Option<usize>,
+    /// What was typed was kept (Enter, or a click elsewhere) without a row: only without `filter`.
+    pub entered: bool,
+}
+
+/// The options a combo box lists for `typed`: with `filter`, those holding every word typed (any case); else all.
+pub fn combo_rows(options: &[String], typed: &str, filter: bool) -> Vec<usize> {
+    let words: Vec<String> = typed.to_lowercase().split_whitespace().map(String::from).collect();
+    (0..options.len()).filter(|&i| !filter || words.iter().all(|w| options[i].to_lowercase().contains(w.as_str()))).collect()
+}
 
 /// What a list did this frame.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -415,7 +458,7 @@ impl<'a> Ui<'a> {
             ui.state.keyboard = true;
         }
         // A direction moves the focus, unless a value is being stepped.
-        let stepping = matches!(ui.state.edit, Some(Edit::Select { .. }) | Some(Edit::Slider { .. }));
+        let stepping = matches!(ui.state.edit, Some(Edit::Select { .. }) | Some(Edit::Slider { .. }) | Some(Edit::Combo { .. }));
         if let (Some(dir), false) = (ui.moved, stepping) {
             let list = &ui.state.prev_focusables;
             let from = ui.state.focus.and_then(|f| list.iter().find(|(id, _)| *id == f));
@@ -588,6 +631,11 @@ impl<'a> Ui<'a> {
     }
 
     /// The panel behind a screen's content (`.stage-panel`).
+    /// A box of its own inside a panel (OMC: Online rooms' sections, the Garage's settings, user 2026-12-14).
+    pub fn section_box(&mut self, r: Rect) {
+        self.round_box(r, 4.0, 1.0, [16, 22, 36, 200], [12, 16, 28, 200], [108, 127, 179, 150], None);
+    }
+
     pub fn panel(&mut self, r: Rect) {
         // `.stage-panel`: 3 px corners on the art, `.stage-modern .stage-panel` 4 px.
         match self.skin {
@@ -620,15 +668,30 @@ impl<'a> Ui<'a> {
     pub fn utility_rect(&self, right: f32, label: &str) -> Rect {
         let w = self.text_width(FontKind::Body, label) + 24.0 + 2.0;
         let h = self.line_height(FontKind::Body) + 10.0 + 2.0;
+        let g = self.gear_rect();
+        [g[0] - 6.0 - (right - 10.0) - w, 10.0, w, h]
+    }
+
+    /// The gap between the three corner icons (the gear, the window box and the X; user 2026-12-14: even, the box close
+    /// to the X).
+    pub const CORNER_GAP: f32 = 2.0;
+
+    /// The window button, left of the X (OMC only): as tall as the X, square.
+    pub fn window_rect(&self) -> Rect {
         let q = self.quit_rect();
-        [640.0 - right - (q[2] + 6.0) - w, 10.0, w, h]
+        [q[0] - Self::CORNER_GAP - q[3], q[1], q[3], q[3]]
+    }
+
+    /// The gear that opens Options, left of the window button (OMC only, user 2026-12-14), the same square.
+    pub fn gear_rect(&self) -> Rect {
+        let b = self.window_rect();
+        [b[0] - Self::CORNER_GAP - b[2], b[1], b[2], b[3]]
     }
 
     /// The X that quits the game, in the top corner 10 stage pixels from the right (OMC only).
     pub fn quit_rect(&self) -> Rect {
         let h = self.line_height(FontKind::Body) + 10.0 + 2.0;
-        let w = (self.text_width(FontKind::Bold, "X") + 18.0).max(h);
-        [640.0 - 10.0 - w, 10.0, w, h]
+        [640.0 - 10.0 - h, 10.0, h, h]
     }
 
     pub fn line_height(&self, k: FontKind) -> f32 {
@@ -876,6 +939,39 @@ impl<'a> Ui<'a> {
                 let (x, y) = ((r[0] + (r[2] - w) / 2.0).round(), (r[1] + (r[3] - h) / 2.0).round());
                 self.text_shadowed(FontKind::Bold, x, y, label, dim(if hover { WHITE } else { TEXT }), SOFT_SHADOW);
             }
+            ButtonStyle::Window { fullscreen } => {
+                if hover {
+                    self.round_box(r, 8.0, 1.0, [0, 0, 0, 184], [0, 0, 0, 184], [0xf2, 0xa5, 0x16, 255], None);
+                }
+                let color = dim(if hover { WHITE } else { TEXT });
+                // The box: 11 px with a 2 px top edge (the title bar), as the desktop's maximise; full screen shows the
+                // restore pair, a smaller box behind and to the top right of the front one.
+                let outline = |ui: &mut Self, b: Rect| {
+                    ui.fill([b[0] - 1.0, b[1] + 1.0, b[2] + 2.0, b[3] + 2.0], [0, 0, 0, 110]);
+                    ui.fill([b[0], b[1], b[2], 2.0], color);
+                    ui.fill([b[0], b[1] + b[3] - 1.0, b[2], 1.0], color);
+                    ui.fill([b[0], b[1], 1.0, b[3]], color);
+                    ui.fill([b[0] + b[2] - 1.0, b[1], 1.0, b[3]], color);
+                };
+                let (cx, cy) = ((r[0] + r[2] / 2.0).round(), (r[1] + r[3] / 2.0).round());
+                if fullscreen {
+                    let back = [cx - 3.0, cy - 6.0, 9.0, 9.0];
+                    self.fill([back[0], back[1], back[2], 2.0], color);
+                    self.fill([back[0] + back[2] - 1.0, back[1], 1.0, back[3]], color);
+                    outline(self, [cx - 6.0, cy - 3.0, 9.0, 9.0]);
+                } else {
+                    outline(self, [cx - 6.0, cy - 6.0, 12.0, 12.0]);
+                }
+            }
+            ButtonStyle::Gear => {
+                if hover {
+                    self.round_box(r, 8.0, 1.0, [0, 0, 0, 184], [0, 0, 0, 184], [0xf2, 0xa5, 0x16, 255], None);
+                }
+                let color = dim(if hover { WHITE } else { TEXT });
+                let (cx, cy) = (r[0] + r[2] / 2.0, r[1] + r[3] / 2.0);
+                self.gear_icon(cx + 0.5, cy + 0.5, [0, 0, 0, 110]);
+                self.gear_icon(cx, cy, color);
+            }
             ButtonStyle::Opponents => {
                 // 12 px corners, the stage buttons' blue gradient and edge, white bold 13 px.
                 self.round_box(r, 12.0, 1.0, dim([0x56, 0x63, 0x7f, 255]), dim([0x2b, 0x33, 0x48, 255]), dim([0x6c, 0x7f, 0xb3, 255]), None);
@@ -930,6 +1026,34 @@ impl<'a> Ui<'a> {
             self.focus_ring(r);
         }
         pressed
+    }
+
+    /// An eight-toothed gear about (`cx`, `cy`), 15 stage pixels across, in half-pixel rows: the ring between the hole
+    /// and the body, the teeth out to the rim.
+    fn gear_icon(&mut self, cx: f32, cy: f32, color: [u8; 4]) {
+        const STEP: f32 = 0.5;
+        let (rim, body, hole) = (7.5f32, 5.4f32, 2.3f32);
+        let n = (rim * 2.0 / STEP) as i32;
+        for row in 0..n {
+            let y = -rim + (row as f32 + 0.5) * STEP;
+            let mut run: Option<f32> = None;
+            for col in 0..=n {
+                let x = -rim + (col as f32 + 0.5) * STEP;
+                let d = (x * x + y * y).sqrt();
+                // A tooth over a third of each eighth of the turn, centred on it.
+                let a = y.atan2(x).rem_euclid(std::f32::consts::TAU) / std::f32::consts::TAU * 8.0;
+                let tooth = (a.fract() - 0.5).abs() < 0.2;
+                let on = col < n && d > hole && (d <= body || (tooth && d <= rim));
+                match (on, run) {
+                    (true, None) => run = Some(x - STEP / 2.0),
+                    (false, Some(x0)) => {
+                        self.fill([cx + x0, cy + y - STEP / 2.0, x - STEP / 2.0 - x0, STEP], color);
+                        run = None;
+                    }
+                    _ => {}
+                }
+            }
+        }
     }
 
     /// A text box (`<input type=text>`): the click or A opens it for typing, Enter keeps what was typed, Escape puts
@@ -1028,19 +1152,230 @@ impl<'a> Ui<'a> {
     /// The text being typed in `key`'s box, while it is open.
     pub fn editing_text(&self, key: &str) -> Option<&str> {
         match &self.state.edit {
-            Some(Edit::Text { id, buffer }) if *id == Id::of(key) => Some(buffer),
+            Some(Edit::Text { id, buffer }) | Some(Edit::Combo { id, buffer, .. }) if *id == Id::of(key) => Some(buffer),
             _ => None,
         }
+    }
+
+    /// A combo box (OMC only, user 2026-12-14): a text box with its list dropping just below it, as the other drop-downs
+    /// draw theirs. A click on the box or A opens it for typing with the list; the arrow at its right shows it too.
+    /// With `filter` the typing starts empty and narrows the list to the rows holding every word typed (the text kept
+    /// shows faded meanwhile), and only a row picked changes anything; without it the box edits `text` itself and the
+    /// list offers rows to put in it. The D-pad or the pointer highlights a row, a click or A/Enter picks it, B/Escape
+    /// puts it back, a click elsewhere closes it (keeping what was typed, without `filter`).
+    #[allow(clippy::too_many_arguments)]
+    pub fn combo(&mut self, key: &str, r: Rect, text: &mut String, max: usize, options: &[String], filter: bool, enabled: bool) -> ComboEvent {
+        let id = Id::of(key);
+        let focused = enabled && self.focusable(id, r);
+        let mut event = ComboEvent::default();
+        let open = matches!(&self.state.edit, Some(Edit::Combo { id: e, .. }) if *e == id);
+        let row_h = self.line_height(FontKind::Body) + 4.0;
+        if !open {
+            if enabled && (self.click_in(r) || self.accepted(id)) {
+                self.state.focus = Some(id);
+                let buffer = if filter { String::new() } else { text.clone() };
+                // Opened on the row in the box, when the list has it.
+                let at = if filter { None } else { options.iter().position(|o| o == text) };
+                self.state.edit = Some(Edit::Combo { id, buffer, highlight: at, top: at.map_or(0, |a| a.saturating_sub(6)) });
+            }
+        } else if !self.blocked {
+            let Some(Edit::Combo { buffer: mut buf, highlight: mut h, mut top, .. }) = self.state.edit.clone() else { unreachable!() };
+            let before = buf.clone();
+            for ch in self.input.text.chars() {
+                if !ch.is_control() && buf.chars().count() < max {
+                    buf.push(ch);
+                }
+            }
+            if self.input.keys.contains(&Key::Backspace) {
+                buf.pop();
+            }
+            let rows = combo_rows(options, &buf, filter);
+            if buf != before {
+                // Typing starts the list over: the first match highlighted when filtering.
+                h = (filter && !rows.is_empty()).then_some(0);
+                top = 0;
+            }
+            let n = rows.len();
+            let shown = n.min(12);
+            let list_h = shown.max(1) as f32 * row_h + 2.0;
+            let below = r[1] + r[3] + list_h <= 478.0;
+            let list = [r[0], if below { r[1] + r[3] } else { r[1] - list_h }, r[2].max(120.0), list_h];
+            if let Some(d) = self.moved {
+                if n > 0 {
+                    h = Some(match (d, h) {
+                        (Dir::Up | Dir::Left, Some(k)) => k.saturating_sub(1),
+                        (Dir::Up | Dir::Left, None) => 0,
+                        (_, Some(k)) => (k + 1).min(n - 1),
+                        (_, None) => 0,
+                    });
+                }
+            }
+            let max_top = n.saturating_sub(shown);
+            if let Some(k) = h {
+                if k < top {
+                    top = k;
+                } else if k >= top + shown {
+                    top = k + 1 - shown;
+                }
+            }
+            if self.pointer.is_some_and(|p| inside(list, p)) && self.input.wheel != 0.0 {
+                top = (top as f32 + self.input.wheel * 3.0).round().clamp(0.0, max_top as f32) as usize;
+            }
+            top = top.min(max_top);
+            let row_at = |p: [f32; 2]| top + ((p[1] - list[1] - 1.0) / row_h).max(0.0) as usize;
+            let mut close = false;
+            if self.input.pressed {
+                self.consumed_click = true;
+                match self.pointer {
+                    Some(p) if inside(list, p) => {
+                        let k = row_at(p);
+                        if k < n {
+                            event.picked = Some(rows[k]);
+                        }
+                        close = true;
+                    }
+                    // A click in the box keeps typing.
+                    Some(p) if inside(r, p) => {}
+                    _ => {
+                        close = true;
+                        if !filter && buf != *text {
+                            event.entered = true;
+                        }
+                    }
+                }
+            } else if let Some(p) = self.pointer.filter(|p| inside(list, *p)) {
+                if !self.state.keyboard {
+                    let k = row_at(p);
+                    if k < n {
+                        h = Some(k);
+                    }
+                }
+            }
+            if self.accept && self.state.focus == Some(id) {
+                self.accept = false;
+                match h.filter(|&k| k < n) {
+                    Some(k) => event.picked = Some(rows[k]),
+                    None => event.entered = !filter,
+                }
+                close = true;
+            }
+            if self.state.focus != Some(id) {
+                close = true;
+            }
+            if let Some(k) = event.picked {
+                *text = options[k].clone();
+            } else if event.entered {
+                *text = buf.clone();
+            }
+            if close {
+                self.state.edit = None;
+            } else {
+                self.state.edit = Some(Edit::Combo { id, buffer: buf.clone(), highlight: h, top });
+                // The open list, drawn over everything, as `select` draws its own.
+                let was_under = std::mem::replace(&mut self.under, false);
+                let mut q = Vec::new();
+                let map = self.map;
+                let fill = |q: &mut Vec<Quad>, rr: Rect, c: [u8; 4]| q.push(Quad { image: SOLID, src: [0.0, 0.0, 1.0, 1.0], dst: map.to_window(rr), color: c, smooth: false, clip: None });
+                fill(&mut q, list, [0x10, 0x14, 0x1c, 250]);
+                fill(&mut q, [list[0], list[1], list[2], 1.0], GOLD);
+                fill(&mut q, [list[0], list[1] + list[3] - 1.0, list[2], 1.0], GOLD);
+                fill(&mut q, [list[0], list[1], 1.0, list[3]], GOLD);
+                fill(&mut q, [list[0] + list[2] - 1.0, list[1], 1.0, list[3]], GOLD);
+                let bar = (n > shown).then(|| [list[0] + list[2] - 9.0, list[1] + 1.0, 8.0, list[3] - 2.0]);
+                let rows_w = if bar.is_some() { list[2] - 9.0 } else { list[2] };
+                if let Some(b) = bar {
+                    let thumb_h = (b[3] * shown as f32 / n as f32).max(12.0);
+                    fill(&mut q, b, [0x22, 0x28, 0x30, 255]);
+                    let y = b[1] + (b[3] - thumb_h) * top as f32 / max_top.max(1) as f32;
+                    fill(&mut q, [b[0] + 1.0, y, b[2] - 2.0, thumb_h], MUTED);
+                }
+                if n == 0 {
+                    let rr = [list[0] + 1.0, list[1] + 1.0, rows_w - 2.0, row_h];
+                    let before = self.out.over.len();
+                    self.text_in(FontKind::Body, [rr[0] + 2.0, rr[1], rr[2] - 4.0, rr[3]], "-", MUTED, Align::Left);
+                    q.extend(self.out.over.drain(before..));
+                }
+                for (k, &opt) in rows.iter().enumerate().skip(top).take(shown) {
+                    let rr = [list[0] + 1.0, list[1] + 1.0 + (k - top) as f32 * row_h, rows_w - 2.0, row_h];
+                    let lit = h == Some(k);
+                    if lit {
+                        fill(&mut q, rr, [0xf2, 0xa5, 0x16, 255]);
+                    }
+                    let before = self.out.over.len();
+                    self.text_in(FontKind::Body, [rr[0] + 2.0, rr[1], rr[2] - 4.0, rr[3]], &options[opt], if lit { [0x1a, 0x12, 0x06, 255] } else { TEXT }, Align::Left);
+                    q.extend(self.out.over.drain(before..));
+                }
+                self.popup.extend(q);
+                self.under = was_under;
+            }
+        }
+        // The box: the text kept, or what is being typed with its caret; the arrow at the right.
+        let editing = matches!(&self.state.edit, Some(Edit::Combo { id: e, .. }) if *e == id);
+        let typed = match &self.state.edit {
+            Some(Edit::Combo { id: e, buffer, .. }) if *e == id => Some(buffer.clone()),
+            _ => None,
+        };
+        let dim = |c: [u8; 4]| {
+            if enabled {
+                c
+            } else {
+                [c[0], c[1], c[2], c[3] / 2]
+            }
+        };
+        self.fill(r, dim([0x0d, 0x10, 0x13, 230]));
+        self.frame_rect(r, dim(if editing { GOLD } else { [0x2a, 0x32, 0x3a, 255] }));
+        let lh = self.line_height(FontKind::Body);
+        let y = (r[1] + (r[3] - lh) / 2.0).round();
+        let clip = [r[0], r[1], r[2] - 14.0, r[3]];
+        match typed {
+            Some(t) if filter && t.is_empty() => {
+                // The truck kept, faded, until something is typed.
+                self.text_clipped(FontKind::Body, r[0] + 4.0, y, text, MUTED, Some(clip));
+                if (self.input.now_ms / 500.0) as i64 % 2 == 0 {
+                    self.fill([r[0] + 4.0, y, 1.0, lh], TEXT);
+                }
+            }
+            Some(t) => {
+                let w = self.text_clipped(FontKind::Body, r[0] + 4.0, y, &t, TEXT, Some(clip));
+                if (self.input.now_ms / 500.0) as i64 % 2 == 0 {
+                    self.fill([r[0] + 5.0 + w, y, 1.0, lh], TEXT);
+                }
+            }
+            None => {
+                self.text_clipped(FontKind::Body, r[0] + 4.0, y, text, dim(TEXT), Some(clip));
+            }
+        }
+        let (ax, ay) = (r[0] + r[2] - 10.0, r[1] + r[3] / 2.0 - 1.0);
+        for k in 0..4 {
+            self.fill([ax + k as f32, ay + k as f32 * 0.5, 7.0 - 2.0 * k as f32, 1.0], dim(if editing { GOLD } else { MUTED }));
+        }
+        if focused {
+            self.focus_ring(r);
+        }
+        event
     }
 
     /// A drop-down list (`<select>`): the click or A opens it, the D-pad or the pointer picks, A or a click keeps it,
     /// B puts it back. True when the choice changed.
     pub fn select(&mut self, key: &str, r: Rect, options: &[String], index: &mut usize, enabled: bool) -> bool {
+        self.select_captioned(key, r, options, index, enabled, None)
+    }
+
+    /// `select` with its own caption in the box instead of the choice (OMC: the Races screen's Type, user 2026-12-14),
+    /// centred, in gold while `lit`.
+    pub fn select_captioned(&mut self, key: &str, r: Rect, options: &[String], index: &mut usize, enabled: bool, caption: Option<(&str, bool)>) -> bool {
+        self.select_in(key, r, options, index, enabled, caption, FontKind::Body)
+    }
+
+    /// `select_captioned` in its own font, for its box and its list (OMC: the CPR garage's choices in the size of their
+    /// labels, user 2026-12-14).
+    #[allow(clippy::too_many_arguments)]
+    pub fn select_in(&mut self, key: &str, r: Rect, options: &[String], index: &mut usize, enabled: bool, caption: Option<(&str, bool)>, font: FontKind) -> bool {
         let id = Id::of(key);
         let focused = enabled && self.focusable(id, r);
         let open = matches!(self.state.edit, Some(Edit::Select { id: e, .. }) if e == id);
         let n = options.len();
-        let row_h = self.line_height(FontKind::Body) + 4.0;
+        let row_h = self.line_height(font) + 4.0;
         // The list opens below, or above when there is no room. A long one scrolls: the wheel, the bar on its right
         // (dragged or clicked), the keys (an HTML <select>'s list, as OpenMTM2's screens have it).
         let shown = n.min(14);
@@ -1127,7 +1462,7 @@ impl<'a> Ui<'a> {
                         fill(&mut q, rr, [0xf2, 0xa5, 0x16, 255]);
                     }
                     let before = self.out.over.len();
-                    self.text_in(FontKind::Body, [rr[0] + 2.0, rr[1], rr[2] - 4.0, rr[3]], opt, if k == h { [0x1a, 0x12, 0x06, 255] } else { TEXT }, Align::Left);
+                    self.text_in(font, [rr[0] + 2.0, rr[1], rr[2] - 4.0, rr[3]], opt, if k == h { [0x1a, 0x12, 0x06, 255] } else { TEXT }, Align::Left);
                     q.extend(self.out.over.drain(before..));
                 }
                 self.popup.extend(q);
@@ -1144,9 +1479,11 @@ impl<'a> Ui<'a> {
         self.fill(r, dim([0x0d, 0x10, 0x13, 230]));
         self.frame_rect(r, dim(if open { GOLD } else { [0x2a, 0x32, 0x3a, 255] }));
         // A narrow one is the arrow alone (a text box's list of names beside it).
-        if r[2] >= 40.0 {
+        if let Some((text, lit)) = caption {
+            self.text_in(font, [r[0] + 2.0, r[1], r[2] - 14.0, r[3]], text, dim(if lit { GOLD } else { TEXT }), Align::Centre);
+        } else if r[2] >= 40.0 {
             let label = options.get(*index).cloned().unwrap_or_default();
-            self.text_in(FontKind::Body, [r[0] + 2.0, r[1], r[2] - 14.0, r[3]], &label, dim(TEXT), Align::Left);
+            self.text_in(font, [r[0] + 2.0, r[1], r[2] - 14.0, r[3]], &label, dim(TEXT), Align::Left);
         }
         // The arrow.
         let (ax, ay) = (r[0] + r[2] - 10.0, r[1] + r[3] / 2.0 - 1.0);
@@ -1400,7 +1737,7 @@ impl<'a> Ui<'a> {
 impl UiState {
     /// While a drop-down is open its list takes the clicks.
     fn edit_blocks_clicks(&self) -> bool {
-        matches!(self.edit, Some(Edit::Select { .. }))
+        matches!(self.edit, Some(Edit::Select { .. }) | Some(Edit::Combo { .. }))
     }
 
 }

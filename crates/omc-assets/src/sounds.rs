@@ -17,6 +17,17 @@ use openphotex::pod::pod_path_title;
 /// The order replacements are looked for in: OGG loops without gaps, MP3 next, the game's WAV last.
 pub const SOUND_EXTENSIONS: [&str; 3] = ["OGG", "MP3", "WAV"];
 
+/// MTM2's own songs, which many community tracks name as their music, and OpenMTM2's stand-in for each, a song in
+/// the free pack's OMUSIC.POD (sound-file.js `SONG_STAND_INS`, v0.8.0). When no mounted archive has the song, the
+/// stand-in plays. ROCKX shares the pack's first race song.
+pub const SONG_STAND_INS: [(&str, &str); 8] =
+    [("FARM", "OMFARM"), ("BREAK", "OMBREAK"), ("ROCKX", "OMSONG1"), ("SURF", "OMSURF"), ("VOODOO", "OMVOODOO"), ("GRAVEX", "OMGRAVEX"), ("SCRAP", "OMSCRAP"), ("AZTEC", "OMAZTEC")];
+
+/// `songStandIn`: the stand-in for a classic song's stem, any case.
+pub fn song_stand_in(stem: &str) -> Option<&'static str> {
+    SONG_STAND_INS.iter().find(|(s, _)| s.eq_ignore_ascii_case(stem)).map(|(_, i)| *i)
+}
+
 /// A sound's name as the game writes it ("farm.wav", "HORN", "music\\x.ogg") to the stem looked up: "FARM".
 pub fn sound_stem(name: &str) -> String {
     let base = name.rsplit(['\\', '/']).next().unwrap_or(name).to_ascii_uppercase();
@@ -91,14 +102,20 @@ pub fn klp_loop(vfs: &PodSet, stem: &str) -> Option<KlpLoop> {
 }
 
 /// The asset worker's `sound`: the file for a name as the game writes it and its loop; `only_wav` asks for the game's
-/// own file when a replacement does not decode.
+/// own file when a replacement does not decode. A classic MTM2 song no archive has plays OpenMTM2's stand-in
+/// (`song_stand_in`, v0.8.0), with the stand-in's own loop.
 pub fn sound(vfs: &PodSet, name: &str, only_wav: bool) -> Option<(FoundSound, Option<KlpLoop>)> {
     let stem = sound_stem(name);
     if stem.is_empty() || !stem.chars().all(|c| c.is_ascii_alphanumeric() || "_.-".contains(c)) {
         return None;
     }
-    let found = find_sound(vfs, &stem, only_wav.then_some("WAV"), named_extension(name))?;
-    Some((found, klp_loop(vfs, &stem)))
+    let only = only_wav.then_some("WAV");
+    if let Some(found) = find_sound(vfs, &stem, only, named_extension(name)) {
+        return Some((found, klp_loop(vfs, &stem)));
+    }
+    let stand_in = song_stand_in(&stem).filter(|_| !only_wav)?;
+    let found = find_sound(vfs, stand_in, None, None)?;
+    Some((found, klp_loop(vfs, stand_in)))
 }
 
 /// A tracker module's bytes (`MUSIC\<stem>.MOD`, else `SOUND\<stem>.MOD`), the asset worker's `mod`.
@@ -261,5 +278,18 @@ mod tests {
         assert_eq!(named_extension("sound\\rock.ogg"), Some("OGG"));
         assert_eq!(named_extension("ROCK.WAV"), None);
         assert_eq!(SOUND_EXTENSIONS, ["OGG", "MP3", "WAV"]);
+    }
+
+    #[test]
+    fn a_classic_song_no_archive_has_plays_its_stand_in() {
+        assert_eq!(SONG_STAND_INS.map(|(s, _)| s), ["FARM", "BREAK", "ROCKX", "SURF", "VOODOO", "GRAVEX", "SCRAP", "AZTEC"]);
+        assert_eq!(song_stand_in("farm"), Some("OMFARM"));
+        assert_eq!(song_stand_in("rockx"), Some("OMSONG1"));
+        assert_eq!(song_stand_in("OMFARM"), None);
+        let v = vfs(&[("SOUND\\OMFARM.OGG", ogg())]);
+        assert_eq!(sound(&v, "farm.wav", false).map(|(f, _)| f.format), Some("ogg"));
+        assert!(sound(&v, "farm.wav", true).is_none());
+        let own = vfs(&[("SOUND\\FARM.WAV", wav()), ("SOUND\\OMFARM.OGG", ogg())]);
+        assert_eq!(sound(&own, "farm.wav", false).map(|(f, _)| f.format), Some("wav"));
     }
 }

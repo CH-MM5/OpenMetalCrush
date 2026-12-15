@@ -105,8 +105,10 @@ Needs Windows 10 or 11 (64-bit) and a graphics card with Direct3D 12 or
 Vulkan. No installer and no Visual C++ runtime are needed.
 
 Graphics API
-- Options, Graphics API picks Direct3D 12 or Vulkan; Auto is Direct3D 12,
-  and Vulkan under Wine or Proton (Linux, Steam Deck).
+- Options, Graphics API picks Vulkan or Direct3D 12; Auto is Vulkan.
+- Ray tracing under Direct3D 12 needs Microsoft's dxcompiler.dll
+  (DirectX Shader Compiler 1.8.2502 or later, from its GitHub releases,
+  bin\\x64) copied beside openmetalcrush.exe. Vulkan needs nothing more.
 - To force one for a single start: openmetalcrush.exe --graphics-api vulkan
   (or dx12). In Steam's launch options: %command% --graphics-api vulkan
 

@@ -13,6 +13,7 @@ mod product;
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-env-changed=OMC_WIN_ICON");
+    build_number();
     if env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
         return;
     }
@@ -63,4 +64,44 @@ END
     } else if let Err(e) = result.manifest_optional() {
         panic!("{e}");
     }
+}
+
+/// `OMC_BUILD` for `product::BUILD`: the newest `v<version>_b<n>` tag reachable from HEAD, as `b<n>`, with `+<k>` when
+/// HEAD is k commits past it. Nothing is set outside a git checkout or without such a tag.
+fn build_number() {
+    let root = PathBuf::from(env::var("CARGO_MANIFEST_DIR").unwrap_or_default()).join("../..");
+    for watched in [".git/HEAD", ".git/refs/tags", ".git/packed-refs"] {
+        let p = root.join(watched);
+        if p.exists() {
+            println!("cargo:rerun-if-changed={}", p.display());
+        }
+    }
+    // HEAD's branch moving (a commit) changes the distance too.
+    if let Ok(head) = fs::read_to_string(root.join(".git/HEAD")) {
+        if let Some(r) = head.trim().strip_prefix("ref: ") {
+            let p = root.join(".git").join(r);
+            if p.exists() {
+                println!("cargo:rerun-if-changed={}", p.display());
+            }
+        }
+    }
+    let pattern = format!("v{}_b*", product::VERSION);
+    let Ok(out) = std::process::Command::new("git").arg("-C").arg(&root).args(["describe", "--tags", "--long", "--match", &pattern]).output() else {
+        return;
+    };
+    if !out.status.success() {
+        return;
+    }
+    // v0.7.5_b10-16-g8fb4637
+    let text = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    let Some(rest) = text.strip_prefix(&format!("v{}_", product::VERSION)) else {
+        return;
+    };
+    let mut parts = rest.rsplitn(3, '-');
+    let (_hash, ahead, tag) = (parts.next(), parts.next().unwrap_or("0"), parts.next().unwrap_or(""));
+    if tag.is_empty() {
+        return;
+    }
+    let build = if ahead == "0" { tag.to_string() } else { format!("{tag}+{ahead}") };
+    println!("cargo:rustc-env=OMC_BUILD={build}");
 }

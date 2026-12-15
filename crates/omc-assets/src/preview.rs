@@ -78,6 +78,7 @@ fn add_model(vfs: &PodSet, palettes: &PaletteResolver, render: &mut RenderData, 
         crush_car: None,
         frame_seconds: None,
         far: None,
+        tilt: None,
     });
     true
 }

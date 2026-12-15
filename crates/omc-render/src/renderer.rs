@@ -389,6 +389,8 @@ struct ViewUniform {
     gantry_bar_count: [f32; 4],
     // OMC: the backdrop's shade where unlit in this weather, rgb (`light_rig::backdrop_shade`); w unused.
     backdrop: [f32; 4],
+    // The track's own light tint (view.wgsl `tint`, `light_rig::tint_light`), rgb; w unused.
+    tint: [f32; 4],
 }
 
 /// The lights on the ground as view.wgsl reads them: each one's place and strength, its aim and reach, the cosines of
@@ -564,6 +566,8 @@ struct Track {
     copies: bool,
     /// The level's sky and ground tones for Natural light and Glossy paint (`light_rig`), read when it loads.
     light_scene: Option<crate::light_rig::LightScene>,
+    /// The track's own light tint (`TrackScene::light_tint`), 1 without one.
+    light_tint: [f32; 3],
     /// The ground casts into the kept copies (Natural light).
     ground_casts: bool,
     vertices: wgpu::Buffer,
@@ -950,44 +954,17 @@ pub fn choose_backend(choice: BackendChoice) {
     let _ = BACKEND_CHOICE.set(choice);
 }
 
-/// Whether this Windows build runs under Wine (Proton on Linux and the Steam Deck, CrossOver): its ntdll exports
-/// `wine_get_version`, Windows' does not.
-pub fn under_wine() -> bool {
-    #[cfg(windows)]
-    {
-        use std::ffi::c_void;
-        #[link(name = "kernel32")]
-        extern "system" {
-            fn GetModuleHandleA(name: *const std::ffi::c_char) -> *mut c_void;
-            fn GetProcAddress(module: *mut c_void, name: *const std::ffi::c_char) -> *mut c_void;
-        }
-        static WINE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-        *WINE.get_or_init(|| {
-            // SAFETY: both names are C strings; a null module is checked before it is used.
-            unsafe {
-                let ntdll = GetModuleHandleA(c"ntdll.dll".as_ptr());
-                !ntdll.is_null() && !GetProcAddress(ntdll, c"wine_get_version".as_ptr()).is_null()
-            }
-        })
-    }
-    #[cfg(not(windows))]
-    {
-        false
-    }
-}
-
 /// The backends tried in order: the chosen one first, the other as the fallback.
 fn backends() -> [wgpu::Backends; 2] {
     if cfg!(target_os = "macos") || cfg!(target_os = "ios") {
         [wgpu::Backends::METAL, wgpu::Backends::empty()]
     } else if cfg!(windows) {
         match BACKEND_CHOICE.get().copied().unwrap_or_default() {
-            BackendChoice::Vulkan => [wgpu::Backends::VULKAN, wgpu::Backends::DX12],
-            // Under Wine or Proton (a Steam Deck) Direct3D 12 compiles its shaders with Wine's own d3dcompiler, which
-            // cannot build ours (no shader model 5.1 resource arrays: "shadow casters" fails); Vulkan is the system's
-            // own there, so Auto takes it first.
-            BackendChoice::Auto if under_wine() => [wgpu::Backends::VULKAN, wgpu::Backends::DX12],
-            BackendChoice::Auto | BackendChoice::Dx12 => [wgpu::Backends::DX12, wgpu::Backends::VULKAN],
+            // Auto is Vulkan (user 2026-12-10): Direct3D 12 compiles its shaders with FXC unless the player brings
+            // dxcompiler.dll, and FXC (shader model 5.1) gives no ray queries; under Wine or Proton its d3dcompiler
+            // cannot build ours at all ("shadow casters" fails).
+            BackendChoice::Auto | BackendChoice::Vulkan => [wgpu::Backends::VULKAN, wgpu::Backends::DX12],
+            BackendChoice::Dx12 => [wgpu::Backends::DX12, wgpu::Backends::VULKAN],
         }
     } else {
         [wgpu::Backends::VULKAN, wgpu::Backends::empty()]
@@ -1379,6 +1356,11 @@ impl Renderer {
     /// (OpenMTM2 src/app/graphics-hardware.js reads WebGL's `UNMASKED_RENDERER_WEBGL`).
     pub fn adapter_name(&self) -> &str {
         &self.adapter_info.name
+    }
+
+    /// The game draws with Direct3D 12, where ray queries need dxcompiler.dll beside the exe (`Options`' hint).
+    pub fn is_dx12(&self) -> bool {
+        self.adapter_info.backend == wgpu::Backend::Dx12
     }
 
     /// The adapter, its backend and driver, for the log and the bench report.
@@ -2538,6 +2520,7 @@ impl Renderer {
             sky_plane: scene.sky.as_ref().and_then(|s| s.flat).map(|_| sky_plane_mesh(&self.device)),
             lamp_colours: scene.lamp_colours,
             light_scene: (self.visuals.light || self.visuals.on.gloss).then(|| crate::light_rig::LightScene::new(scene)),
+            light_tint: scene.light_tint.unwrap_or([1.0; 3]),
             ground_casts: !ground_casters.is_empty(),
             sun: [sun.x, sun.y, sun.z],
             object_draws,
@@ -2793,10 +2776,15 @@ impl Renderer {
         // without), and what paint mirrors (render/gloss.js).
         let level_sun = Vec3::from(sun);
         let light_scene = self.track.as_ref().and_then(|t| t.light_scene);
-        let lit = match &light_scene {
+        let mut lit = match &light_scene {
             Some(ls) => crate::light_rig::frame_light(ls, self.visuals.light, level_sun, &f.light),
             None => crate::light_rig::FrameLight { to_sun: level_sun, sun_light: [f.light.sun; 3], sky: [f.light.ambient; 3], ground: [f.light.ambient; 3], shadow: 1.0 },
         };
+        // The track's own light tint on every light, in every weather (weather-scene.js `applyLight`: the sun's colour,
+        // the hemisphere's sky and ground colours or the ambient light's, times `tint`); the shaders' white lights
+        // without Natural light and the classic look's unlit ground take it from `view.tint`.
+        let light_tint = self.track.as_ref().map_or([1.0; 3], |t| t.light_tint);
+        crate::light_rig::tint_light(&mut lit, light_tint);
         let sun = lit.to_sun.to_array();
         // The light on the water (water.rs), the sky it mirrors and the fog that veils its horizon.
         let sky_on = self.track.as_ref().is_some_and(|t| t.sky.is_some());
@@ -2882,7 +2870,11 @@ impl Renderer {
             gantry_lit: gantry.lit,
             gantry_bars: gantry.bars,
             gantry_bar_count: [gantry.bar_count as f32, 0.0, 0.0, 0.0],
-            backdrop: { let b = crate::light_rig::backdrop_shade(f.light.weather); [b[0], b[1], b[2], 0.0] },
+            backdrop: {
+                let b = crate::light_rig::backdrop_shade(f.light.weather);
+                [b[0], b[1], b[2], 0.0]
+            },
+            tint: [light_tint[0], light_tint[1], light_tint[2], 0.0],
         };
 
         // The weather this frame (weather-volume.js `fog`, `update`; precipitation.js `update`; sun-flare.js

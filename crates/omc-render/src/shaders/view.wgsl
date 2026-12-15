@@ -65,6 +65,10 @@ struct View {
     gantry_bar_count: vec4<f32>,
     // OMC: a backdrop's shade where the sun does not light it, by the weather (light_rig.rs `backdrop_shade`): rgb.
     backdrop: vec4<f32>,
+    // The track's own light tint (its .TXV's `lightTint`; weather-scene.js `applyLight`), rgb, 1 without one: the white
+    // sun and ambient light without Natural light and the classic look's unlit ground take it here (the Natural light
+    // colours above come tinted, renderer.rs `light_rig::tint_light`).
+    tint: vec4<f32>,
     // Further parts (Phase 5's ground, water, weather, particles) add their fields after these, and the same at the end
     // of renderer.rs `ViewUniform`.
 };
@@ -424,8 +428,8 @@ fn rt_hit_light(s: RtSurface) -> vec3<f32> {
     let ambient = mix(view.ground_light.rgb, view.sky_light.rgb, 0.5 * s.n.y + 0.5);
     let sun = view.sun_light.rgb;
 #else
-    let ambient = vec3<f32>(view.light.x);
-    let sun = vec3<f32>(view.sun.w);
+    let ambient = vec3<f32>(view.light.x) * view.tint.rgb;
+    let sun = vec3<f32>(view.sun.w) * view.tint.rgb;
 #endif
     return s.albedo * (ambient + sun * (nl * open)) / 3.14159265;
 }

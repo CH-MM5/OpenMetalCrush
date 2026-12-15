@@ -303,6 +303,7 @@ pub fn build_truck_render(vfs: &PodSet, trk_name: &str, palettes: &PaletteResolv
             lights,
             cockpit: None,
             missing,
+            driver_head: None,
         },
         textures,
     })

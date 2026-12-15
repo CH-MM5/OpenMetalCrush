@@ -513,6 +513,34 @@ fn morph_scene(p: &mut Packer, r: &RenderData, model: &Model, look: Look, count:
     omc_render::evo_life::EvoLifeScene { mesh, frames, birds: count }
 }
 
+/// A camera-facing model's tilt as its placements are grouped by (track-scene.js `placeObjects`: each number to 4
+/// decimals, joined by commas).
+fn tilt_key(tilt: &[f32; 16]) -> String {
+    tilt.iter().map(|v| format!("{:.4}", *v as f64 + 0.0)).collect::<Vec<_>>().join(",")
+}
+
+/// Positions and normals (x, y, z each) through a tilt (three.js `BufferGeometry.applyMatrix4`: the positions by the
+/// matrix, the normals by its normal matrix, normalised). A tilt is a turn without a move, so its normal matrix is its
+/// own upper 3x3.
+fn tilt_points(positions: &mut [f32], normals: &mut [f32], m: &[f32; 16]) {
+    let turn = |v: &[f32]| [m[0] * v[0] + m[4] * v[1] + m[8] * v[2], m[1] * v[0] + m[5] * v[1] + m[9] * v[2], m[2] * v[0] + m[6] * v[1] + m[10] * v[2]];
+    for p in positions.as_chunks_mut::<3>().0 {
+        let t = turn(p);
+        p.copy_from_slice(&[t[0] + m[12], t[1] + m[13], t[2] + m[14]]);
+    }
+    for n in normals.as_chunks_mut::<3>().0 {
+        let t = turn(n);
+        let l = (t[0] * t[0] + t[1] * t[1] + t[2] * t[2]).sqrt();
+        n.copy_from_slice(&if l > 0.0 { [t[0] / l, t[1] / l, t[2] / l] } else { t });
+    }
+}
+
+/// A camera-facing model's mesh with its pitch and roll (`tilt`, a scene-frame matrix without the move) built into it:
+/// the turn to the camera is about the upright, and comes after them (track-scene.js `tiltedParts`).
+fn tilt_mesh(mesh: &mut SceneMesh, tilt: &[f32; 16]) {
+    tilt_points(&mut mesh.positions, &mut mesh.normals, tilt);
+}
+
 /// An indexed surface (terrain, ground boxes, road) under one material; its baked shade as grey vertex colours.
 fn surface(m: &Mesh, material: Material, shade: bool) -> SceneMesh {
     let colors = if shade && !m.shade.is_empty() {
@@ -603,6 +631,8 @@ pub struct Adapted {
     pub scene: TrackScene,
     pub trucks: Vec<TruckModel>,
     pub sky_average: [f32; 3],
+    /// The track's own sky, haze and light (omc-rules `ambience`): its haze in Clear weather (`omc_render::fog::track_fog`).
+    pub ambience: Option<omc_rules::ambience::Ambience>,
     pub triangles: u64,
     pub looks: RaceLooks,
 }
@@ -827,7 +857,9 @@ pub fn adapt_with(r: &RenderData, look: Look, sky_shown: bool, reflections: bool
 
     // The placed objects: a model's placements one instanced draw a part (`placeObjects`), camera-facing cards turned
     // toward the camera.
-    let mut placed: HashMap<(usize, bool), usize> = HashMap::new();
+    // By model, camera-facing, and a camera-facing model's tilt (`model|facing|<tilt>`: placements tilted differently do
+    // not share an instanced draw, their tilt being in the geometry).
+    let mut placed: HashMap<(usize, bool, String), usize> = HashMap::new();
     let mut triangles = scene.terrain.iter().map(|m| m.triangle_count() as u64).sum::<u64>();
     // 4x4 Evolution's trees (track-scene.js `createForest`): by chunks at the copy nearest the eye, each tree with a card
     // drawn as its model near the eye and as its card far off; not over every copy of the world.
@@ -870,21 +902,39 @@ pub fn adapt_with(r: &RenderData, look: Look, sky_shown: bool, reflections: bool
     // object): its placements that share a pose (the same frame time and crush car) share one copy of its vertices,
     // posed each frame (omc-render `keyframed`).
     let animated = |m: &Model| m.keyframes.len() > 1;
-    let mut posed: HashMap<(usize, bool, u64, Option<i64>), usize> = HashMap::new();
+    let mut posed: HashMap<(usize, bool, String, u64, Option<i64>), usize> = HashMap::new();
     for o in r.objects.iter().filter(|o| !o.forest || r.models.get(o.model).is_some_and(animated)) {
-        let Some(model) = r.models.get(o.model) else { continue };
+        let Some(model) = r.models.get(o.model) else {
+            continue;
+        };
+        // A camera-facing model's pitch and roll, built into its geometry (`placeObjects`, `placeAnimatedObjects`:
+        // `tiltedParts`).
+        let tilt = o.tilt.filter(|_| o.billboard);
+        let tilt_key = tilt.as_ref().map(tilt_key).unwrap_or_default();
         let k = if animated(model) {
-            let key = (o.model, o.billboard, o.frame_seconds.map_or(0, f64::to_bits), o.crush_car);
+            let key = (o.model, o.billboard, tilt_key.clone(), o.frame_seconds.map_or(0, f64::to_bits), o.crush_car);
             *posed.entry(key).or_insert_with(|| {
-                let m = morph_scene(&mut p, r, model, look, 0);
+                let mut m = morph_scene(&mut p, r, model, look, 0);
+                if let Some(t) = &tilt {
+                    tilt_mesh(&mut m.mesh, t);
+                    // As three.js's `applyMatrix4` takes the geometry's position and normal, not its morph targets
+                    // (docs/OPENMTM2_BUGS.md): frame 0, the mesh's own, tilted; the others as the model has them.
+                    if let Some(f) = m.frames.first_mut() {
+                        tilt_points(&mut f.0, &mut f.1, t);
+                    }
+                }
                 let keyframes = omc_render::keyframed::Keyframes { frames: m.frames, frame_seconds: o.frame_seconds, crush_car: o.crush_car.and_then(|c| usize::try_from(c).ok()) };
                 scene.objects.push(PlacedModel { mesh: m.mesh, placements: Vec::new(), facing: o.billboard, keyframes: Some(keyframes) });
-                placed.entry((o.model, o.billboard)).or_insert(scene.objects.len() - 1);
+                placed.entry((o.model, o.billboard, tilt_key)).or_insert(scene.objects.len() - 1);
                 scene.objects.len() - 1
             })
         } else {
-            *placed.entry((o.model, o.billboard)).or_insert_with(|| {
-                scene.objects.push(PlacedModel { mesh: model_mesh(&mut p, r, model, look), placements: Vec::new(), facing: o.billboard, keyframes: None });
+            *placed.entry((o.model, o.billboard, tilt_key)).or_insert_with(|| {
+                let mut mesh = model_mesh(&mut p, r, model, look);
+                if let Some(t) = &tilt {
+                    tilt_mesh(&mut mesh, t);
+                }
+                scene.objects.push(PlacedModel { mesh, placements: Vec::new(), facing: o.billboard, keyframes: None });
                 scene.objects.len() - 1
             })
         };
@@ -893,7 +943,7 @@ pub fn adapt_with(r: &RenderData, look: Look, sky_shown: bool, reflections: bool
         obj.placements.push(Placement { matrix: o.matrix, sit_index: o.sit_index.map(|s| s as i64), local_scale: [1.0; 3] });
     }
     // Community Patch 4 beta 0.53's shadow shells (track-scene.js `world.userData.shadowShells`), by their model's draw.
-    scene.shadow_shells = r.shadow_shells.iter().filter_map(|s| Some((*placed.get(&(*r.model_index.get(&s.model)?, false))?, s.clone()))).collect();
+    scene.shadow_shells = r.shadow_shells.iter().filter_map(|s| Some((*placed.get(&(*r.model_index.get(&s.model)?, false, String::new()))?, s.clone()))).collect();
     // The backdrops: drawn unlit, from both sides, behind the world, their see-through pictures sealed in arrays of
     // their own, which are sampled with V clamped (track-scene.js `createBackdrops`).
     p.backdrop = true;
@@ -987,7 +1037,9 @@ pub fn adapt_with(r: &RenderData, look: Look, sky_shown: bool, reflections: bool
         drag_beams: false,
     };
     scene.ground_weather.sky_average = sky_average;
-    Adapted { scene, trucks, sky_average, triangles, looks }
+    // The track's own light tint (track-scene.js `world.userData.ambience`, for weather-scene.js `applyLight`).
+    scene.light_tint = r.ambience.as_ref().and_then(|a| a.light_tint).map(|t| t.map(|v| v as f32));
+    Adapted { scene, trucks, sky_average, ambience: r.ambience.clone(), triangles, looks }
 }
 
 /// GOLD's collision boxes and ramps as drawn (render/collision-overlay.js `place`): each centred on its position, turned
@@ -1215,6 +1267,25 @@ mod tests {
         model_material(&mut Packer::default(), &RenderData::default(), &mesh, Look::Enhanced)
     }
 
+    /// A camera-facing card's pitch and roll in its geometry (track-build.js `tilt`, track-scene.js `tiltedParts`): a
+    /// quarter roll stands a card drawn on its side up, and tilts apart are drawn apart (`model|facing|<tilt>`).
+    #[test]
+    fn a_facing_cards_tilt_is_built_into_its_geometry() {
+        use omc_assets::render_data::to_scene_matrix;
+        use openphotex_sim::mtm2::math::euler_matrix;
+        let roll = to_scene_matrix(&euler_matrix(0.0, std::f64::consts::FRAC_PI_2, 0.0), &[0.0; 3]);
+        let (mut positions, mut normals) = (vec![0.0, 10.0, 0.0, 3.0, 0.0, 0.0], vec![0.0, 0.0, 1.0, 0.0, 2.0, 0.0]);
+        tilt_points(&mut positions, &mut normals, &roll);
+        let near = |a: &[f32], b: &[f32]| a.iter().zip(b).all(|(x, y)| (x - y).abs() < 1e-5);
+        assert!(near(&positions, &[-10.0, 0.0, 0.0, 0.0, 3.0, 0.0]), "{positions:?}");
+        assert!(near(&normals, &[0.0, 0.0, 1.0, -1.0, 0.0, 0.0]), "{normals:?}");
+        let pitch = to_scene_matrix(&euler_matrix(0.1, 0.0, 0.0), &[0.0; 3]);
+        assert_ne!(tilt_key(&roll), tilt_key(&pitch));
+        assert_eq!(tilt_key(&roll), tilt_key(&to_scene_matrix(&euler_matrix(0.0, std::f64::consts::FRAC_PI_2, 0.0), &[0.0; 3])));
+        // No negative zero in a key: -0 and 0 are one tilt (JavaScript's `toFixed`).
+        assert!(!tilt_key(&roll).contains("-0.0000"));
+    }
+
     #[test]
     fn printed_selector_marks_only_original_plate() {
         use omc_assets::render_data::{ArtSource, Texture};
@@ -1242,7 +1313,7 @@ mod tests {
         let texture = packer.add(3, 1, vec![vec![255, 0, 0, 255, 20, 0, 0, 255, 255, 0, 0, 0]]);
         let material = Material { texture: Some(texture), blended: true, additive: true, color: [255, 0, 0, 128], ..Default::default() };
         let part = MeshPart { first_index: 0, index_count: 0, material };
-        let mesh = SceneMesh { parts: vec![part.clone(), part], ..Default::default() };
+        let mesh = SceneMesh { parts: vec![part, part], ..Default::default() };
         let lamp = colored_gear_lamp(mesh, &[0, 0], 3);
         assert_eq!(lamp.parts.len(), 1);
         let mat = lamp.parts[0].material;

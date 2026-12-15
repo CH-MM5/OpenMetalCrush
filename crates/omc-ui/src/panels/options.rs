@@ -27,6 +27,28 @@ use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
 /// The tabs, in OpenMTM2's order (the Headset tab is the browser's).
+/// Why a button is greyed in a race.
+const RACE_OFF: &str = "Not while a race is on";
+
+/// A setting's label, with "(from the next race)" in a race: the race keeps what it started with.
+fn next_race(t: &Tr, label: &str, in_race: bool) -> String {
+    if in_race {
+        format!("{} ({})", t.s(label), t.s("from the next race"))
+    } else {
+        t.s(label)
+    }
+}
+
+/// A button greyed in a race (`RACE_OFF`); true when clicked.
+fn race_button(ui: &mut Ui, t: &Tr, label: &str, hint: Option<&str>, in_race: bool) -> bool {
+    let r = ui.add_enabled(!in_race, egui::Button::new(t.s(label)));
+    let r = match hint {
+        Some(h) => r.on_hover_text(t.s(h)),
+        None => r,
+    };
+    r.on_disabled_hover_text(t.s(RACE_OFF)).clicked()
+}
+
 pub const TABS: [&str; 8] = ["Game", "Display", "Sound", "Keys", "Multiplayer", "Extensions", "Advanced", "Data"];
 
 /// How long the pad waits for a button to bind (`PAD_WAIT_MS`).
@@ -51,6 +73,9 @@ struct PadListen {
 /// The Options dialog. Kept by the app between openings, so the tab shown last is shown again (`context.optionsTab`).
 pub struct OptionsPanel {
     open: bool,
+    /// Opened from a race's pause menu: what would leave or replace the race, or change the mounted archives, is
+    /// greyed, and the settings a race reads at its start say "from the next race" (user 2026-12-15).
+    pub in_race: bool,
     draft: Settings,
     stored: Settings,
     tab: usize,
@@ -70,6 +95,8 @@ pub struct OptionsPanel {
     has_videos: bool,
     /// The graphics card has ray queries, and this run's renderer was started with them (`PanelHost::ray_query`).
     rt: (bool, bool),
+    /// Ray tracing is off because Direct3D 12 draws without dxcompiler.dll (`PanelHost::rt_needs_dxc`).
+    rt_needs_dxc: bool,
     tournament_ai_speed: Option<f64>,
     confirm: Option<Confirm>,
     alert: Option<String>,
@@ -82,6 +109,7 @@ impl Default for OptionsPanel {
     fn default() -> Self {
         OptionsPanel {
             open: false,
+            in_race: false,
             draft: Settings::default(),
             stored: Settings::default(),
             tab: 0,
@@ -100,6 +128,7 @@ impl Default for OptionsPanel {
             exe_version: None,
             has_videos: false,
             rt: (false, false),
+            rt_needs_dxc: false,
             tournament_ai_speed: None,
             confirm: None,
             alert: None,
@@ -146,6 +175,7 @@ impl OptionsPanel {
         self.exe_version = host.exe_version();
         self.has_videos = host.has_videos();
         self.rt = host.ray_query();
+        self.rt_needs_dxc = host.rt_needs_dxc();
         self.tournament_ai_speed = host.tournament_ai_speed();
         self.confirm = None;
         self.alert = None;
@@ -304,9 +334,10 @@ impl OptionsPanel {
     }
 
     fn game(&mut self, ui: &mut Ui, t: &Tr, host: &mut dyn PanelHost) {
+        let ir = self.in_race;
         let s = &mut self.draft;
         let physics: Vec<(Physics, String)> = PHYSICS_MODELS.iter().map(|m| (m.id, t.s(m.label))).collect();
-        row(ui, &t.s("Physics"), Some(&t.s("The rules the trucks are driven by, from the next race on. Monster Truck Madness is the 1996 game: tires that touch throw trucks twice as hard, water stops a truck, weather does not change the grip, no crash damage, and its drag rules")), |ui| {
+        row(ui, &next_race(t, "Physics", ir), Some(&t.s("The rules the trucks are driven by, from the next race on. Monster Truck Madness is the 1996 game: tires that touch throw trucks twice as hard, water stops a truck, weather does not change the grip, no crash damage, and its drag rules")), |ui| {
             // Each model's note is its <option>'s `title` (options-panel.js): shown on hovering it in the list, and on
             // hovering the list for the one chosen.
             let shown = physics.iter().find(|(v, _)| *v == s.physics).map(|(_, n)| n.clone()).unwrap_or_default();
@@ -354,7 +385,7 @@ impl OptionsPanel {
         choose(ui, "opt-skin", &t.s("UI"), &mut s.skin, &[(Skin::Auto, auto), (Skin::Classic, t.s("Classic (game art)")), (Skin::Modern, t.s("Modern"))], Some(&build));
         ui.add_space(6.0);
         ui.horizontal(|ui| {
-            if button(ui, &t.s("Load race..."), Some(&t.s("Start a race saved with Save race in the pause menu, or by Monster Truck Madness 2, where it was left"))).clicked() {
+            if race_button(ui, t, "Load race...", Some("Start a race saved with Save race in the pause menu, or by Monster Truck Madness 2, where it was left"), ir) {
                 if let Some(path) = host.pick_open(&t.s("Load race..."), &[("Saved race", &["mtm", "MTM"])], false).into_iter().next() {
                     self.request_close(Some(PanelAction::LoadRace(path)));
                 }
@@ -368,17 +399,18 @@ impl OptionsPanel {
 
     fn display(&mut self, ui: &mut Ui, t: &Tr) {
         // First on Display, where players look for it (a Windows player's report, 2026-12-01); it was under Advanced.
-        if cfg!(windows) && choose(ui, "opt-graphics-api", &t.s("Graphics API"), &mut self.draft.graphics_api, &[(GraphicsApi::Auto, t.s("Auto")), (GraphicsApi::Dx12, t.s("Direct3D 12")), (GraphicsApi::Vulkan, t.s("Vulkan"))], Some(&t.s("Which graphics API draws the game. Auto is Direct3D 12, or Vulkan under Wine or Proton (a Steam Deck). Try Vulkan if a driver draws wrongly, stutters or will not start under Direct3D 12. If the one picked cannot open, the other is used. Not in OpenMTM2. From the next start"))) {
+        if cfg!(windows) && choose(ui, "opt-graphics-api", &t.s("Graphics API"), &mut self.draft.graphics_api, &[(GraphicsApi::Auto, t.s("Auto")), (GraphicsApi::Dx12, t.s("Direct3D 12")), (GraphicsApi::Vulkan, t.s("Vulkan"))], Some(&t.s("Which graphics API draws the game. Auto is Vulkan. Direct3D 12 ray traces only with Microsoft's dxcompiler.dll beside openmetalcrush.exe, and does not run under Wine or Proton. If the one picked cannot open, the other is used. Not in OpenMTM2. From the next start"))) {
             // OMC's own (user 2026-12-03): the renderer is chosen as the game starts, so a change says a restart is
             // needed.
             self.alert = Some(t.s("Restart the game to use the new graphics API"));
         }
+        let ir = self.in_race;
         let s = &mut self.draft;
         let mut smooth = s.look == Look::Enhanced;
         if toggle(ui, &t.s("Smooth textures"), &mut smooth, Some(&t.s("Textures filtered smooth and the world lit by the sun (the enhanced look). Off: the game's own sharp texels and baked light"))) {
             s.look = if smooth { Look::Enhanced } else { Look::Classic };
         }
-        choose(ui, "opt-detail", &t.s("Detail"), &mut s.detail_level, &[(0, t.s("Low")), (1, t.s("Medium")), (2, t.s("High"))], None);
+        choose(ui, "opt-detail", &next_race(t, "Detail", ir), &mut s.detail_level, &[(0, t.s("Low")), (1, t.s("Medium")), (2, t.s("High"))], None);
         let aa: Vec<(AaChoice, String)> = AaChoice::ALL.iter().map(|c| (*c, t.s(c.label()))).collect();
         choose(ui, "opt-aa", &t.s("Anti-aliasing"), &mut s.aa, &aa, Some(&t.s(AA_HINT)));
         s.draw_cells = s.draw_cells.min(256);
@@ -448,7 +480,14 @@ impl OptionsPanel {
         muted(ui, &format!("{machine}{}", t.s("Changes take effect next race.")));
         heading(ui, &t.s("Advanced"));
         let sizes: Vec<(u32, String)> = vec![(2048, t.s("Full")), (1024, "1024".into()), (512, "512".into()), (256, "256".into())];
-        choose(ui, "opt-texture", &t.s("Texture size"), &mut s.texture_size, &sizes, Some(&t.s("Largest size kept for HD textures and ground tiles. Half or Quarter uses less video memory. From the next race")));
+        choose(
+            ui,
+            "opt-texture",
+            &next_race(t, "Texture size", ir),
+            &mut s.texture_size,
+            &sizes,
+            Some(&t.s("Largest size kept for HD textures and ground tiles. Half or Quarter uses less video memory. From the next race")),
+        );
         let mut scale_i = RENDER_SCALES.iter().position(|v| *v == s.render_scale).unwrap_or(0);
         let scales: Vec<(usize, String)> = RENDER_SCALES.iter().enumerate().map(|(i, v)| (i, format!("{}%", (v * 100.0).round()))).collect();
         if choose(ui, "opt-scale", &t.s("Picture size"), &mut scale_i, &scales, Some(&t.s("How many of the screen's points a race is drawn at, stretched to fill it. Smaller is faster where the graphics chip is what holds the frame rate down; the HUD and the menus stay sharp. From the next race"))) {
@@ -462,6 +501,8 @@ impl OptionsPanel {
         let (rt_card, rt_now) = self.rt;
         let rt_hint = if rt_card {
             t.s("Sharp sun shadows of the trucks, the models and the ground, ray traced on the graphics card; trees, fences and other cut-outs keep the shadow maps. Needs Smooth textures. Not in OpenMTM2. From the next start")
+        } else if self.rt_needs_dxc {
+            t.s("Direct3D 12 ray traces only with Microsoft's dxcompiler.dll (DirectX Shader Compiler 1.8.2502 or later, from its GitHub releases, bin\\x64) beside openmetalcrush.exe. Or pick Vulkan in Graphics API")
         } else {
             t.s("This graphics card or its driver cannot ray trace for the game")
         };
@@ -647,6 +688,9 @@ impl OptionsPanel {
         let at = self.subtabs(ui, t, "Extensions", &names);
         let Some(ext) = shown.get(at) else { return };
         ui.strong(t.s(ext.name));
+        if self.in_race {
+            muted(ui, &t.s("Changes here apply from the next race."));
+        }
         muted(ui, &t.s(ext.description));
         let now = settings_for_extension(&self.draft.extensions, ext.id);
         for spec in ext.settings {
@@ -687,6 +731,7 @@ impl OptionsPanel {
 
     fn advanced(&mut self, ui: &mut Ui, t: &Tr) {
         let page = self.subtabs(ui, t, "Advanced", &["MTM1", "MTM2", "CP3", "CP4", "OMTM2", "Computer trucks", "CPR", "EVO", "Cameras", "Localization"]);
+        let ir = self.in_race;
         let s = &mut self.draft;
         let h = |text: &str| Some(t.s(text));
         match page {
@@ -728,9 +773,19 @@ impl OptionsPanel {
                 toggle(ui, &t.s("3D cockpit"), &mut s.cockpit3d, h("Community Patch 4's 3D cockpit in the cockpit view, where the install has its cockpit.pod: a modelled cab with moving needles, wheel and shifter, gear lamps and a rear-view mirror. A truck gets it if its TRK names a cockpit or its instrument cluster is powerbig or richford; the others keep the 2D cockpit. From the next race").as_deref());
                 toggle(ui, &t.s("Smooth cockpit look"), &mut s.cockpit_look, h("Community Patch 4's smooth cockpit look: in the 3D cockpit a gamepad's right stick looks round the cab, up to 150 degrees to each side and 35 up or down, and the view eases back ahead when it is let go").as_deref());
                 choose(ui, "opt-cp4-coll", &t.s("CP4 collisions"), &mut s.cp4_collision, &[(Cp4Collision::Triangles, t.s("Triangles")), (Cp4Collision::Classic, t.s("Classic boxes"))], h("Under the CommPatch4 physics: props meet the trucks by their own shapes, as Community Patch 4 does, or by the boxes round them, as Monster Truck Madness 2 does. From the next race").as_deref());
-                toggle(ui, &t.s("CP4 substeps offline"), &mut s.cp4_substeps_offline, h("Under the CommPatch4 physics: each 40 ms tick runs as four 10 ms steps offline too, as Community Patch 4 always does online. From the next race").as_deref());
-                toggle(ui, &t.s("Roofed arenas lit as outdoors"), &mut s.cp4_shadow_shells, h("Community Patch 4 beta 0.53's outside light: with Smooth textures, while the camera is inside a big roofed building (500 ft or more across, its roof covering 70% of it), the building casts no sun shadow, so the trucks and the floor under it are lit as in the open. The building is still drawn. From the next race").as_deref());
-                toggle(ui, &t.s("Waterfalls"), &mut s.cp4_waterfalls, h("Community Patch 4 beta 0.53's waterfalls: the falls a track's .WFL places are drawn, with their mist and their sound. Off, the file is not read. From the next race").as_deref());
+                toggle(
+                    ui,
+                    &t.s("CP4 substeps offline"),
+                    &mut s.cp4_substeps_offline,
+                    h("Under the CommPatch4 physics: each 40 ms tick runs as four 10 ms steps offline too, as Community Patch 4 always does online. From the next race").as_deref(),
+                );
+                toggle(ui, &next_race(t, "Roofed arenas lit as outdoors", ir), &mut s.cp4_shadow_shells, h("Community Patch 4 beta 0.53's outside light: with Smooth textures, while the camera is inside a big roofed building (500 ft or more across, its roof covering 70% of it), the building casts no sun shadow, so the trucks and the floor under it are lit as in the open. The building is still drawn. From the next race").as_deref());
+                toggle(
+                    ui,
+                    &next_race(t, "Waterfalls", ir),
+                    &mut s.cp4_waterfalls,
+                    h("Community Patch 4 beta 0.53's waterfalls: the falls a track's .WFL places are drawn, with their mist and their sound. Off, the file is not read. From the next race").as_deref(),
+                );
                 toggle(ui, &t.s("Waterfall droplets"), &mut s.cp4_waterfall_droplets, h("Community Patch 4 beta 0.53 hotfix 3's waterfall droplets: spray thrown up where a fall with SPLASH lands, in water or on dry ground, near the player. Needs Waterfalls. From the next race").as_deref());
                 let strength_hint = t.s("Default mask only - a track's own mask is unchanged. From the next race");
                 let pc = |v: f64| format!("{}%", v.round());
@@ -777,7 +832,7 @@ impl OptionsPanel {
             }
             7 => {
                 let mut grass = grass_level(s);
-                if slider_u32(ui, &t.s("Evo grass"), &mut grass, 0, GRASS_LEVEL_NAMES.len() as u32 - 1, 1, &|v| t.s(GRASS_LEVEL_NAMES[v as usize]), h("4x4 Evolution tracks: how far around the camera the grass is drawn, on every tile its .TEX marks for vegetation, pressed down under the trucks. Near is about the game's own. From the next race").as_deref()) {
+                if slider_u32(ui, &next_race(t, "Evo grass", ir), &mut grass, 0, GRASS_LEVEL_NAMES.len() as u32 - 1, 1, &|v| t.s(GRASS_LEVEL_NAMES[v as usize]), h("4x4 Evolution tracks: how far around the camera the grass is drawn, on every tile its .TEX marks for vegetation, pressed down under the trucks. Near is about the game's own. From the next race").as_deref()) {
                     s.evo_grass_range = grass;
                     s.evo_grass = grass > 0;
                 }
@@ -812,7 +867,7 @@ impl OptionsPanel {
                 ("OpenMTM2 preset", apply_open_mtm2, "The port's own picture: no MTM1 or MTM2 option, the track backdrops, tire tracks, water splashes, normal dust puffs and sparks, every enhanced part including the glossy paint, CP3 terrain detail, HD weather and reflections, and the OpenMTM2 map with names at 50% transparency. Save to keep it."),
             ];
             for (label, apply, hint) in presets {
-                if button(ui, &t.s(label), Some(&t.s(hint))).clicked() {
+                if button(ui, &next_race(t, label, ir), Some(&t.s(hint))).clicked() {
                     apply(&mut self.draft);
                     apply_graphics(&mut self.draft, &self.hardware);
                 }
@@ -821,31 +876,47 @@ impl OptionsPanel {
     }
 
     fn computer_trucks(&mut self, ui: &mut Ui, t: &Tr) {
+        let ir = self.in_race;
         let s = &mut self.draft;
         let behaviours: Vec<(AiBehaviour, String)> = AiBehaviour::ALL.iter().map(|b| (*b, t.s(b.label()))).collect();
-        choose(ui, "opt-ai", &t.s("Computer trucks drive as"), &mut s.ai_behaviour, &behaviours, None);
+        choose(ui, "opt-ai", &next_race(t, "Computer trucks drive as", ir), &mut s.ai_behaviour, &behaviours, None);
         muted(ui, &t.s("OMTM2: the port's computer drivers, which weave less, catch slides, steer round objects, back out when stuck and take another course when cut off. Same as physics: the drivers of the race's physics model, MTM2's under CART Precision Racing. MTM2 and MTM1: each game's own autopilot alone, as they drove in 1998 and 1996. EVO: 4x4 Evolution's drivers on their race lines. From the next race"));
         let counts: Vec<(u32, String)> = (0..=7).map(|n| (n, n.to_string())).collect();
-        if choose(ui, "opt-opponents", &t.s("Computer opponents"), &mut s.default_opponents, &counts, Some(&t.s("How many computer trucks race by default; the Races screen picks which"))) {
+        if choose(ui, "opt-opponents", &next_race(t, "Computer opponents", ir), &mut s.default_opponents, &counts, Some(&t.s("How many computer trucks race by default; the Races screen picks which")))
+        {
             // A new default replaces the list picked on the Races screen.
             s.opponent_trucks.clear();
         }
         let places: Vec<(u32, String)> = START_PLACES.iter().map(|&n| (n, if n == 0 { t.s("Random") } else { t.s(&ordinal(n)) })).collect();
-        choose(ui, "opt-start", &t.s("Start position"), &mut s.start_place, &places, Some(&t.s("Your place on the starting grid in a single-player race and tournament; Random leaves it to chance, as the game does. Past the last truck's place, the last")));
+        choose(
+            ui,
+            "opt-start",
+            &next_race(t, "Start position", ir),
+            &mut s.start_place,
+            &places,
+            Some(&t.s("Your place on the starting grid in a single-player race and tournament; Random leaves it to chance, as the game does. Past the last truck's place, the last")),
+        );
         let rates: Vec<(u32, String)> = OPPONENT_FPS.iter().map(|&n| (n, format!("{n} FPS"))).collect();
-        choose(ui, "opt-opp-fps", &t.s("Opponent frame rate"), &mut s.opponent_fps, &rates, Some(&t.s("The frame rate the computer trucks drive as if the game ran at: they steer by the frame, so it changes how they handle. 30 is the standard")));
-        toggle(ui, &t.s("Sonic trucks"), &mut s.sonic_trucks, Some(&t.s("Professional only: the computer trucks drive as on a Sonic track, on every track")));
+        choose(
+            ui,
+            "opt-opp-fps",
+            &next_race(t, "Opponent frame rate", ir),
+            &mut s.opponent_fps,
+            &rates,
+            Some(&t.s("The frame rate the computer trucks drive as if the game ran at: they steer by the frame, so it changes how they handle. 30 is the standard")),
+        );
+        toggle(ui, &next_race(t, "Sonic trucks", ir), &mut s.sonic_trucks, Some(&t.s("Professional only: the computer trucks drive as on a Sonic track, on every track")));
         let ai_hint = t.s("Community Patch 3's AI Speed: how fast the computer trucks drive, from 70 to 130 percent; 100 is the standard. A tournament keeps the value it started with");
         let (percent_now, locked) = effective_ai_speed(s.ai_speed as f64, self.tournament_ai_speed, None);
         if locked {
             row(ui, &t.s("AI Speed"), Some(&ai_hint), |ui| ui.label(t.a("<<1>>% (locked)", &[&percent_now.to_string()])));
         } else {
             let mut v = percent_now;
-            if slider_u32(ui, &t.s("AI Speed"), &mut v, AI_SPEED_MIN, AI_SPEED_MAX, AI_SPEED_STEP, &|v| format!("{v}%"), Some(&ai_hint)) {
+            if slider_u32(ui, &next_race(t, "AI Speed", ir), &mut v, AI_SPEED_MIN, AI_SPEED_MAX, AI_SPEED_STEP, &|v| format!("{v}%"), Some(&ai_hint)) {
                 s.ai_speed = v;
             }
         }
-        let open = row(ui, &t.s("Computer drivers"), Some(&t.s("The names of the computer drivers")), |ui| ui.button(t.s("Names...")).clicked());
+        let open = row(ui, &next_race(t, "Computer drivers", ir), Some(&t.s("The names of the computer drivers")), |ui| ui.button(t.s("Names...")).clicked());
         if open {
             let custom: Vec<Option<String>> = s.ai_names.iter().map(|n| Some(n.clone())).collect();
             let names = cpu_names(&custom);
@@ -884,20 +955,27 @@ impl OptionsPanel {
     }
 
     fn data(&mut self, ui: &mut Ui, t: &Tr, host: &mut dyn PanelHost) {
+        let ir = self.in_race;
         let page = self.subtabs(ui, t, "Data", &["POD mounting", "POD.INI", "Settings", "MTM2 HOF"]);
         match page {
             0 => {
                 muted(ui, &t.s("OpenMetalCrush reads the tracks and vehicles of Monster Truck Madness 1 and 2, CART Precision Racing and 4x4 Evolution 1 and 2. Add POD.INI reads another game folder's POD.INI and mounts every archive it lists. Reload POD.INI reads every archive the game folder's POD.INI lists afresh, in its order. The POD manager shows what is mounted, and adds single POD files from any game without the game being installed."));
-                if ui.button(t.s("POD manager")).clicked() {
+                if race_button(ui, t, "POD manager", None, ir) {
                     self.out.push(PanelAction::PodManager);
                 }
             }
             1 => {
                 ui.horizontal_wrapped(|ui| {
-                    if button(ui, &t.s("Add POD.INI"), Some(&t.s("Pick another game's folder: its POD.INI is read and every archive it lists is added beside the base install"))).clicked() {
+                    if race_button(ui, t, "Add POD.INI", Some("Pick another game's folder: its POD.INI is read and every archive it lists is added beside the base install"), ir) {
                         self.add_pod_ini(t, host);
                     }
-                    if button(ui, &t.s("Reload POD.INI"), Some(&t.s("Pick the Monster Truck Madness 2 folder again, or another one: its POD.INI is read and every archive it lists is mounted in the file's order"))).clicked() {
+                    if race_button(
+                        ui,
+                        t,
+                        "Reload POD.INI",
+                        Some("Pick the Monster Truck Madness 2 folder again, or another one: its POD.INI is read and every archive it lists is mounted in the file's order"),
+                        ir,
+                    ) {
                         self.reload_pod_ini(t, host);
                     }
                 });
@@ -911,7 +989,7 @@ impl OptionsPanel {
                             }
                         }
                     }
-                    if ui.button(t.s("Import settings")).clicked() {
+                    if race_button(ui, t, "Import settings", None, ir) {
                         if let Some(path) = host.pick_open(&t.s("Import settings"), JSON, false).into_iter().next() {
                             match host.import_settings(&path, &self.stored) {
                                 Ok(s) => {
@@ -926,7 +1004,13 @@ impl OptionsPanel {
             }
             _ => {
                 ui.horizontal_wrapped(|ui| {
-                    if button(ui, &t.s("Import drivers and Hall of Fame"), Some(&t.s("Pick player.pro, MTM2 High Scores or both from the game's folder: their drivers and results are added to OpenMTM2's"))).clicked() {
+                    if race_button(
+                        ui,
+                        t,
+                        "Import drivers and Hall of Fame",
+                        Some("Pick player.pro, MTM2 High Scores or both from the game's folder: their drivers and results are added to OpenMTM2's"),
+                        ir,
+                    ) {
                         let files = host.pick_open(&t.s("Import drivers and Hall of Fame"), &[], true);
                         if !files.is_empty() {
                             self.out.push(PanelAction::ImportGameSaves(files));
@@ -1002,9 +1086,10 @@ impl OptionsPanel {
     }
 
     fn footer(&mut self, ui: &mut Ui, t: &Tr, host: &mut dyn PanelHost) {
+        let ir = self.in_race;
         ui.horizontal(|ui| {
             for (label, screen) in [("Hall of Fame", Some(Screen::HallOfFame)), ("Instant Replay", None), ("Start screen", Some(Screen::Start)), ("About", Some(Screen::About))] {
-                if ui.button(t.s(label)).clicked() {
+                if race_button(ui, t, label, None, ir) {
                     match screen {
                         Some(s) => self.request_close(Some(PanelAction::Go(s))),
                         None => {

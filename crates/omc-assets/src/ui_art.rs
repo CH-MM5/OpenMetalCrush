@@ -159,6 +159,22 @@ pub fn track_picture(vfs: &PodSet, stem: &str) -> Option<Image> {
     None
 }
 
+/// A 4x4 Evolution track's picture (OMC only, user 2026-12-14): `ART\<stem>.TIF` among the archives of its game
+/// (`EVO1` or `EVO2`), the shot the game's own track list shows (ASPEN.POD's `ART\ASPEN.TIF`, 256 x 256). The
+/// missions have none.
+pub fn evo_track_picture(vfs: &PodSet, game: &str, stem: &str) -> Option<Image> {
+    if !plain_name(stem) {
+        return None;
+    }
+    let path = format!("ART\\{}.TIF", stem.to_uppercase());
+    // Both games ship an ASPEN: only the track's own game's archive answers (`scoped` puts it first, others after).
+    let view = vfs.scoped(game);
+    let hit = view.find(&path).filter(|h| h.mount.family.as_deref() == Some(game))?;
+    let bytes = hit.mount.source.read(hit.entry).ok().filter(|b| !b.is_empty())?;
+    let tif = openphotex::texture::tiff::decode_tiff(&bytes, &path).ok()?;
+    Some(Image { width: tif.image.width, height: tif.image.height, rgba: tif.image.rgba })
+}
+
 /// `loadingScreen`: `ART\DATA<h>.RAW` (KOTH for Summit Rumbles) with its `.ACT`, for the heights 480, 400 and 200.
 pub fn loading_screen(vfs: &PodSet, race_type: &str) -> Option<Image> {
     let base = if race_type == "summit" { "KOTH" } else { "DATA" };

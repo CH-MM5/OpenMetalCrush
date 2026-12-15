@@ -148,13 +148,31 @@ pub const EVO_INERTIA_REACH: f64 = 40.0;
 pub const EVO_INERTIA_BASE: f64 = 1.0;
 pub const EVO_INERTIA_HEAD_FT: f64 = 3.0;
 
-/// A view by its number: the game's ten, the Inertia view, or one of `EXTRA_MODES`.
+/// 4x4 Evolution 2's Hood view (EVO2_EXE_ANALYSIS.md 10.1, mode 0, `0x5f3920`), for an Evolution 1 or 2 vehicle in any
+/// camera system (OMC only, user 2026-12-14; not in OpenMTM2): rigid in the body frame, at `evo_hood_eye`, looking
+/// along the body, zoom 1.0 (90 degrees across).
+pub const HOOD_MODE: CameraMode = CameraMode { choice: Some("EVO Hood"), system: Some("evo"), ..view(20, "Hood") };
+
+/// The Hood view's eye in the body frame (game feet, z forward): (0, head.y + 0.667, head.z + 2.9), `head` the TRK's
+/// `driverHead.initBPos` (EVO2_EXE_ANALYSIS.md 10.1).
+pub fn evo_hood_eye(head: [f64; 3]) -> [f64; 3] {
+    [0.0, head[1] + 0.667, head[2] + 2.9]
+}
+
+/// A vehicle's head when its TRK has no `driverHead.initBPos` (Evolution 1's older TRKs): 3 ft over the origin, the
+/// head 4x42.exe's Inertia view takes for every vehicle (`EVO_INERTIA_HEAD_FT`).
+pub const EVO_DEFAULT_HEAD: [f64; 3] = [0.0, EVO_INERTIA_HEAD_FT, 0.0];
+
+/// A view by its number: the game's ten, the Inertia view, one of `EXTRA_MODES`, or the Hood view.
 pub fn camera_mode(id: u32) -> Option<&'static CameraMode> {
     if (id as usize) < CAMERA_MODES.len() {
         return Some(&CAMERA_MODES[id as usize]);
     }
     if id == INERTIA_MODE.id {
         return Some(&INERTIA_MODE);
+    }
+    if id == HOOD_MODE.id {
+        return Some(&HOOD_MODE);
     }
     EXTRA_MODES.iter().find(|m| m.id == id)
 }
@@ -171,8 +189,10 @@ pub const CAMERA_SYSTEMS: [CameraSystem; 4] = [
     CameraSystem { id: "omtm2", name: "OMTM2", views: &[0, 19, 14] },
     CameraSystem { id: "mtm2", name: "MTM2", views: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9] },
     CameraSystem { id: "mtm1", name: "MTM1", views: &[0, 11, 12, 13, 4] },
-    // 4x4 Evolution 2's three view slots by default (Cockpit, Inertia, Sky Cam), then its Chase Near and Chase Far.
-    CameraSystem { id: "evo", name: "EVO", views: &[0, 15, 16, 17, 18] },
+    // 4x4 Evolution 2's views a slot can take, in 4x42.exe's order (the pause menu's View 1 to 3 step a slot through
+    // modes 0 to 6 at 0x45bdfe, stored by 0x516240), the Window view (2) not ported: Hood, Cockpit, Inertia, Sky Cam,
+    // Chase Near, Chase Far. The Hood stays only for a vehicle that has one (`CameraRig::view_list`).
+    CameraSystem { id: "evo", name: "EVO", views: &[HOOD_MODE.id, 0, 15, 16, 17, 18] },
 ];
 pub const DEFAULT_CAMERA_SYSTEM: &str = "omtm2";
 
@@ -266,7 +286,7 @@ pub fn fov_base(chase_fov: Option<f64>) -> f64 {
 
 /// The vertical field of view of a mode, degrees; the game's zoom factor scales the view plane.
 pub fn fov_for(mode: u32, base_degrees: f64) -> f64 {
-    if mode == 0 {
+    if mode == 0 || mode == HOOD_MODE.id {
         return game_fov_deg();
     }
     let zoom = camera_mode(mode).map(|m| if m.zoom > 0.0 { m.zoom } else { 0x10000 as f64 }).unwrap_or(0x10000 as f64) / 0x10000 as f64;
@@ -1003,7 +1023,7 @@ mod tests {
         assert_eq!(system_shortcut("mtm1", Some(2)), Some(12));
         assert_eq!(system_shortcut("mtm1", Some(7)), None);
         for s in CAMERA_SYSTEMS {
-            for id in s.views {
+            for id in s.views.iter().filter(|&&id| id != HOOD_MODE.id) {
                 assert!(short_view_choices().iter().any(|m| m.id == *id));
             }
         }

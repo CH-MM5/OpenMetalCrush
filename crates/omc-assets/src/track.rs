@@ -618,6 +618,7 @@ fn build_mtm_track(vfs: &PodSet, level: Level, opts: &BuildOptions, mut clock: C
         title: Some(level.title.clone()),
         track_name: sit.track_name.clone(),
         music_name: level.lvl.music_name.clone(),
+        ambience: level.ambience.clone(),
         world_cells: level.cells as u32,
         world_ft: level.world_ft,
         water_level_ft: level.water_level_ft,
@@ -790,6 +791,10 @@ fn build_mtm_track(vfs: &PodSet, level: Level, opts: &BuildOptions, mut clock: C
         let Some(pos) = b.position_ft else { continue };
         let m = euler_matrix(b.theta, b.phi, b.psi);
         let billboard = b.box_type == 8.0 || b.box_type == 9.0 || (cpr && b.box_type == CPR_TREE_TYPE);
+        // A camera-facing model turns to the camera about its upright, which takes the place of its heading (psi); its
+        // pitch and roll (theta, phi) stay. Zo0NeTTe EURO's ZOONTREE02 is a card drawn on its side, stood up by a quarter
+        // roll. The tilt is in the scene's frame, without the move (track-build.js `tilt`).
+        let tilt = (billboard && (b.theta.abs() > 1e-4 || b.phi.abs() > 1e-4)).then(|| to_scene_matrix(&euler_matrix(b.theta, b.phi, 0.0), &[0.0; 3]));
         let crush_car = (b.crush_role == Some(openphotex::mtm::sit::CrushRole::Cab)).then(|| b.crush_group.unwrap_or(0.0) as i64);
         let forest = !billboard && b.crush_role.is_none() && !level_box_collides(b.box_type as i32, b.priority, detail);
         objects.push((
@@ -805,6 +810,7 @@ fn build_mtm_track(vfs: &PodSet, level: Level, opts: &BuildOptions, mut clock: C
                 crush_car,
                 frame_seconds: None,
                 far: None,
+                tilt,
             },
         ));
     }
@@ -1274,6 +1280,7 @@ fn build_mtm_track(vfs: &PodSet, level: Level, opts: &BuildOptions, mut clock: C
                     crush_car: None,
                     frame_seconds: None,
                     far: None,
+                    tilt: None,
                 },
             ));
         }
@@ -1362,7 +1369,12 @@ fn build_mtm_track(vfs: &PodSet, level: Level, opts: &BuildOptions, mut clock: C
 
     // A CPR track takes MTM2's sky and weathers.
     render.sky = load_sky(&mtm, &level, opts.weather, &mut render.textures);
-    render.sky_source = level.palette.clone().map(|palette| SkySource { stem: level_sky_stem(&level), palette });
+    // With the track's own sky (`ambience`) a weather change back to Clear draws it, palette or not (`buildSky`).
+    render.sky_source = (level.palette.is_some() || level.ambience.as_ref().is_some_and(|a| a.sky)).then(|| SkySource {
+        stem: level_sky_stem(&level),
+        palette: level.palette.clone().unwrap_or_default(),
+        ambience: level.ambience.clone(),
+    });
 
     // The SIT's start grid (a preview), then the race's trucks.
     let mut truck_models: Vec<(String, Option<BuiltTruck>)> = Vec::new();
@@ -1599,9 +1611,14 @@ pub fn checkpoint_input(b: &SitBox) -> CheckpointBoxInput {
 
 /// The sky as the game draws it (`loadSky`): the level's sky (or the weather's), its 16 colours taken from
 /// 192..207 of the sky's .ACT and placed at 230..245 of the level palette; Cloudy greys them.
+/// In Clear weather a track's own sky (its .TXV's gradient and picture, `ambient_sky`) takes the level's place.
 /// PHASE 5: Community Patch 3's HD weather art; MTM1's flat sky (Options' "MTM1 sky", off by default).
 fn load_sky(vfs: &PodSet, level: &Level, weather: i32, textures: &mut Vec<Texture>) -> Option<Sky> {
-    let texture = weather_sky(vfs, &SkySource { stem: level_sky_stem(level), palette: level.palette.clone()? }, weather)?;
+    let own = level.ambience.as_ref().filter(|a| weather == 0 && a.sky).map(|a| ambience_sky(vfs, a));
+    let texture = match own {
+        Some(t) => t,
+        None => weather_sky(vfs, &SkySource { stem: level_sky_stem(level), palette: level.palette.clone()?, ambience: None }, weather)?,
+    };
     let name = texture.name.clone();
     textures.push(texture);
     Some(Sky { name, texture: textures.len() - 1, flat_horizon: None, flat_ceiling_ft: None })
@@ -1618,8 +1635,16 @@ fn level_sky_stem(level: &Level) -> Option<String> {
 /// A weather's sky texture (`loadSky`; the asset worker's `sky` for race.js `updateSky` when the weather changes in a
 /// race): the weather's own art or the level's, its colours placed in the level's palette.
 pub fn weather_sky(vfs: &PodSet, source: &SkySource, weather: i32) -> Option<Texture> {
+    // The track's own sky (game/ambience.js: its .TXV's gradient and picture), in Clear weather; the other weathers keep
+    // theirs (`loadSky`).
+    if let Some(a) = source.ambience.as_ref().filter(|a| weather == 0 && a.sky) {
+        return Some(ambience_sky(vfs, a));
+    }
     let stem = weather_sky_stem(weather).map(String::from).or(source.stem.clone())?;
     let palette = &source.palette;
+    if palette.len() < 768 {
+        return None;
+    }
     // HD sky art: an archive's ART\<stem>.PNG or .TGA.
     if let Some(mut hd) = load_art_texture(vfs, &format!("{stem}.PNG"), None, ArtOptions { hd_only: true, ..Default::default() }) {
         if weather == 1 {
@@ -1646,6 +1671,16 @@ pub fn weather_sky(vfs: &PodSet, source: &SkySource, weather: i32) -> Option<Tex
     }
     let image = decode_raw_texture(&raw, &pal, DecodeRawTextureOptions::default()).ok()?;
     Some(Texture { name: stem, width: image.width as u32, height: image.height as u32, rgba: image.rgba, source: ArtSource::Raw, has_alpha: false })
+}
+
+/// A track's own sky texture (`loadSky`): `ambient_sky` with its picture, the HD art `skyImage` names (its file name
+/// without the folder), when an archive has it.
+fn ambience_sky(vfs: &PodSet, ambience: &omc_rules::ambience::Ambience) -> Texture {
+    let name = ambience.sky_image.as_deref().map(|n| n.rsplit(['\\', '/']).next().unwrap_or(n));
+    let image = name.and_then(|n| load_art_texture(vfs, n, None, ArtOptions { hd_only: true, ..Default::default() }));
+    let picture = image.as_ref().map(|t| omc_rules::ambience::SkyImage { width: t.width as usize, height: t.height as usize, rgba: &t.rgba });
+    let side = omc_rules::ambience::SKY_SIDE as u32;
+    Texture { name: "AMBIENCE".into(), width: side, height: side, rgba: omc_rules::ambience::ambient_sky(ambience, picture), source: ArtSource::Generated, has_alpha: false }
 }
 
 fn grey(px: &mut [u8], stride: usize) {
@@ -1716,6 +1751,7 @@ mod keepout_tests {
             crush_car: None,
             frame_seconds: None,
             far: None,
+            tilt: None,
         }
     }
 

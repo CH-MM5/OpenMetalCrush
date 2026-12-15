@@ -476,6 +476,7 @@ pub(crate) fn build_tv_track(vfs: &PodSet, lvl_path: &str, opts: &BuildOptions, 
                             crush_car: None,
                             frame_seconds: None,
                             far: None,
+                            tilt: None,
                         },
                     ));
                 }

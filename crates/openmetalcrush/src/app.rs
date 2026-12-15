@@ -7,7 +7,7 @@ use crate::cli::Args;
 use crate::pads::Pads;
 use crate::race_hud::{self, HudState};
 use crate::sim_thread::{self, SimCommand, SimFrame, SimHandle, TruckFrame};
-use omc_render::fog::weather_fog;
+use omc_render::fog::track_fog;
 use omc_render::frame::nearest_copy;
 use omc_render::{interpolate_pose, CameraInput, FrameInput, Light, RenderOptions, Renderer, TrackScene, TruckDraw, TruckModel};
 use omc_rules::camera_rig::{CameraRig, CameraWorld, RigSettings, ViewKeys, WatchedTruck};
@@ -42,12 +42,16 @@ pub struct Race {
     pub names: Vec<String>,
     /// The sky art's mean colour, the clear day's haze (sRGB 0..1).
     pub sky_average: [f32; 3],
+    /// The track's own sky, haze and light (omc-rules `ambience`): its haze in Clear weather.
+    pub ambience: Option<omc_rules::ambience::Ambience>,
     /// The enhanced look's filtered textures.
     pub filtered: bool,
     pub terrain: Option<Mtm2Terrain>,
     /// The drawn ground with Smooth terrain (`race_ground`), and each truck model's wheels to seat on it.
     pub ground: Option<std::sync::Arc<crate::race_ground::RaceGround>>,
     pub seats: Vec<crate::race_ground::Seat>,
+    /// Each built truck's Hood eye (by render model), an Evolution vehicle's (`cameras::evo_hood_eye`; OMC only).
+    pub hood_eyes: Vec<Option<[f64; 3]>>,
     pub straights: Vec<Straight>,
     pub checkpoints: usize,
     pub weather: i32,
@@ -182,6 +186,8 @@ pub struct App {
     terrain: Option<Mtm2Terrain>,
     ground: Option<std::sync::Arc<crate::race_ground::RaceGround>>,
     seats: Vec<crate::race_ground::Seat>,
+    /// `Race::hood_eyes`.
+    hood_eyes: Vec<Option<[f64; 3]>>,
     /// 4x4 Evolution's grass and AI life's birds this race (`evo_scenery`).
     evo: Option<crate::evo_scenery::EvoScenery>,
     /// GOLD's collision boxes (Ctrl+B), this race's.
@@ -199,6 +205,8 @@ pub struct App {
     triangles_loaded: u64,
     slot_models: Vec<usize>,
     sky_average: [f32; 3],
+    /// The track's own haze in Clear weather (`omc_render::fog::track_fog`).
+    ambience: Option<omc_rules::ambience::Ambience>,
     load_times: crate::load::LoadTimes,
     /// The race's replay set-up, and the replay being played over the paused race (`crate::replay`).
     replay_setup: crate::replay::RaceReplay,
@@ -360,6 +368,7 @@ impl App {
             sight_boxes: Default::default(),
             ground: race.ground.clone(),
             seats: race.seats.clone(),
+            hood_eyes: race.hood_eyes.clone(),
             ground_clock: omc_render::ground::GroundClock::default(),
             checkpoints: race.checkpoints,
             race_hud: race_hud::RaceHud::new(race.hud.clone()),
@@ -374,6 +383,7 @@ impl App {
             triangles_loaded: race.scene_triangles,
             slot_models: race.slot_models.clone(),
             sky_average: race.sky_average,
+            ambience: race.ambience.clone(),
             load_times,
             replay_setup: race.replay.clone(),
             replay: None,
@@ -574,6 +584,9 @@ impl App {
         // And each view's turn round the truck (View Left, View Right; OMC, docs/OPENMTM2_BUGS.md).
         self.rig.keep_turns(crate::race_settings::kept_by_view(&s.camera_turn));
         self.rig.target = target;
+        // An Evolution vehicle's Hood view (OMC only, user 2026-12-14).
+        let eyes = self.slot_models.iter().map(|&m| self.hood_eyes.get(m).copied().flatten()).collect();
+        self.rig.set_hood_eyes(eyes, saved_view);
         if self.args.view.is_none() && view != self.rig.view && self.menu_flow.as_ref().is_some_and(|f| f.demo) {
             self.rig.view = view;
         }
@@ -669,7 +682,7 @@ impl App {
         let chord = self.modifiers.control_key() || self.modifiers.alt_key();
         if !pressed {
             self.keyboard.key_up(&name);
-            self.gold.key_up(&name);
+            self.gold.key_up(&name, self.modifiers.shift_key());
             if let Some(f) = self.flyer.as_mut() {
                 f.key_up(&name);
             }
@@ -1952,7 +1965,7 @@ impl App {
             trucks: &trucks,
             moved: &frame.moved,
             start_lights_on: race.is_some_and(|r| !r.started),
-            fog: weather_fog(self.weather, self.sky_average, draw_ft),
+            fog: track_fog(self.weather, self.sky_average, draw_ft, self.ambience.as_ref()),
             draw_distance_ft: draw_ft,
             time_s: (began - first).as_secs_f64(),
             light: {
@@ -2846,6 +2859,7 @@ impl App {
             surfaces: self.surface_models.as_deref(),
             weather: self.weather,
             sky_average: self.sky_average,
+            ambience: self.ambience.as_ref(),
             backdrops: self.args.backdrops,
             time_s,
             trucks: &self.truck_models,
@@ -3074,7 +3088,7 @@ impl App {
                 let adapter = r.renderer.adapter_name().to_string();
                 let settings = self.shell.settings.clone();
                 if let Some(ui) = self.shell.ui.as_mut() {
-                    ui.open_options(&r.window, &mut self.pads, &adapter, &settings, None, None);
+                    ui.open_options(&r.window, &mut self.pads, &adapter, &settings, None, None, true);
                 }
             }
             P::Results => {

@@ -22,7 +22,8 @@
 
 struct Instance {
     model: mat4x4<f32>,
-    // x: flags (1 camera-facing, 2 takes no sun shadow: the 3D cockpit, render/cockpit3d.js `receiveShadow = false`);
+    // x: flags (1 camera-facing, which takes no sun shadow either, render/sun-shadows.js; 2 takes no sun shadow: the 3D
+    // cockpit, render/cockpit3d.js `receiveShadow = false`);
     // z: how strongly the part shines with Glossy paint, as f32 bits (truck-object.js `userData.gloss`; 0 none).
     // OMC's wet and dirty trucks (renderer.rs `TruckGrime::words`): flag 8 a truck's part with grime, 16 one of its
     // wheels, 32 a wheel whose inner side (toward the body) is its +x; y the cover's colour and amount, w its wetness and the line on the body above which it is splashed less.
@@ -385,9 +386,10 @@ fn fs_main(in: VertexOut, @builtin(front_facing) front: bool) -> @location(0) ve
         smooth_n = true;
     }
 #endif
-    // The classic look's unlit ground, as bright as the weather's light lets it (weather-scene.js `applyLight`).
+    // The classic look's unlit ground, as bright as the weather's light lets it, in the track's own light tint
+    // (weather-scene.js `applyLight`).
     if shaded {
-        rgb *= view.light.w;
+        rgb *= view.light.w * view.tint.rgb;
     }
 #ifdef BACKDROP
     // OMC: a backdrop the sun does not light, darkened and tinted at Dusk and Night (`view.backdrop`), where the lit
@@ -420,12 +422,15 @@ fn fs_main(in: VertexOut, @builtin(front_facing) front: bool) -> @location(0) ve
         // Community Patch 4's foliage (track-scene.js `foliage`), in sixteenths in bits 27 to 31: lit from behind too.
         let foliage = f32((in.flags >> 27u) & 31u) / 16.0;
         // The sun's shadow, read only where the face takes the sun (a face turned from it takes none of its light,
-        // unless it is foliage).
+        // unless it is foliage). A camera-facing card (flag 1: types 8 and 9, CPR's trees, 4x4 Evolution's far cards) takes
+        // none (render/sun-shadows.js `receiveShadow = !(o.userData.facing || o.parent?.userData.billboard)`): its own
+        // shadow is cast by a copy held square to the sun, which crosses the card down its middle and would darken the
+        // half of it behind.
         var shadow = 1.0;
         // OMC's ray-traced ambient occlusion on the light with no direction (1 without it).
         var occlusion = 1.0;
 #ifndef BACKDROP
-        if (dot(n, view.sun.xyz) > 0.0 || foliage > 0.0) && (in.inst_flags & 2u) == 0u {
+        if (dot(n, view.sun.xyz) > 0.0 || foliage > 0.0) && (in.inst_flags & 3u) == 0u {
             shadow = sun_shadow(in.world, normalize(in.normal), in.depth);
         }
         if (in.inst_flags & 2u) == 0u {

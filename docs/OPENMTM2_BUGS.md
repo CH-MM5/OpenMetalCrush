@@ -169,6 +169,17 @@ fixes are done.
 - **OMC (2026-12-07):** `renderer.rs` `under_wine` (ntdll exports `wine_get_version`): Auto tries Vulkan first there.
   `--graphics-api vulkan` (or Options, Graphics API) forces it anywhere.
 
+### Auto is Vulkan on Windows; Direct3D 12 ray traces only with a dxcompiler.dll (OMC only)
+
+- **OpenMTM2:** none; the browser picks its own graphics API.
+- **What happened in OMC:** with Direct3D 12 (Auto's first pick) ray tracing was off on an RTX 3070. wgpu compiles
+  Direct3D 12 shaders with FXC (shader model 5.1) unless DXC is there, and offers ray queries only from shader model
+  6.5. Linking DXC in made the exe 60 MB, which the user turned down (2026-12-10).
+- **OMC (2026-12-10):** Auto tries Vulkan first everywhere (`renderer.rs` `backends`; `under_wine` is gone, the Wine
+  case is covered). Direct3D 12 stays a pick: wgpu loads a `dxcompiler.dll` the player puts beside the exe (DXC
+  1.8.2502 or later), and Options' Ray-traced shadows hint says so when Direct3D 12 runs without one
+  (`Renderer::is_dx12`, `PanelHost::rt_needs_dxc`).
+
 ### Default race lengths for each race type
 
 - **OpenMTM2:** none; the Races screen's box starts at the track's own length (`src/ui/screens/race-select.js`
@@ -181,6 +192,98 @@ fixes are done.
 ### Each view's turn round the truck kept
 
 - See the Open entry "The chase camera's turn round the truck starts from behind each race" (2026-12-07).
+
+### UI rework, 2026-12-14 (approved; ported to OpenMTM2 on Openmtm2v080, 2026-12-14)
+
+The user's list of 2026-12-14. Each item is OMC's now; OpenMTM2 gets the same in the file named. The classic skin
+keeps the art's places wherever the art has the control.
+
+- **The corner: gear, window box, X, then POD Manager.** OpenMTM2: `src/ui/frame.js` (`.stage-utilities`) has an
+  Options text button and the browser's full screen button elsewhere. OMC: three even squares at the top right, 2 px
+  apart: a gear for Options (`ButtonStyle::Gear`, `Ui::gear_icon`, `gear_rect`), a box like the desktop's maximise
+  (the restore pair while full screen) that toggles full screen as F11 does (`ButtonStyle::Window`, `window_rect`,
+  `MenuAction::ToggleFullscreen`, `MenuContext::fullscreen`), and the X (`quit_rect`, now square). A "POD Manager"
+  text button sits where Options was, on every screen that shows Options, and opens the POD manager panel
+  (`MenuAction::OpenPodManager`); the screen's other corner buttons (Tournament, Classic TCP/IP, the view switch) sit
+  left of it (`stage::corner_right`). The open upstream PR #11 (a text button on the Start screen only) was not
+  merged.
+- **Driver Check-in: the drivers' names under the name box.** OpenMTM2: `src/ui/screens/drivers.js` (the name
+  `<input>` with its `<datalist>`; OMC drew it as a small drop-down beside the box). OMC: a combo box, the list dropping
+  just under the box as every other list does, a name picked or typed checks that driver in (`ui.rs` `Ui::combo`,
+  `drivers.rs`).
+- **Driver Check-in: the truck's list filters as it is typed, and by type.** OpenMTM2: `drivers.js` (a `<select>`).
+  OMC: the same combo box with `filter`: typing narrows the list to the trucks holding every word, Up and Down and
+  Enter pick, the truck kept shows faded until something is typed (`combo_rows`). A Type drop-down flush at the box's
+  end, as on Races: All, then each vehicle type the catalogue holds (MTM2, EVO1, EVO2, CPR...; `truck_kind`), the
+  list cut to that type (`Drivers::truck_type`).
+- **Driver Check-in: a bigger garage and the vehicle's type and POD.** OpenMTM2: `drivers.js` and
+  `src/ui/screens.css` (the preview in the art's 242 x 184 opening). OMC, modern stage: the truck's list and its garage
+  take the whole right of the screen (376 x 252, ending at y 376 as Races' last row does, so the gap above the
+  bottom buttons is the same on every screen), the name and skill boxes moved up to meet them; inside the garage's
+  bottom left corner, on a dark plate, two lines, "Type: MTM2" (the catalogue's `game`, MTM2 for MTM's own) and
+  "Pod: TRUCK2.POD", a long path cut to its last two folders, `../games/evo2/truck.pod` (`short_pod_path`). The open upstream PR #10 (a POD line over the preview)
+  was not merged.
+- **Races: the Type button.** OpenMTM2: `src/ui/screens/race-select.js` (the filter box alone). OMC: a Type drop-down
+  flush against the filter box's end (no gap): All, then each track type the list holds (`typeLabel`), the list cut to that type; the
+  caption gold while one is chosen (`Ui::select_captioned`, `Races::type_filter`).
+- **Races: a 4x4 Evolution track's picture.** OpenMTM2: `src/worker/track-picture.js` reads `UI\<SIT logo>` only, so
+  an Evolution track shows its facts. OMC: `ART\<its SIT>.TIF` among its own game's archives (ASPEN.POD's
+  `ART\ASPEN.TIF`, 256 x 256, the game's own track-list shot; the missions have none and keep the facts;
+  `ui_art::evo_track_picture`, `Art::evo_track_picture`; test `evo_track_picture.rs`).
+- **Races: Computer Opponents centred over the picture.** OpenMTM2: `screens.css` (`.stage-panel-opponents`). OMC:
+  the modern stage centres the button on the picture's middle (`races.rs` `opp_r`).
+- **Races: a "SELECT TRACK" heading** over "Selected: <track>", in the gold capitals of Driver Check-in's "SELECT
+  TRUCK" (`races.rs` frame labels).
+- **Garage: one box per game, each setting in its own box.** OpenMTM2: `src/ui/screens/garage.js` (the rings at the
+  art's places, the names centred in 80 px boxes, which on the plain stage look scattered, "TIRE CUT" and "SHALLOW"
+  under Options; an Evolution or CPR vehicle's settings in a second panel beside them). OMC, modern stage
+  (`garage.rs` `Garage::modern`): one box headed "<game> setup" with the vehicle's game in full ("Monster Truck
+  Madness 2 setup", "Monster Truck Madness setup", "4x4 Evolution 2 setup", "CART Precision Racing setup";
+  `track_game_name` of Driver Check-in's `truck_kind`), and inside it:
+  - an MTM1 or MTM2 truck: Tire Cut and Suspension side by side, each in its own box, the rings on a half circle
+    ("(" from top to bottom, no line drawn), the names right of their rings (`RING_ARC`);
+  - a 4x4 Evolution vehicle: the tire type with Default Settings in one box, the five sliders in another (`evo_modern`);
+  - a CPR car: Wings, Suspension and Car each in a box (the differential, the tires and Load / Save / Default
+    Settings in Car's), the names and readings wide enough to be read whole; the differential and tires drop-downs in
+    the labels' small font (`Ui::select_in`), and each button as wide as its label in the buttons' own font (Default
+    Settings was measured in the small font and cut) (`cpr_modern`);
+  - for every game, the transfer gear in its own box along the bottom (`TRANSFER_BOX`).
+  The physics note ("Used when the race runs on...") sits in the header's free right part. The classic skin keeps the
+  art's places. `OMC_SHOT_TRUCK=<file>` (a dev switch) sets the driver's truck for a hidden `--menu ... --shot` run.
+- **Multiplayer: nothing to create, list or join until connected.** OpenMTM2: `src/ui/screens/rooms.js` (`mount`
+  draws Create a room, Join by code and Rooms at once). OMC: they appear once the server has answered
+  (`RoomsView::connected`); the server line above says where it is connecting or why it is not.
+- **Multiplayer: "Hidden room".** OpenMTM2: `rooms.js` "Show it in the list (otherwise by code only)", ticked. OMC:
+  "Hidden room", unticked; ticked makes a room reached by code only (`public: !hidden`).
+- **Multiplayer: Create a room, Join by code and Rooms each in a box of its own**, Join by code 14 px under Create
+  a room (`rooms.rs` `section_box`, `create_height`).
+- **Multiplayer: Classic TCP/IP's Host a game and Join a game each in a box of its own**, as Online rooms' sections
+  are, down to the panel's foot, the status message under them; the games found are cut to what the Join box holds
+  (`net_connect.rs` `classic_card`, `BOX_PAD`). `OMC_SHOT_NET_CLASSIC` (a dev switch) opens Multiplayer on Classic
+  TCP/IP. OpenMTM2: `src/ui/screens/net-connect.js` (`.net-columns`, unboxed).
+- **Multiplayer: the same gap above the bottom buttons as Races.** The connect page and Online rooms end at y 376
+  (`net_connect.rs` `MODERN_REGION`), the in-room page's message row too (`multiplayer.rs` `MODERN`).
+- **About: the build on one line with the version; the installed version on up to two lines; the versions said
+  once.** OpenMTM2: `src/ui/screens/about.js` (`aboutText`: the product and version, then the installed version, in
+  the info box and again at the top of the text box). OMC: "OpenMetalCrush  Version 0.7.5, build b10+16" on one line
+  (`product::BUILD`, which build.rs reads from the newest `v<version>_b<n>` tag, with the commits since it; "dev"
+  outside git), the installed version under its caption on up to two lines, the text box starting with the
+  product's sentence. `omc_rules::about::about_text` (the untranslated port, used by its test only) is unchanged.
+  OpenMTM2's build number: its own (`src/app/version.js`).
+- **Spanish** for each new label (`es.json`: "Windowed", "Pod", "Hidden room", "Version <<1>>, build <<2>>",
+  "Hood", "POD Manager", "Select Track", "<<1>> setup"; "Fullscreen", "Type" and "All" were there).
+
+### 4x4 Evolution's Hood view (ported to OpenMTM2 on Openmtm2v080, 2026-12-14: `game/evo-hood.js`, view 20)
+
+- **OpenMTM2:** none; `src/game/cameras.js` has Evolution 2's Inertia, Sky Cam and chase views only.
+- **4x42.exe:** view mode 0, Hood (`0x5f3920`, EVO2_EXE_ANALYSIS.md 10.1): rigid in the body frame at (0, head.y +
+  0.667, head.z + 2.9) ft, `head` the TRK's `driverHead.initBPos`, zoom 1.0. Evolution 1's exe has no Hood.
+- **OMC (2026-12-14):** view 20, "Hood" (`cameras.rs` `HOOD_MODE`, `evo_hood_eye`), for an Evolution 1 or 2
+  vehicle in every camera system, right after the cockpit in the Camera key's views while the watched truck is one
+  (`CameraRig::hood_eyes`, `view_list`, `set_hood_eyes`: a saved Hood view comes back for the next Evolution race).
+  The head is `TruckRender::driver_head` (`foreign_truck.rs` `evo_driver_head`; 3 ft over the origin when the TRK has
+  none, Evolution 1's older TRKs). Like the cockpit it stays on its truck and takes no mouse look or wheel zoom; the
+  body is drawn. Test: `an_evo_vehicle_has_the_hood_view_after_the_cockpit`.
 
 ## Open
 
@@ -552,6 +655,16 @@ fixes are done.
   Fix: the start keeps a saved view the Camera key reaches, the system's views and, with the short cycle on, its views.
 - **OMC:** already changed (a player's report, 2026-12-03): `omc-rules` `camera_rig::CameraRig::new`, test
   `the_short_cycles_view_is_kept_for_the_next_race`. OpenMTM2 is to follow.
+
+### A tilted animated camera-facing model loses its tilt past its first frame
+
+- **OpenMTM2:** `src/render/track-scene.js` `tiltedParts` (0.8.0), used by `placeAnimatedObjects`: it tilts each part
+  with `geometry.clone().applyMatrix4(tilt)`, which takes the geometry's `position` and `normal` but not its
+  `morphAttributes`. The morph targets are absolute (`morphTargetsRelative` false), so a keyframed type 8 or 9 model
+  with a pitch or roll is tilted at its first frame and drawn upright as it plays the others. Fix: tilt the morph
+  targets too.
+- **OMC:** `track_scene::adapt_with` does the same: the mesh and frame 0 of its keyframes tilted, the other frames as
+  the model has them.
 
 ## Found in OpenMTM2-Server (the LAN codecs OMC ports natively)
 

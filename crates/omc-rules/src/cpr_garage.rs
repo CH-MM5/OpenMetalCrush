@@ -4,7 +4,8 @@
 //!
 //! The setup is OpenPhotex's `CprSetup`; the player's profile keeps it as the JSON OpenMTM2 stores (`Garage::cpr`).
 
-use openphotex::cpr::garage::{cpr_default_setup, parse_cpr_garage, write_cpr_garage, CprSetup};
+pub use openphotex::cpr::garage::CprSetup;
+use openphotex::cpr::garage::{cpr_default_setup, parse_cpr_garage, write_cpr_garage};
 use openphotex_sim::cpr::CprSetupInput;
 use serde_json::Value;
 

@@ -24,6 +24,18 @@ pub fn weather_fog(weather: i32, sky_average: [f32; 3], draw_distance_ft: f32) -
     }
 }
 
+/// `applyFog` with the track's own haze (omc-rules `ambience::ambient_fog`, game/ambience.js; its .TXV's `fogColor`,
+/// `fogStartFt`, `fogEndFt`): in Clear weather, where the weather brings no fog of its own, the track's colour over the
+/// same clear-day range, `min(7000, drawDistance * 0.97)`; else `weather_fog`.
+pub fn track_fog(weather: i32, sky_average: [f32; 3], draw_distance_ft: f32, ambience: Option<&omc_rules::ambience::Ambience>) -> Fog {
+    if weather == 0 && weather_look(weather).fog_end_ft.is_none() {
+        if let Some(haze) = omc_rules::ambience::ambient_fog(ambience, 7000f64.min(draw_distance_ft as f64 * 0.97)) {
+            return Fog { color: haze.color.map(|c| (c / 255.0) as f32), near: haze.start_ft as f32, far: haze.end_ft as f32 };
+        }
+    }
+    weather_fog(weather, sky_average, draw_distance_ft)
+}
+
 /// The average colour of the sky art (track-scene.js `skyColor`), sRGB 0..1; the default blue without a sky.
 pub fn sky_average(rgba: &[u8]) -> [f32; 3] {
     if rgba.len() < 4 {
@@ -54,5 +66,26 @@ mod tests {
         assert!((f.near - 614.4).abs() < 1e-3 && (f.far - 3973.12).abs() < 1e-2);
         let f = weather_fog(2, [0.5; 3], 4096.0);
         assert_eq!((f.near, f.far), (0.0, 320.0));
+    }
+
+    /// The track's own haze in Clear weather only, over the clear-day range (weather-scene.js `applyFog`).
+    #[test]
+    fn a_tracks_own_haze_in_clear_weather() {
+        let a = omc_rules::ambience::Ambience {
+            sky_top: None,
+            sky_bottom: None,
+            sky_horizon: 0.25,
+            sky_image: None,
+            fog_color: Some([255.0, 0.0, 51.0]),
+            fog_start_ft: Some(100.0),
+            fog_end_ft: Some(400.0),
+            light_tint: None,
+            sky: false,
+        };
+        let f = track_fog(0, [0.5; 3], 4096.0, Some(&a));
+        assert_eq!(f.color, [1.0, 0.0, 0.2]);
+        assert!((f.far - 3973.12).abs() < 1e-2 && (f.near - 3973.12 / 4.0).abs() < 1e-2);
+        assert_eq!(track_fog(2, [0.5; 3], 4096.0, Some(&a)), weather_fog(2, [0.5; 3], 4096.0));
+        assert_eq!(track_fog(0, [0.5; 3], 4096.0, None), weather_fog(0, [0.5; 3], 4096.0));
     }
 }

@@ -160,8 +160,13 @@ mod tests {
     }
 
     fn pod(path: &Path, file: &str) {
+        pod_of(path, &[file]);
+    }
+
+    fn pod_of(path: &Path, files: &[&str]) {
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        let bytes = write_pod1("kpodman lite test", &[Pod1Entry { name: file, data: b"data", palette_name: None }]).unwrap();
+        let list: Vec<Pod1Entry> = files.iter().map(|f| Pod1Entry { name: f, data: b"data", palette_name: None }).collect();
+        let bytes = write_pod1("kpodman lite test", &list).unwrap();
         std::fs::write(path, bytes).unwrap();
     }
 
@@ -172,8 +177,15 @@ mod tests {
     fn save_keeps_a_backup_and_the_reload_sees_the_new_order() {
         let dir = scratch("save");
         let root = dir.join("game");
+        // The files the game needs, by content (`REQUIRED_ROLES`), in the first archive; the others hold other files.
+        let needed: Vec<String> = omc_rules::mounts::REQUIRED_ROLES.iter().flat_map(|(_, f)| f.iter().map(|p| p.replace(".*", ".WAV").replace('*', "X").replace('/', "\\"))).collect();
+        let needed: Vec<&str> = needed.iter().map(String::as_str).collect();
         for (i, name) in REQUIRED_PODS.iter().enumerate() {
-            pod(&root.join(name), &format!("F{i}.TXT"));
+            if i == 0 {
+                pod_of(&root.join(name), &needed);
+            } else {
+                pod(&root.join(name), &format!("F{i}.TXT"));
+            }
         }
         pod(&root.join("My Pods").join("TRACK ONE.POD"), "WORLD\\ONE.SIT");
         pod(&root.join("My Pods").join("deep").join("TWO.POD"), "WORLD\\TWO.SIT");

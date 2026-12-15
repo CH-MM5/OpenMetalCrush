@@ -6,6 +6,14 @@ use std::collections::HashMap;
 
 /// bitmap-text.js `SYSTEM_FONT_SIZE`: OpenMTM2's own font's size as a share of the bitmap font's line.
 const SYSTEM_FONT_SIZE: f32 = 0.86;
+/// bitmap-text.js `STOCK_LINE_HEIGHT` (v0.8.0): the retail sheets' line pitch, for a stem the archives lack (MTM2's
+/// STARTUP.POD: 21, 21 and 31 sheet pixels; the free pack ships no bitmap font).
+pub const STOCK_LINE_HEIGHT: [(&str, u32); 3] = [("FNT1_480", 21), ("FNTO_480", 21), ("FNT2_480", 31)];
+
+/// `STOCK_LINE_HEIGHT[stem] ?? 21`.
+pub fn stock_line_height(stem: &str) -> u32 {
+    STOCK_LINE_HEIGHT.iter().find(|(s, _)| *s == stem).map_or(21, |(_, h)| *h)
+}
 
 /// A glyph's box on the sheet.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -47,7 +55,7 @@ impl Font {
 
     /// The vector font's style at `scale` window pixels a font pixel (`vectorFont`).
     pub fn vector_style(&self, scale: f32) -> Option<super::ttf::Style> {
-        self.vector.map(|size| super::ttf::Style { family: super::ttf::Family::Body, px: size * scale, weight: 400, italic: false, spacing: 0.0 })
+        self.vector.map(|size| super::ttf::Style { family: super::ttf::Family::Game, px: size * scale, weight: 400, italic: false, spacing: 0.0 })
     }
 
     /// `measureVector`: the vector text's width in window pixels at `scale`.

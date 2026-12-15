@@ -13,10 +13,11 @@
 //!
 //! Departures from KPodman: the tracks follow OMC's own track list rules (Community Patch 4 2.0.52.4's, as
 //! `omc-assets` catalog lists them: every `.SIT`, `.SI2` and `.SI3` its own track, known by its file name with the
-//! extension), whatever MONSTER.EXE is installed, and there is no track limit warning. The archives OMC needs to run
-//! (`crate::mounts::is_required_pod`) cannot be taken out.
+//! extension), whatever MONSTER.EXE is installed, and there is no track limit warning. An archive holding files OMC
+//! needs to run, that no other mounted archive holds (`crate::mounts::REQUIRED_ROLES`, by content, never by name),
+//! cannot be taken out.
 
-use crate::mounts::{is_required_pod, missing_required_pods, pod_file_name};
+use crate::mounts::{missing_roles, needed_archives, pod_file_name, roles_held};
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, HashSet};
 
@@ -139,6 +140,8 @@ pub struct PodContents {
     pub trucks: Vec<String>,
     pub track_titles: Vec<String>,
     pub truck_titles: Vec<String>,
+    /// The files it holds that the game needs to run (`crate::mounts::is_required_file`), normalised.
+    pub required_files: Vec<String>,
 }
 
 impl PodContents {
@@ -351,14 +354,21 @@ pub fn matches_filter(path: &str, shown: &str, filter: &str) -> bool {
     f.is_empty() || path.to_lowercase().contains(&f) || shown.to_lowercase().contains(&f)
 }
 
-/// Why an archive cannot be taken out of the list, if it cannot: OMC needs it to run.
-pub fn required_reason(path: &str) -> Option<String> {
-    is_required_pod(path).then(|| format!("{} is needed to run OpenMTM2 and cannot be removed.", pod_file_name(path)))
+/// The files the game needs that an entry's archive holds (`PodContents::required_files`): how the rules below see the
+/// archives' content.
+pub type RequiredFilesOf<'a> = &'a dyn Fn(&str) -> Vec<String>;
+
+/// Why an archive cannot be taken out of `entries`, if it cannot: without it a role the list meets would go unmet.
+pub fn required_reason(path: &str, entries: &[String], files_of: RequiredFilesOf) -> Option<String> {
+    let i = entries.iter().position(|e| path_key(e) == path_key(path))?;
+    let archives: Vec<Vec<String>> = entries.iter().map(|e| files_of(e)).collect();
+    needed_archives(&archives)[i].then(|| format!("{} is needed to run OpenMTM2 and cannot be removed.", pod_file_name(path)))
 }
 
-/// The required archives a list lacks.
-pub fn missing_required<S: AsRef<str>>(entries: &[S]) -> Vec<&'static str> {
-    missing_required_pods(entries)
+/// The required roles a list's archives do not meet.
+pub fn missing_required(entries: &[String], files_of: RequiredFilesOf) -> Vec<&'static str> {
+    let names: Vec<String> = entries.iter().flat_map(|e| files_of(e)).collect();
+    missing_roles(&names)
 }
 
 /// `entries` with `added` appended in their order, repeats and non-POD paths left out (`AddSelectedAvailable`).
@@ -372,21 +382,20 @@ pub fn add_entries(entries: &[String], added: &[String]) -> Vec<String> {
     out
 }
 
-/// `entries` without `removed`, except the required archives, which stay. Returns the new list and the ones kept.
-pub fn remove_entries(entries: &[String], removed: &[String]) -> (Vec<String>, Vec<String>) {
-    let mut kept = Vec::new();
-    let mut out = Vec::new();
-    for e in entries {
-        if contains(removed, e) {
-            if is_required_pod(e) {
-                kept.push(e.clone());
-                out.push(e.clone());
-            }
-        } else {
-            out.push(e.clone());
+/// `entries` without `removed`, except archives the game would then lack files of, which stay (the first removed one
+/// holding a role that went unmet, until none is). Returns the new list and the ones kept.
+pub fn remove_entries(entries: &[String], removed: &[String], files_of: RequiredFilesOf) -> (Vec<String>, Vec<String>) {
+    let mut kept: Vec<String> = Vec::new();
+    let before = missing_required(entries, files_of);
+    loop {
+        let out: Vec<String> = entries.iter().filter(|e| !contains(removed, e) || contains(&kept, e)).cloned().collect();
+        let lost: Vec<&str> = missing_required(&out, files_of).into_iter().filter(|r| !before.contains(r)).collect();
+        let back = entries.iter().find(|e| contains(removed, e) && !contains(&kept, e) && roles_held(&files_of(e)).iter().any(|r| lost.contains(r)));
+        match back {
+            Some(e) => kept.push(e.clone()),
+            None => return (out, kept),
         }
     }
-    (out, kept)
 }
 
 /// One entry moved a place up (`-1`) or down (`1`) (`MoveMounted`). False when it cannot move.
@@ -825,13 +834,24 @@ mod tests {
 
     #[test]
     fn required_archives_stay_when_removed() {
-        let list = s(&["Fixes/ui.pod", "tpark.pod", "MUSICX.POD"]);
-        let (out, kept) = remove_entries(&list, &s(&["FIXES\\UI.POD", "tpark.pod", "musicx.pod"]));
-        assert_eq!(out, ["Fixes/ui.pod", "MUSICX.POD"]);
-        assert_eq!(kept, ["Fixes/ui.pod", "MUSICX.POD"]);
-        assert!(required_reason("Fixes/ui.pod").unwrap().contains("UI.POD"));
-        assert!(required_reason("tpark.pod").is_none());
-        assert_eq!(missing_required(&["startup.pod", "music.pod", "sound.pod", "cockpit.pod", "truck2.pod"]), ["UI.POD"]);
+        // By content: the startup files in "Fixes/base.pod", the rest merged in "ALL.POD", whatever their names.
+        let files_of = |p: &str| -> Vec<String> {
+            match path_key(p).as_str() {
+                k if k.ends_with("base.pod") => s(&["DATA/SUN.TXT", "MODELS/GARAGE.BIN"]),
+                k if k.ends_with("all.pod") => s(&["SOUND/ACCEL3B.WAV", "DATA/POWERBIG.480", "ART/FI480.RAW", "TRUCK/X.TRK", "MODELS/AXLE3.BIN"]),
+                _ => Vec::new(),
+            }
+        };
+        let list = s(&["Fixes/base.pod", "tpark.pod", "ALL.POD"]);
+        let (out, kept) = remove_entries(&list, &s(&["FIXES\\BASE.POD", "tpark.pod", "all.pod"]), &files_of);
+        assert_eq!(out, ["Fixes/base.pod", "ALL.POD"]);
+        assert_eq!(kept, ["Fixes/base.pod", "ALL.POD"]);
+        assert!(required_reason("Fixes/base.pod", &list, &files_of).unwrap().contains("BASE.POD"));
+        assert!(required_reason("tpark.pod", &list, &files_of).is_none());
+        assert_eq!(missing_required(&s(&["Fixes/base.pod", "tpark.pod"]), &files_of), ["Sound", "Cockpit", "Trucks"]);
+        // Only roles the list met are kept: without the startup files, the rest still stays.
+        let (out, kept) = remove_entries(&s(&["tpark.pod", "ALL.POD"]), &s(&["all.pod", "tpark.pod"]), &files_of);
+        assert_eq!((out, kept), (s(&["ALL.POD"]), s(&["ALL.POD"])));
     }
 
     #[test]

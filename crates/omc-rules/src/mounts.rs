@@ -44,41 +44,84 @@ pub struct Mounts {
     pub next: u32,
 }
 
-/// The archives OpenMTM2 needs to run (`REQUIRED_PODS`).
+/// The retail game's archives, by name: what a new POD.INI lists first (Kpodman lite) and nothing more. Whether a set
+/// of archives can run the game is told by what they hold (`REQUIRED_ROLES`), never by their names: the files may be
+/// in any archive, under any name, or all merged into one.
 pub const REQUIRED_PODS: [&str; 6] = ["STARTUP.POD", "MUSIC.POD", "SOUND.POD", "COCKPIT.POD", "TRUCK2.POD", "UI.POD"];
-/// The trial's names for them (`TRIAL_POD_NAMES`).
+/// The trial's names for the retail archives (`TRIAL_POD_NAMES`): said to the player as such (the trial is found).
 pub const TRIAL_POD_NAMES: [(&str, &str); 4] = [("MUSICX.POD", "MUSIC.POD"), ("SOUNDX.POD", "SOUND.POD"), ("TRUCK2X.POD", "TRUCK2.POD"), ("UIX.POD", "UI.POD")];
+
+/// What the game cannot run without, each by the files that stand for it: `(role, files)`, every file needed, found
+/// in whichever mounted archive holds it. A path is written as the archive's normalised names are (upper case, `/`);
+/// `*` stands for any file name in that folder, and an extension `.*` for any sound format the game plays (WAV, OGG,
+/// MP3). The files are ones both the retail archives and OpenMTM2's free pack hold. Music and the classic menus' art
+/// (UI) are not required: the game runs without them (silent; the modern menus).
+pub const REQUIRED_ROLES: [(&str, &[&str]); 4] =
+    [("Startup", &["DATA/SUN.TXT", "MODELS/GARAGE.BIN"]), ("Sound", &["SOUND/ACCEL3B.*"]), ("Cockpit", &["DATA/POWERBIG.480", "ART/FI480.RAW"]), ("Trucks", &["TRUCK/*.TRK", "MODELS/AXLE3.BIN"])];
+
+/// The sound formats a `.*` pattern stands for (`SOUND_EXTENSIONS`).
+const SOUND_FORMATS: [&str; 3] = ["WAV", "OGG", "MP3"];
+
+/// Whether an archive name (normalised: upper case, `/`) is the pattern's.
+fn matches_pattern(pattern: &str, name: &str) -> bool {
+    let (folder, file) = pattern.rsplit_once('/').unwrap_or(("", pattern));
+    let (name_folder, name_file) = name.rsplit_once('/').unwrap_or(("", name));
+    if folder != name_folder {
+        return false;
+    }
+    if let Some(stem) = file.strip_suffix(".*") {
+        return name_file.rsplit_once('.').is_some_and(|(s, ext)| s == stem && SOUND_FORMATS.contains(&ext));
+    }
+    if let Some(ext) = file.strip_prefix('*') {
+        return name_file.len() > ext.len() && name_file.ends_with(ext);
+    }
+    file == name_file
+}
+
+/// A name as the archives normalise theirs: upper case, `/` between folders.
+pub fn normal_entry_name(name: &str) -> String {
+    name.replace('\\', "/").trim_start_matches('/').to_uppercase()
+}
+
+/// The required roles `names` (every mounted archive's entries, normalised) do not meet.
+pub fn missing_roles<S: AsRef<str>>(names: &[S]) -> Vec<&'static str> {
+    REQUIRED_ROLES.iter().filter(|(_, files)| !files.iter().all(|p| names.iter().any(|n| matches_pattern(p, n.as_ref())))).map(|(role, _)| *role).collect()
+}
+
+/// Whether a name (normalised) is one of the files a required role stands on.
+pub fn is_required_file(name: &str) -> bool {
+    REQUIRED_ROLES.iter().any(|(_, files)| files.iter().any(|p| matches_pattern(p, name)))
+}
+
+/// The roles one archive's `names` hold files of, wholly or in part: taking it out may leave them unmet.
+pub fn roles_held<S: AsRef<str>>(names: &[S]) -> Vec<&'static str> {
+    REQUIRED_ROLES.iter().filter(|(_, files)| files.iter().any(|p| names.iter().any(|n| matches_pattern(p, n.as_ref())))).map(|(role, _)| *role).collect()
+}
+
+/// Which of `archives` (each archive's entry names) cannot be taken out: without it a role the whole set meets would
+/// go unmet.
+pub fn needed_archives<S: AsRef<str>>(archives: &[Vec<S>]) -> Vec<bool> {
+    let all: Vec<&str> = archives.iter().flatten().map(|n| n.as_ref()).collect();
+    let met: Vec<&str> = REQUIRED_ROLES.iter().map(|(r, _)| *r).filter(|r| !missing_roles(&all).contains(r)).collect();
+    (0..archives.len())
+        .map(|i| {
+            let rest: Vec<&str> = archives.iter().enumerate().filter(|(j, _)| *j != i).flat_map(|(_, a)| a.iter().map(|n| n.as_ref())).collect();
+            let lost = missing_roles(&rest);
+            met.iter().any(|r| lost.contains(r))
+        })
+        .collect()
+}
+
+/// What the player is told when the archives lack some roles (`requiredPodsMessage`, by content).
+pub fn required_roles_message(missing: &[&str]) -> String {
+    let files = |role: &str| REQUIRED_ROLES.iter().find(|(r, _)| *r == role).map(|(_, f)| f.join(", ")).unwrap_or_default();
+    let lacking: Vec<String> = missing.iter().map(|r| format!("{r} ({})", files(r))).collect();
+    format!("The archives POD.INI lists lack files the game needs to run: {}. Pick a folder whose POD.INI lists archives holding them.", lacking.join("; "))
+}
 
 /// The file name of an install path, upper case (`podFileName`).
 pub fn pod_file_name(path: &str) -> String {
     path.replace('\\', "/").trim_start_matches('/').to_uppercase().rsplit('/').next().unwrap_or("").to_string()
-}
-
-/// The role of an archive: the trial's names as the full game's (`podRole`).
-pub fn pod_role(path: &str) -> String {
-    let name = pod_file_name(path);
-    TRIAL_POD_NAMES.iter().find(|(t, _)| *t == name).map(|(_, r)| r.to_string()).unwrap_or(name)
-}
-
-/// `isRequiredPod`.
-pub fn is_required_pod(path: &str) -> bool {
-    REQUIRED_PODS.contains(&pod_role(path).as_str())
-}
-
-/// The required archives none of `paths` is (`missingRequiredPods`).
-pub fn missing_required_pods<S: AsRef<str>>(paths: &[S]) -> Vec<&'static str> {
-    let have: Vec<String> = paths.iter().map(|p| pod_role(p.as_ref())).collect();
-    REQUIRED_PODS.iter().copied().filter(|r| !have.iter().any(|h| h == r)).collect()
-}
-
-/// What the player is told when an install lacks some of them (`requiredPodsMessage`).
-pub fn required_pods_message(missing: &[&str]) -> String {
-    let verb = if missing.len() == 1 { "is" } else { "are" };
-    format!(
-        "OpenMTM2 needs {} to run, and {} {verb} not there. Pick a Monster Truck Madness 2 folder whose POD.INI lists them all.",
-        REQUIRED_PODS.join(", "),
-        missing.join(", ")
-    )
 }
 
 /// The mount key of one of the install's archives.
@@ -147,9 +190,8 @@ impl Mounts {
     /// install's is unmounted until Reload POD.INI. A required archive stays.
     pub fn remove(&mut self, key: &str) -> Result<(), String> {
         if let Some(name) = key.strip_prefix("install:") {
-            if is_required_pod(name) {
-                return Err(format!("{} is needed to run OpenMTM2 and cannot be removed.", pod_file_name(name)));
-            }
+            // Whether the game still runs without it is told by what it holds (`needed_archives`): the POD manager
+            // offers Remove only where it does.
             if !self.unmounted.iter().any(|n| n == name) {
                 self.unmounted.push(name.to_string());
             }
@@ -227,7 +269,6 @@ mod tests {
     #[test]
     fn required_archives_stay_and_reload_brings_the_others_back() {
         let mut m = Mounts::default();
-        assert!(m.remove("install:UIX.POD").is_err());
         m.remove("install:TPARK.POD").unwrap();
         assert_eq!(m.unmounted, ["TPARK.POD"]);
         m.add_pods(&[("X.POD".into(), "/x".into(), None)]);
@@ -243,6 +284,19 @@ mod tests {
     fn the_order_puts_listed_mounts_first() {
         let keys = ["a", "b", "c", "d"];
         assert_eq!(order_mounts(&keys, &["c".into(), "a".into()]), [2, 0, 1, 3]);
-        assert_eq!(missing_required_pods(&["STARTUP.POD", "MUSICX.POD", "sound.pod", "COCKPIT.POD", "UI.POD"]), ["TRUCK2.POD"]);
+    }
+
+    #[test]
+    fn the_roles_are_told_by_the_files_whatever_the_archive() {
+        let all = ["DATA/SUN.TXT", "MODELS/GARAGE.BIN", "SOUND/ACCEL3B.OGG", "DATA/POWERBIG.480", "ART/FI480.RAW", "TRUCK/OMNEON.TRK", "MODELS/AXLE3.BIN"];
+        assert!(missing_roles(&all).is_empty(), "one merged archive meets every role");
+        assert_eq!(missing_roles(&all[..6]), ["Trucks"]);
+        assert_eq!(missing_roles(&["SOUND/ACCEL3B.TXT"]), ["Startup", "Sound", "Cockpit", "Trucks"]);
+        assert!(!matches_pattern("TRUCK/*.TRK", "TRUCK/SUB/X.TRK") && !matches_pattern("TRUCK/*.TRK", "TRUCK/.TRK"));
+        assert_eq!(normal_entry_name("\\data\\sun.txt"), "DATA/SUN.TXT");
+        // The startup files in one archive, the rest in another, a track in a third: the first two are needed.
+        let split = vec![all[..2].to_vec(), all[2..].to_vec(), vec!["WORLD/TPARK.SIT"]];
+        assert_eq!(needed_archives(&split), [true, true, false]);
+        assert_eq!(roles_held(&split[1]), ["Sound", "Cockpit", "Trucks"]);
     }
 }

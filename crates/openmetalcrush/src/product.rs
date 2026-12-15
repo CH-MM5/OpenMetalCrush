@@ -7,7 +7,15 @@ pub const NAME: &str = "OpenMetalCrush";
 /// The version: always that of the OpenMTM2 release this build matches (docs/PARITY.md).
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
-/// The watermark, as OpenMTM2 shows "OpenMTM2 v0.7.5" (`src/app/version.js`).
+/// The build of this version: the newest `v<version>_b<n>` tag (`b10`), with the commits since it when the build is
+/// past the tag (`b10+16`), as build.rs reads it from git; "dev" outside a git checkout (README: the build number counts
+/// test builds of the version).
+pub const BUILD: &str = match option_env!("OMC_BUILD") {
+    Some(b) => b,
+    None => "dev",
+};
+
+/// The watermark, as OpenMTM2 shows "OpenMTM2 v0.8.0" (`src/app/version.js`).
 pub fn watermark() -> String {
     format!("{NAME} v{VERSION}")
 }

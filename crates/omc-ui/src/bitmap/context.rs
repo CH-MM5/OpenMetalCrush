@@ -21,6 +21,10 @@ pub trait Art {
     fn ui_image(&mut self, name: &str) -> Option<Image>;
     /// A track's picture by its SIT's stem (`worker/track-picture.js`).
     fn track_picture(&mut self, stem: &str) -> Option<Image>;
+    /// A 4x4 Evolution track's picture, `ART\<stem>.TIF` among its game's archives (OMC only, user 2026-12-14).
+    fn evo_track_picture(&mut self, _game: &str, _stem: &str) -> Option<Image> {
+        None
+    }
     /// `UI\<name>.TXT`.
     fn ui_text(&mut self, name: &str) -> Option<String>;
     /// Any text file in the archives (a track's description).
@@ -185,6 +189,10 @@ pub enum MenuAction {
     StartRace(RaceRequest),
     /// The Options dialog (egui).
     OpenOptions,
+    /// The window button between Options and the X (OMC only, user 2026-12-14): full screen or windowed.
+    ToggleFullscreen,
+    /// The POD Manager button where Options was (OMC only, user 2026-12-14).
+    OpenPodManager,
     /// The Options dialog on one extension's settings (the Races screen's Settings beside Mode).
     OpenExtensionOptions(String),
     /// The Web Page button: openmtm2.github.io in the system's browser.
@@ -246,6 +254,10 @@ pub struct MenuContext<'a> {
     pub results: Option<&'a RaceResults>,
     /// The name and version the About screen and the start show (`product.rs`).
     pub product: (&'a str, &'a str),
+    /// The build of this version (`product::BUILD`, from the `v<version>_b<n>` tags), shown on About.
+    pub build: &'a str,
+    /// The window fills the screen (the window button shows "restore").
+    pub fullscreen: bool,
     /// The installed game's build, when the exe could be read.
     pub exe_version: Option<&'a str>,
     /// The truck preview a screen wants drawn this frame.

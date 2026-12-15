@@ -632,6 +632,7 @@ pub(crate) fn build_evo_track(
             crush_car: None,
             frame_seconds,
             far: None,
+            tilt: None,
         };
         if let Some(&root) = moved_by.get(&sit_index) {
             if model.is_some() {
@@ -895,6 +896,7 @@ pub(crate) fn build_evo_track(
                     crush_car: None,
                     frame_seconds: None,
                     far: far.map(|(name, m)| (usize::MAX - cards_index(&name), m)),
+                    tilt: None,
                 },
             ));
             statics.push(Wall {

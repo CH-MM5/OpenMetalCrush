@@ -9,9 +9,8 @@
 
 use crate::camera_look::{turned_target, CameraLook, LookOptions};
 use crate::cameras::{
-    angle, blimp_camera, blimp_camera_no_course, camera_mode, fov_base, fov_for, mode_for_shortcut, next_in_list, race_camera,
-    short_views, system_shortcut, system_views, zoom_to_fov, ChaseCamera, ChaseOptions, Look, Straight, CAMERA_CLEAR_FT, CAMERA_PITCH_MAX,
-    CAMERA_PITCH_MIN, CAMERA_PITCH_RATE, CAMERA_TILT_RATE, COCKPIT_EYE,
+    angle, blimp_camera, blimp_camera_no_course, camera_mode, fov_base, fov_for, mode_for_shortcut, next_in_list, race_camera, short_views, system_shortcut, system_views, zoom_to_fov, ChaseCamera,
+    ChaseOptions, Look, Straight, CAMERA_CLEAR_FT, CAMERA_PITCH_MAX, CAMERA_PITCH_MIN, CAMERA_PITCH_RATE, CAMERA_TILT_RATE, COCKPIT_EYE, HOOD_MODE,
 };
 use std::collections::BTreeMap;
 use std::f64::consts::PI;
@@ -119,6 +118,9 @@ pub struct CameraRig {
     kept_turn: BTreeMap<u32, f64>,
     /// A view's tilt, turn or the wheel's zoom changed since `take_kept`.
     kept_changed: bool,
+    /// Each truck's Hood eye in its body frame (`cameras::evo_hood_eye`), an Evolution vehicle's; None for the others
+    /// (OMC only, user 2026-12-14). The Hood view is in the Camera key's views while the watched truck has one.
+    pub hood_eyes: Vec<Option<[f64; 3]>>,
 }
 
 fn mat_vec(m: &[f64; 9], v: [f64; 3]) -> [f64; 3] {
@@ -136,11 +138,28 @@ impl CameraRig {
     /// cycle outside them (the MTM2 Chase Near or Chase Far under OMTM2's cameras) started the next race in Chase Far
     /// (docs/OPENMTM2_BUGS.md).
     pub fn new(settings: RigSettings, saved_view: Option<u32>) -> CameraRig {
-        let views = system_views(&settings.camera_system, settings.z_mode_cameras);
+        // Not the Hood, which not every vehicle has (EVO's list names it first): `set_hood_eyes` brings a saved one back.
+        let views: Vec<u32> = system_views(&settings.camera_system, settings.z_mode_cameras).into_iter().filter(|&v| v != HOOD_MODE.id).collect();
         let short = settings.short_view_cycle.as_ref().map(|list| short_views(Some(list))).unwrap_or_default();
         let view = saved_view.filter(|v| views.contains(v) || short.contains(v)).unwrap_or(views[2.min(views.len() - 1)]);
         let look = CameraLook::new(settings.look, None);
-        CameraRig { settings, view, target: 0, last_view: None, pitch_by: 0.0, heading_by: 0.0, chase: ChaseCamera::new(), look, fov: 60.0, replay_turn: 0.0, replay_zoom: 1.0, kept_tilt: BTreeMap::new(), kept_turn: BTreeMap::new(), kept_changed: false }
+        CameraRig {
+            settings,
+            view,
+            target: 0,
+            last_view: None,
+            pitch_by: 0.0,
+            heading_by: 0.0,
+            chase: ChaseCamera::new(),
+            look,
+            fov: 60.0,
+            replay_turn: 0.0,
+            replay_zoom: 1.0,
+            kept_tilt: BTreeMap::new(),
+            kept_turn: BTreeMap::new(),
+            kept_changed: false,
+            hood_eyes: Vec::new(),
+        }
     }
 
     /// The tilt of each view and the wheel's zoom of each view kept from the last races (race.js `keptTilt`,
@@ -186,7 +205,29 @@ impl CameraRig {
 
     /// The Camera key's views: the camera system's, with the Inertia view under Z-mode cameras.
     pub fn view_list(&self) -> Vec<u32> {
-        system_views(&self.settings.camera_system, self.settings.z_mode_cameras)
+        let mut views = system_views(&self.settings.camera_system, self.settings.z_mode_cameras);
+        // An Evolution vehicle's Hood after the cockpit (first in EVO's list, as 4x42.exe numbers it); a vehicle without
+        // one goes without it.
+        if self.hood_eye().is_none() {
+            views.retain(|&v| v != HOOD_MODE.id);
+        } else if !views.contains(&HOOD_MODE.id) {
+            let at = views.iter().position(|&v| v == 0).map_or(0, |i| i + 1);
+            views.insert(at, HOOD_MODE.id);
+        }
+        views
+    }
+
+    /// The watched truck's Hood eye, when it is an Evolution vehicle.
+    pub fn hood_eye(&self) -> Option<[f64; 3]> {
+        self.hood_eyes.get(self.target).copied().flatten()
+    }
+
+    /// The trucks' Hood eyes (by race slot) for this race; a saved Hood view comes back when the player's has one.
+    pub fn set_hood_eyes(&mut self, eyes: Vec<Option<[f64; 3]>>, saved_view: Option<u32>) {
+        self.hood_eyes = eyes;
+        if saved_view == Some(HOOD_MODE.id) && self.hood_eye().is_some() {
+            self.view = HOOD_MODE.id;
+        }
     }
 
     /// The Camera key (or a number key's `shortcut`): the next view, or with Shift the one before. Returns the view's
@@ -212,7 +253,7 @@ impl CameraRig {
     /// The game's Camera key (K): the camera on the truck `way` from the one it is on, round the field (0x52cd90); not in
     /// the cockpit.
     pub fn step_truck(&mut self, way: i64, trucks: usize) {
-        if self.view == 0 || trucks == 0 {
+        if self.view == 0 || self.view == HOOD_MODE.id || trucks == 0 {
             return;
         }
         let n = trucks as i64;
@@ -274,14 +315,14 @@ impl CameraRig {
 
     /// The mouse moved: look round, on the views that are not the cockpit, BlimpCam or RaceCam.
     pub fn mouse_move(&mut self, dx: f64, dy: f64, buttons_held: bool) {
-        if self.view != 0 && self.view != 3 && self.view != 4 && crate::camera_look::looks_with(self.look.options, buttons_held) {
+        if self.view != 0 && self.view != 3 && self.view != 4 && self.view != HOOD_MODE.id && crate::camera_look::looks_with(self.look.options, buttons_held) {
             self.look.move_by(dx, dy);
         }
     }
 
     /// The wheel: zoom the view (not the cockpit).
     pub fn wheel(&mut self, delta_y: f64) {
-        if self.view != 0 && self.look.wheel(self.view, delta_y).is_some() {
+        if self.view != 0 && self.view != HOOD_MODE.id && self.look.wheel(self.view, delta_y).is_some() {
             self.kept_changed = true;
         }
     }
@@ -311,6 +352,17 @@ impl CameraRig {
             return CameraView {
                 position: [p.pos[0] + e[0], p.pos[1] + e[1], p.pos[2] + e[2]],
                 forward: mat_vec(&p.matrix, [t.sin(), 0.0, t.cos()]),
+                up: mat_vec(&p.matrix, [0.0, 1.0, 0.0]),
+                fov_deg: self.fov,
+            };
+        }
+        if self.view == HOOD_MODE.id {
+            // The Hood (4x42.exe 0x5f3920): rigid on the body, no lag, looking along it; the cockpit's eye for a truck
+            // without one (the camera stepped onto another truck).
+            let e = mat_vec(&p.matrix, self.hood_eye().unwrap_or(COCKPIT_EYE));
+            return CameraView {
+                position: [p.pos[0] + e[0], p.pos[1] + e[1], p.pos[2] + e[2]],
+                forward: mat_vec(&p.matrix, [0.0, 0.0, 1.0]),
                 up: mat_vec(&p.matrix, [0.0, 1.0, 0.0]),
                 fov_deg: self.fov,
             };
@@ -482,5 +534,35 @@ mod tests {
         assert!(fast > slow + 30.0, "Z mode's Inertia: {slow} to {fast} degrees");
         let (slow, fast) = (fov_at(15, true, 0.0), fov_at(15, true, 100.0));
         assert!((fast - slow).abs() < 1e-6, "EVO Inertia: {slow} to {fast} degrees");
+    }
+
+    #[test]
+    fn an_evo_vehicle_has_the_hood_view_after_the_cockpit() {
+        let mut rig = CameraRig::new(RigSettings { camera_system: "mtm2".into(), ..Default::default() }, Some(20));
+        assert_ne!(rig.view, 20, "no Hood without an Evolution vehicle");
+        assert!(!rig.view_list().contains(&20));
+        let head = [-1.1857, 3.14032, -0.12071];
+        rig.set_hood_eyes(vec![Some(crate::cameras::evo_hood_eye(head)), None], Some(20));
+        assert_eq!(rig.view, 20, "the saved Hood view comes back");
+        assert_eq!(&rig.view_list()[..3], &[0, 20, 1]);
+        assert_eq!(rig.view_name(), "Hood");
+        let flat = |_: f64, _: f64| 0.0;
+        let world = CameraWorld { height: &flat, straights: &[], centroid: None, surfaces: None };
+        let p = WatchedTruck { pos: [10.0, 0.0, 20.0], matrix: IDENTITY, yaw: 0.0, course: 0, speed: 0.0 };
+        let v = rig.frame(&p, ViewKeys::default(), 0.0, 0.016, &world);
+        assert!((v.position[0] - 10.0).abs() < 1e-9 && (v.position[1] - (3.14032 + 0.667)).abs() < 1e-9 && (v.position[2] - (20.0 - 0.12071 + 2.9)).abs() < 1e-9, "{:?}", v.position);
+        assert_eq!(v.forward, [0.0, 0.0, 1.0]);
+        rig.step_truck(1, 2);
+        assert_eq!(rig.target, 0, "the Hood stays on its truck, as the cockpit does");
+    }
+
+    #[test]
+    fn evo_names_the_hood_first_and_drops_it_without_one() {
+        let mut rig = CameraRig::new(RigSettings { camera_system: "evo".into(), ..Default::default() }, Some(20));
+        assert_eq!(rig.view, 16, "the default skips the Hood");
+        assert_eq!(rig.view_list(), [0, 15, 16, 17, 18]);
+        rig.set_hood_eyes(vec![Some(crate::cameras::evo_hood_eye([-1.1857, 3.14032, -0.12071]))], Some(20));
+        assert_eq!(rig.view, 20);
+        assert_eq!(rig.view_list(), [20, 0, 15, 16, 17, 18], "4x42.exe's order: Hood (mode 0) before the Cockpit");
     }
 }

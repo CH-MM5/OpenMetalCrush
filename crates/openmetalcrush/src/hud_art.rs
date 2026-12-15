@@ -82,14 +82,19 @@ impl HudArt {
 
 impl HudArt {
     /// Options' "OpenMTM2 font in-game" (race.js `useSystemFont(settings.systemFont)` before the race's fonts load,
-    /// bitmap-text.js `loadFont`): each bitmap font becomes OpenMTM2's own as tall as its line (14 without the sheet).
+    /// bitmap-text.js `loadFont`): each bitmap font becomes OpenMTM2's own (Russo One) as tall as its line. From
+    /// v0.8.0 a font the archives lack becomes it too, chosen or not, as tall as the retail sheet's line
+    /// (`STOCK_LINE_HEIGHT`): the free pack ships no bitmap font.
     pub fn with_system_font(mut self, on: bool) -> HudArt {
-        if on {
-            let swap = |f: &Option<Arc<Font>>| Some(Arc::new(Font::system(f.as_ref().map_or(14, |f| f.line_height))));
-            self.hud = swap(&self.hud);
-            self.message = swap(&self.message);
-            self.lcd = swap(&self.lcd);
-        }
+        use omc_ui::bitmap::font::stock_line_height;
+        let swap = |f: &mut Option<Arc<Font>>, stem: &str| {
+            if on || f.is_none() {
+                *f = Some(Arc::new(Font::system(f.as_ref().map_or_else(|| stock_line_height(stem), |f| f.line_height))));
+            }
+        };
+        swap(&mut self.hud, "FNT1_480");
+        swap(&mut self.message, "FNT2_480");
+        swap(&mut self.lcd, "FNTO_480");
         self
     }
 }

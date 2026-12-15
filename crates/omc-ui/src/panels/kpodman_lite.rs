@@ -17,9 +17,11 @@ use super::{PanelAction, PanelHost};
 use egui::text::{LayoutJob, TextFormat};
 use egui::{Align2, Color32, Context, Id, Ui};
 use omc_rules::kpodman_lite::{
-    add_entries, contains, dedupe, detect_conflicts, detect_game, entries_for_use, export_text, import_pod_ini, label, matches_filter, missing_required, mount_entry_for,
-    move_entry, path_key, pod_ini_text, read_pod_ini, remove_entries, required_reason, sanitize_folders, sanitize_pod_files, sort_entries, stock_entries, system_pods,
-    validate, Conflicts, GameKind, Label, PodContents, Preferences, SavedPodList, SystemPods, APP_NAME, KPODMAN_CREDIT, KPODMAN_VERSION, UNLIMITED_FOLDER_DEPTH,
+    add_entries, contains, dedupe, detect_conflicts, detect_game, entries_for_use, export_text,
+    import_pod_ini, label, matches_filter, missing_required, mount_entry_for, move_entry, path_key,
+    pod_ini_text, read_pod_ini, remove_entries, sanitize_folders, sanitize_pod_files, sort_entries,
+    stock_entries, system_pods, validate, Conflicts, GameKind, Label, PodContents, Preferences,
+    SavedPodList, SystemPods, APP_NAME, KPODMAN_CREDIT, KPODMAN_VERSION, UNLIMITED_FOLDER_DEPTH,
 };
 use omc_rules::mounts::Mounts;
 use omc_rules::strings::Strings;
@@ -51,11 +53,13 @@ pub trait KpodmanHost {
     fn kl_now(&self) -> String;
 }
 
-/// One row: its path, its label, whether OMC needs it.
+/// One row: its path, its label, whether OMC needs it (in the mounted list: it holds files the game needs that no
+/// other mounted archive holds, `omc_rules::mounts::needed_archives`).
 #[derive(Debug, Clone)]
 struct Row {
     path: String,
     label: Label,
+    needed: bool,
 }
 
 /// A list's selection: the selected paths' keys and the row the last click was on.
@@ -217,6 +221,41 @@ impl KpodmanLite {
         c
     }
 
+    /// The files the game needs that an entry's archive holds, as read (`PodContents::required_files`).
+    fn required_files_of(&self) -> impl Fn(&str) -> Vec<String> + '_ {
+        |p: &str| {
+            self.contents
+                .get(&path_key(p))
+                .and_then(|c| c.as_ref())
+                .map(|c| c.required_files.clone())
+                .unwrap_or_default()
+        }
+    }
+
+    /// The mounted rows marked as needed, by what the archives hold.
+    fn mark_needed(&mut self) {
+        let archives: Vec<Vec<String>> = self
+            .mounted
+            .iter()
+            .map(|e| (self.required_files_of())(e))
+            .collect();
+        let needed = omc_rules::mounts::needed_archives(&archives);
+        for row in &mut self.mounted_rows {
+            row.needed = self
+                .mounted
+                .iter()
+                .position(|e| path_key(e) == path_key(&row.path))
+                .is_some_and(|i| needed[i]);
+        }
+    }
+
+    /// Whether a mounted entry cannot be taken out (`mark_needed`).
+    fn is_needed(&self, path: &str) -> bool {
+        self.mounted_rows
+            .iter()
+            .any(|r| r.needed && path_key(&r.path) == path_key(path))
+    }
+
     /// Rows for `entries`, the conflicts among them when `with_conflicts` (only where archives collide: a mount list).
     fn rows_for(&mut self, host: &mut dyn PanelHost, entries: &[String], with_conflicts: bool) -> (Vec<Row>, Conflicts) {
         let found: Vec<(String, Option<PodContents>)> = entries.iter().map(|e| (e.clone(), self.contents_of(host, e))).collect();
@@ -226,7 +265,14 @@ impl KpodmanLite {
             Conflicts::default()
         };
         let system = self.system();
-        let rows = found.iter().map(|(p, c)| Row { path: p.clone(), label: label(p, c.as_ref(), system.is_system(p), conflicts.for_pod(p)) }).collect();
+        let rows = found
+            .iter()
+            .map(|(p, c)| Row {
+                path: p.clone(),
+                label: label(p, c.as_ref(), system.is_system(p), conflicts.for_pod(p)),
+                needed: false,
+            })
+            .collect();
         (rows, conflicts)
     }
 
@@ -238,6 +284,7 @@ impl KpodmanLite {
         let (rows, conflicts) = self.rows_for(host, &mounted, true);
         self.mounted_rows = rows;
         self.conflicts = conflicts;
+        self.mark_needed();
         let available = self.available.clone();
         self.available_rows = self.rows_for(host, &available, false).0;
         self.lists_relabel(host);
@@ -255,6 +302,7 @@ impl KpodmanLite {
         let (rows, conflicts) = self.rows_for(host, &mounted, true);
         self.mounted_rows = rows;
         self.conflicts = conflicts;
+        self.mark_needed();
         self.available_rows = self.rows_for(host, &available, false).0;
         self.lists_relabel(host);
     }
@@ -280,9 +328,9 @@ impl KpodmanLite {
         if picked.is_empty() {
             return;
         }
-        let (entries, kept) = remove_entries(&self.mounted, &picked);
+        let (entries, kept) = remove_entries(&self.mounted, &picked, &self.required_files_of());
         self.status = match kept.first() {
-            Some(k) => why_required(t, k).unwrap_or_default(),
+            Some(k) => why_required(t, k, true).unwrap_or_default(),
             None => String::new(),
         };
         self.mounted_sel.keys.retain(|k| kept.iter().any(|p| path_key(p) == *k));
@@ -334,9 +382,9 @@ impl KpodmanLite {
 
     /// Save: `pod.ini.bak`, then `pod.ini`, then the archives mounted again as Reload POD.INI mounts them.
     fn save(&mut self, t: &Tr, host: &mut dyn PanelHost) {
-        let lacking = missing_required(&self.mounted);
+        let lacking = missing_required(&self.mounted, &self.required_files_of());
         if !lacking.is_empty() {
-            self.dialog = Some(Dialog::Info { text: t.a("OpenMTM2 needs <<1>> to run. Add them to the mounted PODs before saving.", &[&lacking.join(", ")]), close: false });
+            self.dialog = Some(Dialog::Info { text: t.a("The mounted PODs lack files the game needs to run (<<1>>). Add PODs holding them before saving.", &[&lacking.join(", ")]), close: false });
             return;
         }
         let text = pod_ini_text(&self.mounted);
@@ -487,13 +535,19 @@ impl KpodmanLite {
             1 => {
                 ui.add_space(body_h * 0.25);
                 let picked = self.mounted_sel.paths(&self.mounted_rows);
-                let removable = picked.iter().any(|p| required_reason(p).is_none());
+                let removable = picked.iter().any(|p| !self.is_needed(p));
                 let wide = egui::vec2(button_w - 8.0, 24.0);
                 if ui.add_enabled(!self.available_sel.keys.is_empty(), egui::Button::new(t.s("<< Add")).min_size(wide)).clicked() {
                     act = Some("add");
                 }
-                let remove = ui.add_enabled(removable, egui::Button::new(t.s("Remove >>")).min_size(wide));
-                let remove = match picked.iter().find_map(|p| why_required(t, p)) {
+                let remove = ui.add_enabled(
+                    removable,
+                    egui::Button::new(t.s("Remove >>")).min_size(wide),
+                );
+                let remove = match picked
+                    .iter()
+                    .find_map(|p| why_required(t, p, self.is_needed(p)))
+                {
                     Some(why) if !removable => remove.on_disabled_hover_text(why),
                     _ => remove,
                 };
@@ -526,7 +580,11 @@ impl KpodmanLite {
             Some("add") => self.add_selected(t, host),
             Some("remove") => {
                 let picked = self.mounted_sel.paths(&self.mounted_rows);
-                if let Some(why) = picked.iter().find_map(|p| why_required(t, p)).filter(|_| picked.iter().all(|p| required_reason(p).is_some())) {
+                if let Some(why) = picked
+                    .iter()
+                    .find_map(|p| why_required(t, p, self.is_needed(p)))
+                    .filter(|_| picked.iter().all(|p| self.is_needed(p)))
+                {
                     self.status = why;
                 } else {
                     self.remove_selected(t, host);
@@ -1108,9 +1166,14 @@ impl KpodmanLite {
     }
 }
 
-/// Why an archive cannot be taken out, in the table in force: OMC needs it (`required_reason`).
-fn why_required(t: &Tr, path: &str) -> Option<String> {
-    required_reason(path).map(|_| t.a("<<1>> is needed to run OpenMTM2 and cannot be removed.", &[&omc_rules::mounts::pod_file_name(path)]))
+/// Why an archive cannot be taken out, in the table in force: OMC needs what it holds (`Row::needed`).
+fn why_required(t: &Tr, path: &str, needed: bool) -> Option<String> {
+    needed.then(|| {
+        t.a(
+            "<<1>> is needed to run OpenMTM2 and cannot be removed.",
+            &[&omc_rules::mounts::pod_file_name(path)],
+        )
+    })
 }
 
 fn kl_exists(kl: &dyn KpodmanHost, root: &Path, entry: &str) -> bool {
@@ -1185,7 +1248,7 @@ fn pod_list(ui: &mut Ui, id: &str, rows: &[Row], filter: &str, sel: &mut Sel, t:
                 let on = sel.has(&row.path);
                 let r = ui
                     .add(egui::Button::selectable(on, egui::WidgetText::from(row_job(ui, row, t, on))).wrap_mode(egui::TextWrapMode::Extend))
-                    .on_hover_text(match why_required(t, &row.path) {
+                    .on_hover_text(match why_required(t, &row.path, row.needed) {
                         Some(why) => format!("{}\n{}", row.path, why),
                         None => row.path.clone(),
                     });
@@ -1337,10 +1400,16 @@ mod tests {
         PodContents { tracks: tracks.iter().map(|s| s.to_string()).collect(), track_titles: tracks.iter().map(|s| format!("{s}.SIT")).collect(), ..Default::default() }
     }
 
+    fn every_required_file() -> PodContents {
+        let required_files = omc_rules::mounts::REQUIRED_ROLES.iter().flat_map(|(_, f)| f.iter().map(|p| p.replace(".*", ".WAV").replace('*', "X"))).collect();
+        PodContents { required_files, ..Default::default() }
+    }
+
     fn host() -> Host {
         Host {
             pod_ini: Some("2\r\nui.pod\r\na.pod\r\n".into()),
-            files: vec![("ui.pod".into(), PodContents::default()), ("a.pod".into(), c(&["DEMO"])), ("b.pod".into(), c(&["DEMO"]))],
+            // ui.pod holds every file the game needs (`REQUIRED_ROLES`), whatever its name.
+            files: vec![("ui.pod".into(), every_required_file()), ("a.pod".into(), c(&["DEMO"])), ("b.pod".into(), c(&["DEMO"]))],
             ..Default::default()
         }
     }
@@ -1397,10 +1466,10 @@ mod tests {
         let mut k = opened(&mut h);
         k.available_sel.keys = vec!["b.pod".into()];
         k.add_selected(&t, &mut h);
-        // Every required archive (the stand-in folder's ui.pod is the only one checked by name).
-        k.mounted = vec!["startup.pod".into(), "music.pod".into(), "sound.pod".into(), "cockpit.pod".into(), "truck2.pod".into(), "ui.pod".into(), "b.pod".into()];
+        // The files the game needs are there (all in ui.pod), whatever the archives' names.
+        k.mounted = vec!["startup.pod".into(), "ui.pod".into(), "b.pod".into()];
         k.save(&t, &mut h);
-        assert_eq!(h.written.borrow()[0].1, "7\r\nstartup.pod\r\nmusic.pod\r\nsound.pod\r\ncockpit.pod\r\ntruck2.pod\r\nui.pod\r\nb.pod\r\n");
+        assert_eq!(h.written.borrow()[0].1, "3\r\nstartup.pod\r\nui.pod\r\nb.pod\r\n");
         let Some(Dialog::Info { text, close: true }) = &k.dialog else { panic!("{:?}", k.dialog) };
         assert!(text.contains("pod.ini.bak") && text.contains("Mounted again") && text.contains("B.POD"), "{text}");
         assert!(matches!(&k.out[0], PanelAction::SetMounts(m) if m.unmounted.is_empty() && m.order[0] == "install:STARTUP.POD"));

@@ -1,7 +1,8 @@
 //! The menus' text in the system's fonts, as OpenMTM2's page writes it (`styles/base.css`, `styles/screens.css`): the
 //! body in `"Trebuchet MS", "Segoe UI", system-ui, sans-serif`, the stage's buttons and labels in `Arial, sans-serif`,
-//! and the screen titles in `"League Spartan", "Arial Black", Arial, sans-serif`. League Spartan is built in, as
-//! OpenMTM2 serves its own copy; the others are read from the system where they are installed. A family that is missing
+//! and the screen titles in `"League Spartan", "Arial Black", Arial, sans-serif`; the in-game text, with "OpenMTM2 font
+//! in-game" or when the archives hold no bitmap font, in `"Russo One", "Trebuchet MS", ...` (render/bitmap-text.js
+//! `OMTM2_FONT`, v0.8.0). League Spartan and Russo One are built in, as OpenMTM2 serves its own copies; the others are read from the system where they are installed. A family that is missing
 //! falls through its list as the browser's does, and a face the family lacks is synthesised as the browser does (a
 //! slanted or thickened regular).
 //!
@@ -26,6 +27,9 @@ pub enum Family {
     Arial,
     /// `"League Spartan", "Arial Black", Arial, sans-serif` (base.css `--font-heading`).
     Heading,
+    /// `"Russo One", "Trebuchet MS", "Segoe UI", system-ui, sans-serif` (render/bitmap-text.js `OMTM2_FONT`): the
+    /// in-game text in OpenMTM2's own font.
+    Game,
 }
 
 /// A CSS font: family, size in stage pixels, weight, style and letter-spacing.
@@ -101,6 +105,9 @@ const LEAGUE_SPARTAN: Entry = Entry {
     wght: true,
     embedded: &[include_bytes!("../../../../assets/fonts/league-spartan-latin.ttf"), include_bytes!("../../../../assets/fonts/league-spartan-latin-ext.ttf")],
 };
+/// Russo One (SIL OFL 1.1, `assets/fonts/russo-one-OFL.txt`): OpenMTM2's in-game font, one static regular face, built
+/// in (base.css `@font-face`); bold is synthesised as the browser does.
+const RUSSO_ONE: Entry = Entry { files: [&[], &[], &[], &[]], heavy: false, wght: false, embedded: &[include_bytes!("../../../../assets/fonts/russo-one.ttf")] };
 /// The generic `sans-serif` where the named families are all missing.
 const SANS_SERIF: Entry = Entry {
     files: [
@@ -119,6 +126,7 @@ fn stack(family: Family) -> &'static [Entry] {
         Family::Body => &[TREBUCHET, SEGOE_UI, SYSTEM_UI, SANS_SERIF],
         Family::Arial => &[ARIAL, SANS_SERIF],
         Family::Heading => &[LEAGUE_SPARTAN, ARIAL_BLACK, ARIAL, SANS_SERIF],
+        Family::Game => &[RUSSO_ONE, TREBUCHET, SEGOE_UI, SYSTEM_UI, SANS_SERIF],
     }
 }
 
@@ -308,16 +316,18 @@ impl SystemFonts {
             })
         };
         let mut picks = HashMap::new();
-        for family in [Family::Body, Family::Arial, Family::Heading] {
+        for family in [Family::Body, Family::Arial, Family::Heading, Family::Game] {
             for weight in WEIGHTS {
                 for italic in [false, true] {
                     let bold = weight >= 600;
                     let mut chain = Vec::new();
                     for entry in stack(family) {
-                        // A built-in variable family: each file at the weight, slanted when italic is asked.
+                        // A built-in family: a variable one's files at the weight, a static one's thickened for bold;
+                        // slanted when italic is asked.
                         for (i, bytes) in entry.embedded.iter().enumerate() {
-                            if let Some(face) = face_of(PathBuf::from(format!("embedded:{family:?}:{i}")), Some(weight as f32), Some(bytes)) {
-                                chain.push(Pick { face, fake_bold: false, fake_italic: italic });
+                            let wght = entry.wght.then_some(weight as f32);
+                            if let Some(face) = face_of(PathBuf::from(format!("embedded:{family:?}:{i}")), wght, Some(bytes)) {
+                                chain.push(Pick { face, fake_bold: bold && !entry.wght && !entry.heavy, fake_italic: italic });
                             }
                         }
                         let find = |slot: usize| entry.files[slot].iter().find_map(|n| files.get(*n)).cloned();

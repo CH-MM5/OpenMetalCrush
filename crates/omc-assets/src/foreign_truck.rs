@@ -289,17 +289,32 @@ fn evo_truck(view: &PodSet, file: &str, game: &str) -> Option<BuiltTruck> {
     }
     missing.sort();
     Some(BuiltTruck {
-        sim: TruckSim {
-            anchors: anchors.clone(),
-            scrape_points: manifest.scrape_points.iter().map(xyz).collect(),
-            tire: tire_ft,
-            evo_spec: Some(spec),
-            rest_hubs: None,
+        sim: TruckSim { anchors: anchors.clone(), scrape_points: manifest.scrape_points.iter().map(xyz).collect(), tire: tire_ft, evo_spec: Some(spec), rest_hubs: None, game: Some(game.into()) },
+        render: TruckRender {
+            file: String::new(),
+            name: manifest.truck_name.clone(),
             game: Some(game.into()),
+            parts,
+            anchors,
+            tire_lift: None,
+            missing,
+            lights,
+            driver_head: Some(evo_driver_head(&manifest)),
+            ..Default::default()
         },
-        render: TruckRender { file: String::new(), name: manifest.truck_name.clone(), game: Some(game.into()), parts, anchors, tire_lift: None, missing, lights, ..Default::default() },
         textures,
     })
+}
+
+/// An Evolution vehicle's driver's head: its TRK's `driverHead.initBPos` (TRK version 4 and later, the Blazer's
+/// (-1.25, 3.3, -0.05)), the same body frame as its wheel anchors; else 3 ft over the origin
+/// (`omc_rules::cameras::EVO_DEFAULT_HEAD`).
+fn evo_driver_head(manifest: &openphotex::evo::trk::EvoTrk) -> [f64; 3] {
+    use openphotex::evo::trk::EvoTrkSpec;
+    match manifest.specs.get("driverHead.initBPos") {
+        Some(EvoTrkSpec::Numbers(n)) if n.len() == 3 && n.iter().all(|v| v.is_finite()) => [n[0], n[1], n[2]],
+        _ => omc_rules::cameras::EVO_DEFAULT_HEAD,
+    }
 }
 
 /// The body with the driver's helmet in it at `at` (`withHelmet`).

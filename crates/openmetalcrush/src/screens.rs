@@ -86,6 +86,9 @@ impl Art for ArtCache {
     fn track_picture(&mut self, stem: &str) -> Option<Image> {
         self.image(format!("track:{}", stem.to_uppercase()), |v| ui_art::track_picture(v, stem))
     }
+    fn evo_track_picture(&mut self, game: &str, stem: &str) -> Option<Image> {
+        self.image(format!("evo:{}:{}", game.to_uppercase(), stem.to_uppercase()), |v| ui_art::evo_track_picture(v, game, stem))
+    }
     fn ui_text(&mut self, name: &str) -> Option<String> {
         self.text(format!("ui:{name}"), |v| ui_art::ui_text(v, name))
     }
@@ -398,6 +401,11 @@ impl Game {
                 drag_weekend: None,
                 dirty: Default::default(),
             });
+            // A dev switch for the hidden menu pictures (`OMC_SHOT_TRUCK=<file>` with `--menu ... --shot`): the driver's
+            // truck for this run only, never saved (the profiles are not marked changed).
+            if let (Some(t), Some(d)) = (std::env::var("OMC_SHOT_TRUCK").ok(), self.data.as_mut()) {
+                d.profiles.current_driver_mut().last_truck = Some(t);
+            }
         }
         self.art = Some(ArtCache::new(vfs.clone()));
         self.net.borrow_mut().set_archives(Some(vfs.clone()));
@@ -466,6 +474,8 @@ impl Game {
             race_config: &mut self.race_config,
             results: self.results.as_ref(),
             product: (crate::product::NAME, crate::product::VERSION),
+            build: crate::product::BUILD,
+            fullscreen: self.window.as_ref().is_some_and(|w| w.fullscreen().is_some()),
             exe_version: exe.as_deref(),
             preview: None,
             preview_second: None,
@@ -581,7 +591,16 @@ impl Game {
         let css_px = self.window.as_ref().map(|w| w.scale_factor() as f32).unwrap_or(1.0);
         let map = StageMap::fit(w as f32, h as f32).with_css_px(css_px);
         let mut out = DrawList::default();
-        let fonts = self.fonts.clone();
+        let mut fonts = self.fonts.clone();
+        // The loading board in OpenMTM2's own font with "OpenMTM2 font in-game", or when the archives lack FNT1_480
+        // (bitmap-text.js `loadFont`, as the race's HUD: `HudArt::with_system_font`).
+        if matches!(self.phase, Phase::Loading(_)) {
+            let system = self.panels.as_ref().is_some_and(|p| p.settings.system_font);
+            if system || fonts.body.is_none() {
+                let line = fonts.body.as_ref().map_or_else(|| omc_ui::bitmap::font::stock_line_height("FNT1_480"), |f| f.line_height);
+                fonts.body = Some(omc_ui::bitmap::font::Font::system(line));
+            }
+        }
         let mut actions = Vec::new();
         let mut preview = None;
         let blocked = self.panels.as_ref().is_some_and(|p| p.blocks_game_input());
@@ -636,7 +655,11 @@ impl Game {
         {
             let size = window.inner_size();
             let system = self.panels.as_ref().is_some_and(|p| p.settings.system_font);
-            let font = self.fonts.body.as_ref().map(|f| if system { omc_ui::bitmap::font::Font::system(f.line_height) } else { f.clone() });
+            // A missing FNT1_480 (the free pack) writes it in OpenMTM2's own font too, at the retail line (v0.8.0).
+            let font = Some(match self.fonts.body.as_ref() {
+                Some(f) if !system => f.clone(),
+                f => omc_ui::bitmap::font::Font::system(f.map_or_else(|| omc_ui::bitmap::font::stock_line_height("FNT1_480"), |f| f.line_height)),
+            });
             crate::hud_draw::watermark(&mut mark, [size.width as f64, size.height as f64], window.scale_factor(), font.as_ref(), 0.0);
         }
         let panel_actions = {
@@ -740,12 +763,27 @@ impl Game {
     fn menu_action(&mut self, a: MenuAction, event_loop: &ActiveEventLoop) {
         match a {
             MenuAction::StartRace(req) => self.start_loading(req),
+            MenuAction::ToggleFullscreen => {
+                if let Some(w) = &self.window {
+                    w.set_fullscreen(if w.fullscreen().is_some() { None } else { Some(winit::window::Fullscreen::Borderless(None)) });
+                }
+            }
+            MenuAction::OpenPodManager => {
+                let (Some(panels), Some(window), Some(renderer)) = (self.panels.as_mut(), self.window.as_ref(), self.renderer.as_ref()) else {
+                    return;
+                };
+                let adapter = renderer.adapter_name().to_string();
+                let settings = panels.settings.clone();
+                if let Some(ui) = panels.ui.as_mut() {
+                    ui.open_named(window, &mut self.pads, &adapter, &settings, "pod-manager");
+                }
+            }
             MenuAction::OpenOptions => {
                 let (Some(panels), Some(window), Some(renderer)) = (self.panels.as_mut(), self.window.as_ref(), self.renderer.as_ref()) else { return };
                 let adapter = renderer.adapter_name().to_string();
                 let settings = panels.settings.clone();
                 if let Some(ui) = panels.ui.as_mut() {
-                    ui.open_options(window, &mut self.pads, &adapter, &settings, None, None);
+                    ui.open_options(window, &mut self.pads, &adapter, &settings, None, None, false);
                 }
             }
             MenuAction::OpenExtensionOptions(id) => {
@@ -753,7 +791,7 @@ impl Game {
                 let adapter = renderer.adapter_name().to_string();
                 let settings = panels.settings.clone();
                 if let Some(ui) = panels.ui.as_mut() {
-                    ui.open_options(window, &mut self.pads, &adapter, &settings, Some("Extensions"), Some(&id));
+                    ui.open_options(window, &mut self.pads, &adapter, &settings, Some("Extensions"), Some(&id), false);
                 }
             }
             MenuAction::OpenUrl(url) => open_url(&url),

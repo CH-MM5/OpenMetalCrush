@@ -70,6 +70,16 @@ pub fn frame_light(scene: &LightScene, natural: bool, level_sun: Vec3, light: &L
     }
 }
 
+/// The track's own light tint on a frame's lights (weather-scene.js `applyLight`: `sun.color.multiply(tint)`, the
+/// hemisphere light's `color` and `groundColor`, or the ambient light's): each light's colour times `tint`.
+pub fn tint_light(light: &mut FrameLight, tint: [f32; 3]) {
+    for k in 0..3 {
+        light.sun_light[k] *= tint[k];
+        light.sky[k] *= tint[k];
+        light.ground[k] *= tint[k];
+    }
+}
+
 /// What paint mirrors this frame (`createGloss` `update`): the sky's colours overhead and at the horizon, the ground's
 /// as bright as the weather leaves it, the sun's light, and how much more everything shines wet (Rain).
 #[derive(Debug, Clone, Copy, PartialEq)]

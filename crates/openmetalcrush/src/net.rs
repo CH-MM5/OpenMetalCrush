@@ -435,8 +435,20 @@ pub fn now_ms() -> f64 {
 }
 
 impl Net {
+    /// `OMC_SHOT_NET_CLASSIC` (a dev switch for the hidden menu pictures) opens Multiplayer on Classic TCP/IP.
     pub fn new(vfs: Option<PodSet>) -> Net {
-        Net { stats: NetStats::default(), game: None, rooms: None, classic: None, ops: Vec::new(), view: NetView::default(), out: Vec::new(), sums: TrackSums::new(vfs), pending_invite: None, listing_after_connect: false }
+        Net {
+            stats: NetStats::default(),
+            game: None,
+            rooms: None,
+            classic: None,
+            ops: Vec::new(),
+            view: NetView { classic_view: std::env::var_os("OMC_SHOT_NET_CLASSIC").is_some(), ..NetView::default() },
+            out: Vec::new(),
+            sums: TrackSums::new(vfs),
+            pending_invite: None,
+            listing_after_connect: false,
+        }
     }
 
     /// The archives changed (the POD manager): the checksums are worked out again.

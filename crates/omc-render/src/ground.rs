@@ -1210,7 +1210,7 @@ mod tests {
         assert_eq!(out.indices, vec![0, 1, 2, 2, 1, 3, 4, 5, 6, 6, 5, 7]);
         assert_eq!(chunks.iter().map(|c| (c.row, c.col, c.first_index, c.index_count)).collect::<Vec<_>>(), vec![(0, 0, 0, 6), (1, 2, 6, 6)]);
         assert_eq!((chunks[1].low, chunks[1].high), (7.0, 12.0));
-        let two = crate::scene::SceneMesh { parts: vec![mesh.parts[0].clone(), mesh.parts[0].clone()], ..mesh };
+        let two = crate::scene::SceneMesh { parts: vec![mesh.parts[0], mesh.parts[0]], ..mesh };
         assert!(chunk_plain(&two).is_none());
     }
 

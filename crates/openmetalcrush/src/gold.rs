@@ -69,6 +69,9 @@ pub struct Gold {
     z_cameras: bool,
     typed: String,
     down: HashSet<String>,
+    /// Shift as every key event reports it (`shiftKey`, v0.8.0): a Shift whose own key-down never arrived (pressed
+    /// before the window had the focus, or remapped by the system) still makes slew mode fast.
+    shift_key: bool,
     hold_way: f64,
     held_for: f64,
     /// The pad's D-pad zoom held (`padZoom`): -1 out, +1 in, 0 none; and for how long.
@@ -90,7 +93,24 @@ impl Gold {
     /// `saved_zoom`: the option's zoom kept from the last race (`settings.zModeZoom`).
     pub fn new(z_cameras: bool, saved_zoom: f64) -> Gold {
         let zoom_value = if z_cameras { kept_zoom(saved_zoom).unwrap_or(ZOOM_ONE) } else { ZOOM_ONE };
-        Gold { gold: false, fps: false, slew: false, autopilot: 0, z_mode: false, zoom_value, z_cameras, typed: String::new(), down: HashSet::new(), hold_way: 0.0, held_for: 0.0, pad_way: 0.0, pad_for: 0.0, frame_s: 1.0 / 60.0, shots: 0 }
+        Gold {
+            gold: false,
+            fps: false,
+            slew: false,
+            autopilot: 0,
+            z_mode: false,
+            zoom_value,
+            z_cameras,
+            typed: String::new(),
+            down: HashSet::new(),
+            shift_key: false,
+            hold_way: 0.0,
+            held_for: 0.0,
+            pad_way: 0.0,
+            pad_for: 0.0,
+            frame_s: 1.0 / 60.0,
+            shots: 0,
+        }
     }
 
     /// The view's zoom factor (`camera.zoom`).
@@ -142,6 +162,7 @@ impl Gold {
         let (weather, weather_mask) = weather;
         let mut out = GoldKey::default();
         self.down.insert(code.to_string());
+        self.shift_key = shift;
         if repeat {
             out.taken = self.hold_way != 0.0 && (is_zoom_out(code) || is_zoom_in(code));
             return out;
@@ -252,8 +273,9 @@ impl Gold {
         out
     }
 
-    pub fn key_up(&mut self, code: &str) {
+    pub fn key_up(&mut self, code: &str, shift: bool) {
         self.down.remove(code);
+        self.shift_key = shift;
         if (self.hold_way < 0.0 && is_zoom_out(code)) || (self.hold_way > 0.0 && is_zoom_in(code)) || code.starts_with("Shift") {
             self.hold_way = 0.0;
         }
@@ -268,7 +290,7 @@ impl Gold {
         let axis = |plus: &str, minus: &str| (d(plus) as i32 - d(minus) as i32) as f64;
         Some(Slew {
             truck: Some(truck),
-            fast: d("ShiftLeft") || d("ShiftRight"),
+            fast: self.shift_key || d("ShiftLeft") || d("ShiftRight"),
             forward: axis("ArrowUp", "ArrowDown"),
             right: axis("ArrowRight", "ArrowLeft"),
             up: axis("KeyQ", "KeyA"),
@@ -367,7 +389,7 @@ mod tests {
         let mut last = GoldKey::default();
         for c in word.chars() {
             last = g.key_down(&format!("Key{c}"), false, false, false, (0, None), ask);
-            g.key_up(&format!("Key{c}"));
+            g.key_up(&format!("Key{c}"), false);
         }
         last
     }

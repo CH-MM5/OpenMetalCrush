@@ -22,7 +22,7 @@ use serde_json::{Map, Value};
 use std::collections::BTreeMap;
 
 /// The settings' format, stored with them and with an export (`SETTINGS_VERSION`).
-pub const SETTINGS_VERSION: u32 = 16;
+pub const SETTINGS_VERSION: u32 = 17;
 /// The format name an exported options file carries (`OPTIONS_FILE_FORMAT`).
 pub const OPTIONS_FILE_FORMAT: &str = "openmtm2-options";
 
@@ -71,8 +71,8 @@ crate::choice_enum! {
     pub enum CprSkill { Rookie = "rookie", Intermediate = "intermediate", Professional = "professional" }
 }
 crate::choice_enum! {
-    /// OMC only (user, 2026-11-29; not in OpenMTM2): the graphics API on Windows. Auto is Direct3D 12, then Vulkan
-    /// where it fails; a pick falls back to the other when the driver cannot open it. macOS always runs Metal.
+    /// OMC only (user, 2026-11-29; not in OpenMTM2): the graphics API on Windows. Auto is Vulkan (user 2026-12-10), then
+    /// Direct3D 12 where it fails; a pick falls back to the other when the driver cannot open it. macOS always runs Metal.
     pub enum GraphicsApi { Auto = "auto", Dx12 = "dx12", Vulkan = "vulkan" }
 }
 crate::choice_enum! {
@@ -459,6 +459,8 @@ pub struct Settings {
     pub open_map_zoom: f64,
     pub names: u32,
     pub name_transparency: f64,
+    /// Every in-game text in OpenMTM2's own font (Russo One) instead of an installed game's bitmap fonts; on by default
+    /// from v0.8.0 (settings version 17), off in the classic presets.
     pub system_font: bool,
     /// OMC only (user, 2026-12-03; not in OpenMTM2): the race HUD's text size, percent (`options_lists::hud_text_scale`):
     /// the timing board, the gauges' figures, the drive mode and the loading board. The version mark keeps its size.
@@ -679,7 +681,7 @@ impl Default for Settings {
             open_map_zoom: 2.0,
             names: 0,
             name_transparency: 0.5,
-            system_font: false,
+            system_font: true,
             hud_text_size: 100,
             solo_chat: true,
             caption_bar: false,
@@ -885,6 +887,10 @@ pub fn migrate_map(stored: &mut Map<String, Value>) {
     if !at_least(stored, 16.0) {
         stored.insert("cp4Waterfalls".into(), true.into());
     }
+    // Version 17 draws the in-game text in OpenMTM2's own font (Russo One) over any installed game's bitmap fonts.
+    if !at_least(stored, 17.0) {
+        stored.insert("systemFont".into(), true.into());
+    }
     stored.insert("version".into(), SETTINGS_VERSION.into());
     stored.remove("showHiddenTrucks");
     stored.remove("mtm1TerrainOverlap");
@@ -1065,6 +1071,7 @@ pub fn apply_mtm1_classic(s: &mut Settings) {
     s.caption_bar = true;
     s.map_style = MapStyle::Classic;
     s.name_transparency = 0.0;
+    s.system_font = false;
 }
 
 /// Every MTM1 choice off (`NO_MTM1`).
@@ -1106,6 +1113,7 @@ pub fn apply_mtm2_classic(s: &mut Settings) {
     s.caption_bar = true;
     s.map_style = MapStyle::Classic;
     s.name_transparency = 0.0;
+    s.system_font = false;
 }
 
 /// The "OpenMTM2 preset" (Options, Advanced, and Setup's Enhanced graphics; `applyOpenMtm2`): the port's own picture.
@@ -1144,6 +1152,7 @@ pub fn apply_open_mtm2(s: &mut Settings) {
     s.solo_chat = true;
     s.map_style = MapStyle::Openmtm2;
     s.name_transparency = 0.5;
+    s.system_font = true;
 }
 
 /// The settings the OpenMTM2 preset writes (`ENHANCED_KEYS`), as JSON keys.
@@ -1407,10 +1416,21 @@ mod tests {
     }
 
     #[test]
+    fn version_17_turns_the_game_font_on() {
+        assert!(load(json!({ "version": 16, "systemFont": false })).system_font);
+        assert!(!load(json!({ "version": 17, "systemFont": false })).system_font);
+        let mut s = Settings::default();
+        apply_mtm2_classic(&mut s);
+        assert!(!s.system_font);
+        apply_open_mtm2(&mut s);
+        assert!(s.system_font);
+    }
+
+    #[test]
     fn the_map_and_the_names_by_preset() {
         let d = Settings::default();
         assert_eq!(d.map_transparency, 0.5);
-        assert!(!d.system_font && !d.caption_bar && d.solo_chat);
+        assert!(d.system_font && !d.caption_bar && d.solo_chat);
         assert_eq!(d.map_style, MapStyle::Openmtm2);
         assert_eq!(d.name_transparency, 0.5);
         assert_eq!((d.open_map_mode, d.open_map_zoom), (1, 2.0));

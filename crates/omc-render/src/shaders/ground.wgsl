@@ -550,9 +550,10 @@ fn fs_main(in: VertexOut, @builtin(front_facing) front: bool) -> @location(0) ve
         smooth_n = true;
     }
 #endif
-    // The classic look's unlit ground, as bright as the weather's light lets it (weather-scene.js `applyLight`, bit 26).
+    // The classic look's unlit ground, as bright as the weather's light lets it, in the track's own light tint
+    // (weather-scene.js `applyLight`, bit 26).
     if shaded {
-        rgb *= view.light.w;
+        rgb *= view.light.w * view.tint.rgb;
     }
     if lit {
         // Lit as world.wgsl lights a smooth surface: the normal turned with the face drawn.
