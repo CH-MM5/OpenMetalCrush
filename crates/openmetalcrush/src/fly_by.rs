@@ -55,6 +55,7 @@ pub fn build(vfs: &PodSet, settings: &Settings, track: &omc_rules::catalog::Cata
         evo_life: settings.evo_life,
         droplets: settings.cp4_waterfall_droplets,
         race_line: settings.race_line,
+        center_billboards: settings.center_billboards,
         original_backdrops: settings.original_backdrops,
         system_font: settings.system_font,
     };

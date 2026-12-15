@@ -153,4 +153,44 @@ mod tests {
         snap(&mut render, &[b]);
         assert_eq!(render.objects[0].matrix, original);
     }
+
+    #[test]
+    fn reject_distant_elevated_moving_and_modeled_boxes() {
+        let (mut render, b) = scene();
+        let original = render.objects.clone();
+        for other in [
+            CollisionBox { position_ft: [7., 5., 4.], ..b.clone() },
+            CollisionBox { position_ft: [1., 11., 4.], ..b.clone() },
+            CollisionBox { bvel: Some([1., 0., 0.]), ..b.clone() },
+            CollisionBox { model_name: "POST.BIN".into(), ..b.clone() },
+            CollisionBox { size_ft: Some([8., 2., 10.]), ..b.clone() },
+        ] {
+            snap(&mut render, &[other]);
+            assert_eq!(render.objects, original);
+        }
+    }
+
+    #[test]
+    fn anonymous_addon_tree_and_duplicate_share_one_trunk() {
+        use crate::render_data::{ArtSource, ModelMesh, Texture};
+        let (mut render, b) = scene();
+        let m = &mut render.models[0];
+        m.name = "XYZ001.BIN".into();
+        m.meshes.push(ModelMesh { texture: Some(0), uvs: vec![0., 0., 1., 1., 1., 0.], ..Default::default() });
+        let mut rgba = vec![0; 64 * 64 * 4];
+        for y in 0..64 {
+            for x in 0..64 {
+                let visible = if y < 50 { (8..28).contains(&x) || (32..56).contains(&x) } else { (29..35).contains(&x) };
+                if visible { rgba[(y * 64 + x) * 4 + 3] = 255; }
+            }
+        }
+        render.textures.push(Texture {
+            name: "XYZ001.RAW".into(), width: 64, height: 64, rgba, source: ArtSource::Generated, has_alpha: true,
+        });
+        let mut duplicate = render.objects[0].clone();
+        duplicate.sit_index = Some(2);
+        render.objects.push(duplicate);
+        snap(&mut render, &[b]);
+        for object in render.objects { assert_eq!(object.matrix[12..15], [-1., 12., -7.]); }
+    }
 }

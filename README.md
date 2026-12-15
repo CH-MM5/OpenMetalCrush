@@ -7,10 +7,22 @@ Truck Madness 2, written in Rust. It reads the player's own install through its 
 - **Stack:** Rust, wgpu (Direct3D 12 / Metal / Vulkan), WGSL, winit, egui. No game engine.
 - **Formats and simulation:** the Rust port of [OpenPhotex](https://github.com/juanputrerasm/OpenPhotex), kept in
   step with the TypeScript library by its fixtures, vendored in `vendor/openphotex`.
-- **Version:** the same as the OpenMTM2 release it matches, feature for feature (`docs/PARITY.md`).
+- **Version:** tracks the OpenMTM2 release. [Parity notes](docs/PARITY.md) cover desktop-specific changes.
 
 Not in this version, being browser features: touch controls, the browser's file storage, the headset mode and
 the offline copy.
+
+## Tree and scenery alignment
+
+Under **Options → Advanced → OMTM2**, two independent settings take effect the next time a track loads.
+
+- **Center transparent scenery** (on by default) keeps the visible base of flat scenery near its rotation axis
+  as it turns toward the camera. It also affects plants and signs. Turn it off to keep the original artwork placement.
+- **Snap trees to hitboxes** (off by default) moves the visible tree over a nearby trunk box on MTM2 tracks,
+  including add-ons. Enable both settings to align the artwork with the box. Unclear matches stay in place.
+
+Neither setting moves collision boxes or edits track files. No replacement POD is needed. To inspect the boxes,
+type `GOLD` during a race and press **Ctrl+B** to cycle through wireframe, solid and off.
 
 ## Building
 

@@ -1,8 +1,19 @@
 # OpenMetalCrush 0.7.5
 
 OpenMetalCrush is a desktop port of OpenMTM2, the open reimplementation of Monster Truck Madness 2. It is written
-in Rust and has the same features as OpenMTM2 0.7.5, whose version number it carries. It plays your own copy of
+in Rust and tracks OpenMTM2 0.7.5. It plays your own copy of
 Monster Truck Madness 2, read in place.
+
+## Scenery and collision display
+
+- GOLD’s **Ctrl+B** overlay now draws track-defined boxes and ramps with the correct width, height and length.
+  This fixes sideways trunk boxes. Driver name visibility uses the same axis order.
+- **Options → Advanced → OMTM2 → Center transparent scenery** is on by default, including for existing profiles.
+  It centers the visible base of flat, camera-facing artwork as the track loads. Switch it off if an intentionally
+  offset sign or an irregular plant looks better in its original position.
+- **Snap trees to hitboxes** is off by default. Enable it in the same panel to align recognizable MTM2 trees
+  with separate trunk boxes on stock and add-on tracks. Both changes are visual. Existing track files and
+  driving physics stay unchanged.
 
 ## Downloads
 

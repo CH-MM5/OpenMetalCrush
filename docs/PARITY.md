@@ -202,6 +202,18 @@ Silent updates to v0.7.5, ported under the same version:
   - `mtmnet` `check_client`: a message type that is not text is refused (server 0.4.4; fixtures regenerated).
   - Not needed in OMC: room-session.js's held notices (OMC's room session queues its events, polled after creation).
 
+## Desktop scenery alignment
+
+OpenMetalCrush adds two independent settings in Advanced → OMTM2. `centerBillboards` defaults to true
+and estimates the horizontal center of the visible base of transparent facing scenery. `snapTreesToHitboxes`
+defaults to false and aligns a recognized MTM2 tree with a nearby trunk box. Both are applied on track load.
+Disable both to preserve the track’s original scenery transforms. The simulation, authored placements on disk
+and race rules are unchanged.
+
+The GOLD overlay and the desktop driver-name visibility check now convert SIT dimensions into model axes.
+This correction remains active with both settings off. See [the rendering notes](RENDER_HOOKS.md#scenery-alignment)
+for the matching rules, limitations and checks.
+
 ## OMC fixes to ported behaviour (2026-12-03)
 
 - **The helicopter on surface models (629cb0c with 7b6a923):** the user's report (the helicopter set the truck down

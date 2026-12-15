@@ -114,7 +114,7 @@ pub fn race(args: &Args) -> Result<(Race, LoadTimes), String> {
     omc_rules::graphics::apply_graphics(&mut settings, &hardware);
     settings.rain_puddles |= args.puddles;
     let visuals = omc_rules::visuals::track_visuals(&settings, weather, None);
-    let o = TrackRace { sit: &sit, weather, truck: args.truck.as_deref(), replay: replay_file, rules: args.rules.clone().unwrap_or_else(|| "omtm2".into()), difficulty: args.difficulty.unwrap_or(2), look, install: Some(folder), tile_overlap: None, mode: args.mode.clone(), game_mode: args.game_mode.as_deref().and_then(omc_rules::extensions::extension_by_id).filter(|m| omc_rules::extensions::is_ported(m.id)).map(|m| (m, omc_rules::extension_settings::settings_for_extension(&settings.extensions, m.id))), visuals, effects: true, texture_size: settings.texture_size, normals: omc_rules::settings::cp4_normals_of(&settings), cp3_shading: (settings.reflections, settings.cp4_normal_map_strength), waterfalls: settings.cp4_waterfalls, shadow_shells: settings.cp4_shadow_shells, veg_grass: omc_rules::options_lists::grass_level(&settings) > 0, grass_level: omc_rules::options_lists::grass_level(&settings), evo_life: settings.evo_life, droplets: settings.cp4_waterfall_droplets, race_line: settings.race_line, original_backdrops: settings.original_backdrops, system_font: settings.system_font, surface_boxes: None, blimp: settings.mtm2_blimp.then_some(settings.detail_level) };
+    let o = TrackRace { sit: &sit, weather, truck: args.truck.as_deref(), replay: replay_file, rules: args.rules.clone().unwrap_or_else(|| "omtm2".into()), difficulty: args.difficulty.unwrap_or(2), look, install: Some(folder), tile_overlap: None, mode: args.mode.clone(), game_mode: args.game_mode.as_deref().and_then(omc_rules::extensions::extension_by_id).filter(|m| omc_rules::extensions::is_ported(m.id)).map(|m| (m, omc_rules::extension_settings::settings_for_extension(&settings.extensions, m.id))), visuals, effects: true, texture_size: settings.texture_size, normals: omc_rules::settings::cp4_normals_of(&settings), cp3_shading: (settings.reflections, settings.cp4_normal_map_strength), waterfalls: settings.cp4_waterfalls, shadow_shells: settings.cp4_shadow_shells, veg_grass: omc_rules::options_lists::grass_level(&settings) > 0, grass_level: omc_rules::options_lists::grass_level(&settings), evo_life: settings.evo_life, droplets: settings.cp4_waterfall_droplets, race_line: settings.race_line, center_billboards: settings.center_billboards, original_backdrops: settings.original_backdrops, system_font: settings.system_font, surface_boxes: None, blimp: settings.mtm2_blimp.then_some(settings.detail_level) };
     track_race(&vfs, o, times)
 }
 
@@ -166,6 +166,7 @@ pub struct TrackRace<'a> {
     pub race_line: bool,
     /// Options' "Original backdrops" (`originalBackdrops`; worker/track-build.js `originalBackdrop`).
     pub original_backdrops: bool,
+    pub center_billboards: bool,
     /// Options' "OpenMTM2 font in-game" (`systemFont`): the HUD's fonts in OpenMTM2's own.
     pub system_font: bool,
 }
@@ -282,7 +283,7 @@ pub fn track_race(vfs: &PodSet, t: TrackRace, mut times: LoadTimes) -> Result<(R
     let look = t.look;
     // The sky is kept in every weather: the renderer hides it where the weather shows fog alone, and with "Volumetric
     // weather" draws it veiled in every weather (weather-scene.js `skyShown`).
-    let mut adapted = adapt_with(&build.render, look, true, t.cp3_shading.0, t.cp3_shading.1);
+    let mut adapted = adapt_with(&build.render, look, true, t.cp3_shading.0, t.cp3_shading.1, t.center_billboards);
     // MTM2's blimp on a Circuit or a Rally at detail 2 or more (race.js `hasBlimp`).
     let blimp = adapted.scene.blimp.is_some() && t.blimp.is_some_and(|d| omc_rules::blimp::has_blimp(d, &race_line_mode));
     if !blimp {

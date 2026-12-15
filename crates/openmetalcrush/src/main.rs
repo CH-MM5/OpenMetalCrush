@@ -2,6 +2,7 @@
 
 mod app;
 mod bench;
+mod billboard_center;
 mod classic_effects;
 mod cli;
 mod combat_layout;

@@ -767,6 +767,7 @@ impl OptionsPanel {
                 if slider(ui, &t.s("Name transparency"), &mut names, 0.0, NAME_TRANSPARENCY_MAX, 0.1, &percent, h("How see-through the names over the trucks (the Names key) and on the course map are: 0% is the game's").as_deref()) {
                     s.name_transparency = (names * 10.0).round() / 10.0;
                 }
+                toggle(ui, &t.s("Center transparent scenery"), &mut s.center_billboards, h("Center the visible base of flat, camera-facing artwork on its pivot when loading a track. Also affects transparent signs and other scenery. Independent of tree snapping.").as_deref());
                 toggle(ui, &t.s("Snap trees to hitboxes"), &mut s.snap_trees_to_hitboxes, h("Move camera-facing trees onto nearby trunk boxes when a track loads. Works on MTM2 and add-on tracks. Collision and track files stay unchanged.").as_deref());
                 toggle(ui, &t.s("Skip hidden scenery"), &mut s.occlusion_culling, h("Do not draw buildings, objects and ground that are wholly behind something else. Faster on city tracks; turn it off if scenery appears late as you come round a corner. From the next race").as_deref());
                 toggle(ui, &t.s("Saved shader cache"), &mut s.pipeline_cache, h("Vulkan only: the graphics driver's compiled shaders are kept in a file in the settings folder, so the next start builds them faster. Direct3D 12 and Metal drivers keep their own, and the file is not made there. Not in OpenMTM2. From the next start").as_deref());

@@ -628,12 +628,12 @@ pub struct RaceLooks {
 /// `createTrackWorld` at the Off preset. `sky_shown` is false in a weather that hides the sky (Foggy, Dense Fog,
 /// Snow, Pitch Black: `noSky`).
 pub fn adapt(r: &RenderData, look: Look, sky_shown: bool) -> Adapted {
-    adapt_with(r, look, sky_shown, true, 100.0)
+    adapt_with(r, look, sky_shown, true, 100.0, true)
 }
 
 /// `adapt` with Options' Reflections (`reflections`: the sky Community Patch 3's reflective materials mirror) and
 /// Community Patch 4's normal map strength in percent (`cp4NormalMapStrength`).
-pub fn adapt_with(r: &RenderData, look: Look, sky_shown: bool, reflections: bool, normal_strength: f64) -> Adapted {
+pub fn adapt_with(r: &RenderData, look: Look, sky_shown: bool, reflections: bool, normal_strength: f64, center_billboards: bool) -> Adapted {
     let mut p = Packer {
         reflect_sky: reflections && look != Look::Classic && r.stadium.is_none() && r.sky.is_some(),
         normal_strength: if normal_strength.is_finite() { (normal_strength / 100.0).clamp(0.0, 3.0) as f32 } else { 1.0 },
@@ -889,6 +889,11 @@ pub fn adapt_with(r: &RenderData, look: Look, sky_shown: bool, reflections: bool
             })
         };
         let obj = &mut scene.objects[k];
+        // Adjust the facing draw only, once for all its placements. Other uses of
+        // this model and all physics retain their original vertex coordinates.
+        if center_billboards && obj.facing && obj.placements.is_empty() {
+            crate::billboard_center::center(obj, model, &r.textures);
+        }
         triangles += obj.mesh.triangle_count() as u64;
         obj.placements.push(Placement { matrix: o.matrix, sit_index: o.sit_index.map(|s| s as i64), local_scale: [1.0; 3] });
     }

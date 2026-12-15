@@ -39,12 +39,33 @@ the particles and the lamps plug in here. Line numbers are as Wave A left them.
   ground's pipelines replaced (`Ground::set_pipelines`). The harness changes the weather halfway through the settling
   with `OMC_SHOT_WEATHER=<n>` (with `--bench`) and prints the change's time. A Random weather is picked before the
   menus prepare the race (screens.rs `start_loading`), so its pipelines are the race's.
-- **Nothing stored twice, no precomputation at load beyond OpenMTM2's.** What the level gives once (the sky's tones,
+- **Reuse the data loaded for the scene.** What the level gives once (the sky's tones,
   the ground's colour) is read where OpenMTM2 reads it: `light_rig::LightScene::new` (light_rig.rs:17) is the example.
 - **Measure.** Each frame's GPU time is split into phases (`timing.rs` `PASSES`, timing.rs:21): shadows, mirror,
   world, lamps, post, hud. A pass of a new phase gets `timer.begin(phase)` as its `timestamp_writes` (the first pass of
   a phase stamps it); add a phase to `PASSES` when a part is a pass of its own. `--bench N` reports each phase.
 - Comments name the OpenMTM2 file they port; no em dashes.
+
+## Scenery alignment
+
+- `omc-assets/src/sim_data.rs` converts SIT length, width, height to local X, Y, Z as width, height, length.
+  `track_scene::collision_boxes` scales the local axes before rotation and `name_sight::sight_boxes` uses the
+  same conversion. Model bounds already use XYZ. The overlay shows boxes, not individual tire contact points.
+- `omc-assets/src/tree_snap.rs` indexes static, upright, unnamed type 0 trunk candidates in a wrapping grid.
+  It checks stationary type 8 trees by model or texture name, with a silhouette check for unfamiliar single-texture
+  cards. The center must be within 5 ft horizontally and the two bases within 5 ft vertically. Multiple candidates
+  or competing placements are skipped. Exact duplicates may share a box. Only the draw matrix’s X and Z change.
+  Type 9 models have their own collision behavior and do not use this matching step.
+- `openmetalcrush/src/billboard_center.rs` examines each facing draw once at scene assembly. The mapped alpha
+  mask determines the median horizontal center per row. The estimate uses the strip 5–10% above the bottom,
+  or the lowest 5% when the upper strip spans more than twice the lower width. The shift applies to local X
+  before the camera-facing turn, including animation frames. The source mesh and other instances that do not
+  face the camera keep their original coordinates. The algorithm assumes rectangular texture mapping.
+  Low foliage, broad roots, unusual UV layouts and non-tree props can give imperfect estimates.
+- To verify in game, use a stock MTM2 install, load Farm Road 29, type `GOLD` and press **Ctrl+B**. Compare
+  the same tree from opposite sides. With both options off, the overlay should already be upright. Enable
+  centering and reload to check the rotation pivot, then enable snapping and reload to check the pivot against
+  the trunk box. The wireframe should stay fixed throughout.
 
 ## The world's shaders
 
