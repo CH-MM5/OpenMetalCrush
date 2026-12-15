@@ -911,7 +911,8 @@ fn gauges_draw(c: &mut Canvas, art: &HudArt, s: &HudState, scale: f64) {
     gear_indicator(c, art, s, k, l.gear);
 }
 
-/// OMC's gear strip alone uses the bundled smooth heading font at device resolution.
+/// OMC's gear strip alone uses a bundled smooth font at device resolution: the in-game font (Russo One) while it is
+/// chosen (the HUD's font is then the vector one), else the heading font.
 /// Fit equally spaced cells to the largest actual label, not the legacy fixed 10-pixel pitch.
 fn gear_indicator(c: &mut Canvas, art: &HudArt, s: &HudState, scale: f64, [gx, gy, _]: [f64; 3]) {
     use omc_ui::bitmap::ttf::{Family, Style, SystemFonts};
@@ -920,10 +921,11 @@ fn gear_indicator(c: &mut Canvas, art: &HudArt, s: &HudState, scale: f64, [gx, g
     let (w, h) = c_size(c);
     let font = SystemFonts::shared();
     let bitmap = art.hud.as_deref();
+    let family = if bitmap.is_some_and(|f| f.vector.is_some()) { Family::Game } else { Family::Heading };
     let mut k = scale.min(h / 330.0).max(0.1);
     let measure = |k: f64, item: &str| -> f64 {
         if let Some(font) = &font {
-            let style = Style::new(Family::Heading, (19.0 * k) as f32, true, false);
+            let style = Style::new(family, (19.0 * k) as f32, true, false);
             f64::from(font.width(&style, item))
         } else if let Some(font) = bitmap {
             Canvas::width(font, item, k)
@@ -935,7 +937,7 @@ fn gear_indicator(c: &mut Canvas, art: &HudArt, s: &HudState, scale: f64, [gx, g
     let max_width = w * 0.46;
     k *= (max_width / (cell(k) * items.len() as f64)).min(1.0);
     let pitch = cell(k);
-    let style = Style::new(Family::Heading, (19.0 * k) as f32, true, false);
+    let style = Style::new(family, (19.0 * k) as f32, true, false);
     let line_height = font.as_ref().map_or_else(|| bitmap.map_or(20.0 * k, |f| f.line_height as f64 * k), |f| f64::from(f.line_height(&style)));
     let top = (gy - line_height / 2.0).clamp(0.0, (h - line_height - 5.0 * k).max(0.0));
     let mut quads = Vec::new();

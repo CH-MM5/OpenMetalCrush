@@ -1072,6 +1072,7 @@ pub(crate) fn build_evo_track(
         start_on_nearest_segment: true,
         course_open,
         evo_line,
+        evo_world: true,
         paths: path_runs,
         script,
         mesh_ground: (!mesh_values.is_empty()).then_some(SurfaceTriangles { positions: mesh_positions, surface_values: mesh_values }),

@@ -587,6 +587,9 @@ pub struct SessionInit {
     /// The track's AI line, which the EVO drivers follow (game/evo-driver.js).
     #[serde(default)]
     pub evo_line: Option<EvoLineInit>,
+    /// A 4x4 Evolution world (OMC only): its moving objects ride the solid boxes under them as well as the ground.
+    #[serde(default)]
+    pub evo_world: bool,
     #[serde(default)]
     pub steering_response: Option<f64>,
     #[serde(default)]

@@ -666,6 +666,18 @@ keeps the art's places wherever the art has the control.
 - **OMC:** `track_scene::adapt_with` does the same: the mesh and frame 0 of its keyframes tilted, the other frames as
   the model has them.
 
+### FM109's train falls off its bridge to the valley floor
+
+- **OpenMTM2:** `worker/evo-track-build.js` runs 4x4 Evolution 2's CTrain as MTM2's moving object
+  (`moving-object.ts` `stepMovingObject`): its height is the terrain's, or an MTM2 ground box's (`ra0`/`ra1`), which a
+  4x4 Evolution level has none of. FM109's bridge deck is a CCollisionBox (25 x 3.8 x 699.5 ft, top 508 ft) over a
+  valley up to 70 ft deep, so the train drops to the valley floor and climbs back out. 4x42.exe sets a train's height
+  from the ground under it (EVO2_EXE_ANALYSIS.md 5), and the train crosses on the deck.
+- **OMC (fixed, 2026-12-15, user report):** with `evoWorld` (the 4x4 Evolution track build) a moving object rides the
+  highest of the ground (the meshes too) and the solid scenery boxes under it, counting only surfaces under its bottom
+  or a 4 ft step over it (`session.rs` `box_top_under`). crates/omc-assets/tests/evo_train.rs checks FM109's train
+  stays at 508 ft across the valley. To fix in OpenMTM2.
+
 ## Found in OpenMTM2-Server (the LAN codecs OMC ports natively)
 
 These are in the server project's code that OMC speaks directly instead of through the desktop helper. They are

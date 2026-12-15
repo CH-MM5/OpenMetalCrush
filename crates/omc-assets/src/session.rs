@@ -248,7 +248,7 @@ pub fn init_parts(build: &TrackBuild, rules: &str, difficulty: i32, o: &InitOpti
         // A track format version 6 (.SI3) world: Community Patch 4's computer drag trucks keep its classic drag AI there.
         "v6World": sim.ground_box_v6.is_some(),
         "cp4TrackTriangles": cp4_track_triangles, "surfaceTriangles": surface_triangles, "difficulty": difficulty, "autoShift": true, "shiftInAuto": true,
-        "checkpointHeli": false, "aiBehaviour": resolve_ai_behaviour(&o.ai_behaviour, rules), "evoLine": sim.evo_line,
+        "checkpointHeli": false, "aiBehaviour": resolve_ai_behaviour(&o.ai_behaviour, rules), "evoLine": sim.evo_line, "evoWorld": sim.evo_world,
         "steeringResponse": 10, "steerCurveMode": 0, "steerRange": 90, "steerExpo": 100, "steerSpeedSens": 35,
         "trucks": trucks,
         "checkpointGates": checkpoints,

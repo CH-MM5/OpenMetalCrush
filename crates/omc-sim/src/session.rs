@@ -1243,6 +1243,9 @@ pub struct Session {
     box_meta: Vec<BoxMeta>,
     /// Moving objects: their boxes and SIT velocities (MTM2_PHYSICS.md 14.18).
     moving_objects: Vec<(usize, [f64; 3])>,
+    /// A 4x4 Evolution world (`init.evo_world`): its moving objects ride the solid scenery under them (the walls: FM109's
+    /// bridge deck) as well as the ground.
+    evo_world: bool,
     pub crush_cars: Vec<SimTopCrush>,
     crush_edges: EdgeState,
     pub rumble_field: Option<RumbleField>,
@@ -1368,6 +1371,32 @@ struct Script {
     triggers: HashMap<String, ScriptTriggerBox>,
     flags: HashMap<String, ScriptFlag>,
     last_message: Option<String>,
+}
+
+/// How far over its bottom a 4x4 Evolution moving object finds its ground (a deck's edge, a rise onto a bridge).
+const MOVER_STEP_FT: f64 = 4.0;
+
+/// The top of a box under (x, z), its first face met going down from `limit`, or None (a box over `limit`, or
+/// not under the point).
+fn box_top_under(b: &SimBox, x: f64, z: f64, limit: f64) -> Option<f64> {
+    let m = &b.matrix;
+    // In the box's frame (the transpose of body to world): the point at `limit` and the way down.
+    let p = [x - b.pos[0], limit - b.pos[1], z - b.pos[2]];
+    let local = |v: [f64; 3]| [m[0] * v[0] + m[3] * v[1] + m[6] * v[2], m[1] * v[0] + m[4] * v[1] + m[7] * v[2], m[2] * v[0] + m[5] * v[1] + m[8] * v[2]];
+    let (o, d) = (local(p), local([0.0, -1.0, 0.0]));
+    let (mut enter, mut leave) = (f64::NEG_INFINITY, f64::INFINITY);
+    for a in 0..3 {
+        if d[a].abs() < 1e-12 {
+            if o[a].abs() > b.half[a] {
+                return None;
+            }
+        } else {
+            let (t0, t1) = ((-b.half[a] - o[a]) / d[a], (b.half[a] - o[a]) / d[a]);
+            enter = enter.max(t0.min(t1));
+            leave = leave.min(t0.max(t1));
+        }
+    }
+    (enter >= 0.0 && enter <= leave).then_some(limit - enter)
 }
 
 /// The session's ground as a path follows it (`{ height, normal }` over `ground`).
@@ -2143,6 +2172,7 @@ impl Session {
             drag,
             level_boxes,
             box_meta,
+            evo_world: init.evo_world,
             moving_objects,
             crush_cars,
             crush_edges: create_edge_state(),
@@ -3295,8 +3325,34 @@ impl Session {
             let snow = self.world.ground.weather() == weather::SNOW;
             let scale = GroundBoxScale { step_ft: self.world.ground_box_step_ft, base_ft: self.world.ground_box_base_ft };
             let ra = self.world.ra.as_ref().map(|(a, b)| (a.as_slice(), b.as_slice()));
+            let evo_mesh = self.world.ground.evo_mesh();
+            let mut near = Vec::new();
             for &(k, bvel) in &self.moving_objects {
-                step_moving_object(&mut self.level_boxes[k], &bvel, terrain, ra, dt, snow, scale);
+                // 4x4 Evolution 2's CTrain (EVO2_EXE_ANALYSIS.md 5, `0x5519xx`) takes its height from the ground
+                // under it: its meshes, and the solid boxes it runs over (FM109's train crosses its valley on the
+                // bridge's deck, a collision box, not on the terrain under it). Only surfaces under its bottom, or a
+                // step over it to climb onto a deck, count, as a truck's.
+                if self.evo_world {
+                    let (pos, half) = (self.level_boxes[k].pos, self.level_boxes[k].half);
+                    let limit = pos[1] - half[1] + MOVER_STEP_FT;
+                    let (x, z) = (pos[0] + bvel[0] * dt, pos[2] + bvel[2] * dt);
+                    let cell = std::cell::Cell::new(limit);
+                    let below = || cell.get();
+                    let ground = match evo_mesh {
+                        Some(mesh) => mesh.below(&below).height(x, z),
+                        None => self.world.ground.height(x, z),
+                    };
+                    let w = &self.world;
+                    near.clear();
+                    w.walls_around(x, z, half[0].hypot(half[2]), &mut near);
+                    // Solid scenery only: a tree (`wall_tree`) leans when touched and carries nothing.
+                    let deck = near.iter().filter(|&&j| w.wall_tree[j].is_none()).filter_map(|&j| box_top_under(&w.walls[j], x, z, limit)).fold(f64::NEG_INFINITY, f64::max);
+                    let b = &mut self.level_boxes[k];
+                    let world_ft = terrain.cells as f64 * 32.0;
+                    b.pos = [x.rem_euclid(world_ft), ground.max(deck) + half[1], z.rem_euclid(world_ft)];
+                } else {
+                    step_moving_object(&mut self.level_boxes[k], &bvel, terrain, ra, dt, snow, scale);
+                }
                 if !self.dirty_flag[k] {
                     self.dirty_flag[k] = true;
                     self.dirty.push(k);

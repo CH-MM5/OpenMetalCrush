@@ -28,6 +28,8 @@ fn rust_init(build: &TrackBuild, rules: &str, vehicles: Option<Vec<String>>) -> 
     };
     let f32s = |v: &[f32]| v.iter().map(|&x| x as f64).collect::<Vec<f64>>();
     let m = light.as_object_mut().unwrap();
+    // OMC only (not in OpenMTM2's init): a 4x4 Evolution world's trains ride its bridges' decks.
+    m.remove("evoWorld");
     if let Some(h) = &heavy.heights {
         m.insert("heights".into(), put(h.iter().map(|&x| x as f64).collect()));
     }

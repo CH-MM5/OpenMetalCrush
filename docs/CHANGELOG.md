@@ -3,6 +3,11 @@
 ## v0.8.0 (in progress)
 
 - **Version 0.8.0**, as OpenMTM2.
+- **FM109's train stays on its bridge** (user report): a 4x4 Evolution train rides the solid scenery under it, the
+  bridge's deck, not only the terrain (docs/OPENMTM2_BUGS.md).
+- **The gear strip** (the G view's gauges) draws in the in-game font while it is chosen (user report).
+- **Merged** och-dx's camera controls with a separate rear-view mirror binding (#4) and cockpit gauges lit with the
+  headlights (#6).
 - **POD.INI only**: the game mounts what its POD.INI lists and nothing else; `--pod` stays a test switch. The free
   pack is an optional download from OMC's web page with its own POD.INI.
 - **The install check reads files, not archive names** (omc-rules `mounts::REQUIRED_ROLES`): a POD.INI is complete when
