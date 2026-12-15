@@ -1298,6 +1298,11 @@ fn ground_slots_pbr(a: &omc_assets::render_data::Atlas, pb: &PbrAdapt<'_>) -> (V
 
 /// `adapt_with` plus optional physically based material layers (`pbr`, docs/PBR_MATERIALS.md).
 pub fn adapt_with_pbr(r: &RenderData, look: Look, sky_shown: bool, reflections: bool, normal_strength: f64, pbr: Option<&PbrAdapt<'_>>) -> Adapted {
+    adapt_with_pbr_trees(r, look, sky_shown, reflections, normal_strength, pbr, false)
+}
+
+/// `adapt_with_pbr` with transparent facing scenery centered for the tree-alignment feature.
+pub fn adapt_with_pbr_trees(r: &RenderData, look: Look, sky_shown: bool, reflections: bool, normal_strength: f64, pbr: Option<&PbrAdapt<'_>>, center_billboards: bool) -> Adapted {
     let pbr = pbr.filter(|_| look != Look::Classic);
     let pbr_cache = pbr.map(|x| presynthesize_pbr(r, x)).unwrap_or_default();
     let mut p = Packer {
@@ -1583,6 +1588,7 @@ pub fn adapt_with_pbr(r: &RenderData, look: Look, sky_shown: bool, reflections: 
             })
         };
         let obj = &mut scene.objects[k];
+        crate::billboard_center::center_facing(obj, model, &r.textures, center_billboards);
         triangles += obj.mesh.triangle_count() as u64;
         obj.placements.push(Placement { matrix: o.matrix, sit_index: o.sit_index.map(|s| s as i64), local_scale: [1.0; 3] });
     }

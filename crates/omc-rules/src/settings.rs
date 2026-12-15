@@ -578,6 +578,7 @@ pub struct Settings {
     pub mtm1_trucks_apart: bool,
     pub mtm1_particles: bool,
     pub original_backdrops: bool,
+    pub snap_trees_to_hitboxes: bool,
     pub mtm1_sounds: bool,
     /// A `.TR2` truck's own engine and gear change sounds (Advanced, OMTM2).
     pub truck_engine_sounds: bool,
@@ -863,6 +864,7 @@ impl Default for Settings {
             mtm1_trucks_apart: true,
             mtm1_particles: false,
             original_backdrops: false,
+            snap_trees_to_hitboxes: true,
             mtm1_sounds: false,
             truck_engine_sounds: true,
             mtm1_earth_sky: false,

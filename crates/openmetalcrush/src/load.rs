@@ -5,7 +5,7 @@
 
 use crate::app::Race;
 use crate::cli::Args;
-use crate::track_scene::{adapt_with_pbr, Look, PbrAdapt};
+use crate::track_scene::{adapt_with_pbr_trees, Look, PbrAdapt};
 use omc_assets::install::{find_case_insensitive, mount_file, mount_install};
 use omc_assets::pod_set::PodSet;
 use omc_assets::session::{session_init, InitOptions};
@@ -322,7 +322,7 @@ pub fn track_race(vfs: &PodSet, mut t: TrackRace, mut times: LoadTimes) -> Resul
     // The sky is kept in every weather: the renderer hides it where the weather shows fog alone, and with "Volumetric
     // weather" draws it veiled in every weather (weather-scene.js `skyShown`).
     let pbr_adapt = t.pbr.as_ref().map(|packs| PbrAdapt { packs, track: Some(&sit) });
-    let mut adapted = adapt_with_pbr(&build.render, look, true, t.cp3_shading.0, t.cp3_shading.1, pbr_adapt.as_ref());
+    let mut adapted = adapt_with_pbr_trees(&build.render, look, true, t.cp3_shading.0, t.cp3_shading.1, pbr_adapt.as_ref(), t.visuals.snap_trees_to_hitboxes);
     // MTM2's blimp on a Circuit or a Rally at detail 2 or more (race.js `hasBlimp`).
     let blimp = adapted.scene.blimp.is_some() && t.blimp.is_some_and(|d| omc_rules::blimp::has_blimp(d, &race_line_mode));
     if !blimp {

@@ -10,7 +10,7 @@
 
 use crate::app::Race;
 use crate::load::LoadTimes;
-use crate::track_scene::{adapt_with_pbr, Look, PbrAdapt};
+use crate::track_scene::{adapt_with_pbr_trees, Look, PbrAdapt};
 use omc_assets::pod_set::PodSet;
 use omc_assets::session::{session_init, InitOptions};
 use omc_assets::track::{build_track, BuildOptions};
@@ -267,7 +267,7 @@ pub fn build_with(
         crate::storage::Storage::new().load_material_packs(settings, &[], Some(&install))
     });
     let pbr_adapt = pbr_packs.as_ref().map(|packs| PbrAdapt { packs, track: Some(&sit) });
-    let mut adapted = adapt_with_pbr(&build.render, look, true, settings.reflections, settings.cp4_normal_map_strength, pbr_adapt.as_ref());
+    let mut adapted = adapt_with_pbr_trees(&build.render, look, true, settings.reflections, settings.cp4_normal_map_strength, pbr_adapt.as_ref(), visuals.snap_trees_to_hitboxes);
     // MTM2's blimp on a Circuit or a Rally at detail 2 or more (race.js `hasBlimp` by the track's type and the stored
     // detail level), unless Options leave it out.
     let blimp = adapted.scene.blimp.is_some() && settings.mtm2_blimp && omc_rules::blimp::has_blimp(settings.detail_level, &track.race_type);
