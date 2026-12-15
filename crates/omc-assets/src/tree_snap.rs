@@ -10,18 +10,11 @@ use std::collections::HashMap;
 const REACH: f64 = 5.0;
 
 fn tree(model: &Model, render: &RenderData) -> bool {
-    // Add-ons often reuse a stock texture under a different BIN name.
-    let names = std::iter::once(&model.name).chain(&model.texture_names)
-        .map(|n| n.to_ascii_uppercase()).collect::<Vec<_>>().join(" ");
-    if ["SIGN", "CHECK", "CHK", "DRAG", "STLITE", "STREET", "CACTUS", "POLE"].iter().any(|s| names.contains(s)) {
-        return false;
-    }
-    if ["TREE", "PINE", "PALM", "SPRUCE", "BIRCH", "OAK", "WILLOW", "CEDAR", "TP8TR1", "TP8TR2", "NISTR"]
-        .iter().any(|s| names.contains(s)) {
-        return true;
-    }
-    // For unnamed custom art, look for a narrow stem under a broad, broken canopy.
-    // Only sample single-texture cards, within their mapped texture rectangle.
+    // Check the silhouette once per model. Names vary across add-ons.
+    let Some(bounds) = model.bounds else { return false };
+    let width = bounds.max[0] - bounds.min[0];
+    let height = bounds.max[1] - bounds.min[1];
+    if width.min(height) <= 0.0 || bounds.max[2] - bounds.min[2] > 0.05 * width.min(height) { return false }
     let [mesh] = model.meshes.as_slice() else { return false };
     let Some(tex) = mesh.texture.and_then(|id| render.textures.get(id)) else { return false };
     if !tex.has_alpha || tex.width == 0 || tex.height == 0 { return false }
@@ -49,8 +42,17 @@ fn tree(model: &Model, render: &RenderData) -> bool {
         }
         (ink, runs)
     };
-    let stem = [0.92, 0.95, 0.97].into_iter().filter(|&v| matches!(row(v), (1..=16, 1..=2))).count();
-    stem >= 2 && [0.3, 0.45, 0.6].into_iter().any(|v| matches!(row(v), (21.., 2..)))
+    // Compare with the base of this plant: a cactus can fill half its texture.
+    // Require gaps in the wider silhouette at multiple heights to reject solid
+    // signs and checkpoint markers with a single horizontal crossbar.
+    let mut base = [0.925, 0.95, 0.975].map(|v| row(v).0);
+    base.sort_unstable();
+    let stem = base[1];
+    if stem == 0 { return false }
+    (4..=15).filter(|&i| {
+        let (ink, runs) = row(i as f32 / 20.0);
+        runs >= 2 && ink * 2 >= stem * 3
+    }).nth(1).is_some()
 }
 
 fn trunk(b: &CollisionBox) -> bool {
@@ -111,11 +113,11 @@ pub(crate) fn snap(render: &mut RenderData, boxes: &[CollisionBox]) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::render_data::{Bounds, PlacedObject};
+    use crate::render_data::{ArtSource, Bounds, ModelMesh, PlacedObject, Texture};
 
     fn scene() -> (RenderData, CollisionBox) {
         let model = Model {
-            name: "custom_palm.bin".into(),
+            name: "XYZ001.BIN".into(),
             bounds: Some(Bounds { min: [-8., -12., 0.], max: [8., 12., 0.] }),
             ..Default::default()
         };
@@ -125,7 +127,19 @@ mod tests {
             matrix: crate::render_data::to_scene_matrix(&[1.,0.,0.,0.,1.,0.,0.,0.,1.], &[1., 12., 4.]),
         };
         let b = CollisionBox { position_ft: [8191., 5., 7.], size_ft: Some([2., 2., 10.]), ..Default::default() };
-        (RenderData { models: vec![model], objects: vec![object], world_ft: 8192., ..Default::default() }, b)
+        let mut render = RenderData { models: vec![model], objects: vec![object], world_ft: 8192., ..Default::default() };
+        render.models[0].meshes.push(ModelMesh { texture: Some(0), uvs: vec![0., 0., 1., 1., 1., 0.], ..Default::default() });
+        let mut rgba = vec![0; 64 * 64 * 4];
+        for y in 0..64 {
+            for x in 0..64 {
+                let visible = if y < 50 { (8..28).contains(&x) || (32..56).contains(&x) } else { (29..35).contains(&x) };
+                if visible { rgba[(y * 64 + x) * 4 + 3] = 255; }
+            }
+        }
+        render.textures.push(Texture {
+            name: "XYZ001.RAW".into(), width: 64, height: 64, rgba, source: ArtSource::Generated, has_alpha: true,
+        });
+        (render, b)
     }
 
     #[test]
@@ -149,7 +163,9 @@ mod tests {
         assert_eq!(render.objects[0].matrix, original);
         assert_eq!(render.objects[1].matrix[12], 0.);
         render.objects.pop();
-        render.models[0].name = "STREET.BIN".into();
+        // A solid sign panel on a thin post, even with a tree-like filename.
+        render.models[0].name = "TREE.BIN".into();
+        for pixel in render.textures[0].rgba[..50 * 64 * 4].chunks_exact_mut(4) { pixel[3] = 255; }
         snap(&mut render, &[b]);
         assert_eq!(render.objects[0].matrix, original);
     }
@@ -171,22 +187,50 @@ mod tests {
     }
 
     #[test]
-    fn anonymous_addon_tree_and_duplicate_share_one_trunk() {
-        use crate::render_data::{ArtSource, ModelMesh, Texture};
+    fn a_single_split_crossbar_above_a_post_is_not_a_canopy() {
         let (mut render, b) = scene();
-        let m = &mut render.models[0];
-        m.name = "XYZ001.BIN".into();
-        m.meshes.push(ModelMesh { texture: Some(0), uvs: vec![0., 0., 1., 1., 1., 0.], ..Default::default() });
-        let mut rgba = vec![0; 64 * 64 * 4];
-        for y in 0..64 {
-            for x in 0..64 {
-                let visible = if y < 50 { (8..28).contains(&x) || (32..56).contains(&x) } else { (29..35).contains(&x) };
-                if visible { rgba[(y * 64 + x) * 4 + 3] = 255; }
+        for (y, row) in render.textures[0].rgba.chunks_exact_mut(64 * 4).enumerate() {
+            if y == 32 { continue }
+            for (x, pixel) in row.chunks_exact_mut(4).enumerate() {
+                pixel[3] = if (29..35).contains(&x) { 255 } else { 0 };
             }
         }
-        render.textures.push(Texture {
-            name: "XYZ001.RAW".into(), width: 64, height: 64, rgba, source: ArtSource::Generated, has_alpha: true,
-        });
+        let original = render.objects.clone();
+        snap(&mut render, &[b]);
+        assert_eq!(render.objects, original);
+    }
+
+    #[test]
+    fn broad_cactus_stem_and_misleading_names() {
+        let (mut render, b) = scene();
+        render.models[0].name = "DESIGN_CACTUS.BIN".into();
+        for row in render.textures[0].rgba.chunks_exact_mut(64 * 4).skip(50) {
+            for x in 18..46 { row[x * 4 + 3] = 255; }
+        }
+        snap(&mut render, &[b]);
+        assert_eq!(render.objects[0].matrix[12..15], [-1., 12., -7.]);
+    }
+
+    #[test]
+    fn skip_moving_non_facing_other_types_and_deep_models() {
+        let (original, b) = scene();
+        for i in 0..4 {
+            let mut render = original.clone();
+            match i {
+                0 => render.objects[0].moving = true,
+                1 => render.objects[0].billboard = false,
+                2 => render.objects[0].kind = ObjectKind::Box(9),
+                _ => render.models[0].bounds.as_mut().unwrap().max[2] = 4.,
+            }
+            let before = render.objects.clone();
+            snap(&mut render, std::slice::from_ref(&b));
+            assert_eq!(render.objects, before);
+        }
+    }
+
+    #[test]
+    fn anonymous_addon_tree_and_duplicate_share_one_trunk() {
+        let (mut render, b) = scene();
         let mut duplicate = render.objects[0].clone();
         duplicate.sit_index = Some(2);
         render.objects.push(duplicate);

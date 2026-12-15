@@ -11,6 +11,15 @@ fixes are done.
 
 ## New features
 
+### Align facing scenery with its pivot and match plants to trunk boxes
+
+- **OpenMTM2:** port to `src/render/track-scene.js` and `src/worker/track-build.js`. A trunk drawn away
+  from its rotation axis swings as the camera turns. The axis can also be several feet from its collision box.
+- **OMC:** Options, Advanced, OMTM2, "Snap trees to hitboxes" (`snapTreesToHitboxes`, on by default).
+  At load time `billboard_center.rs` centers the visible base of transparent facing artwork. For MTM2,
+  `tree_snap.rs` moves stationary tree and cactus models to unambiguous nearby trunk boxes. The art and
+  placement change only in the renderer. See [Scenery alignment](RENDER_HOOKS.md#scenery-alignment).
+
 ### "Follow the slope": a chase camera that keeps its angle to the truck
 
 - **OpenMTM2:** none; `src/ui/screens/race.js` (`placeCamera`) and `src/game/cameras.js` (`createChaseCamera`) pitch
@@ -183,6 +192,16 @@ fixes are done.
 - See the Open entry "The chase camera's turn round the truck starts from behind each race" (2026-12-07).
 
 ## Open
+
+### GOLD draws tall SIT collision boxes sideways
+
+- **OpenMTM2:** `src/render/collision-overlay.js`, `overlaySize` and `place`. A box or ramp without model
+  bounds passes the SIT dimensions (length, width, height) straight to the XYZ scale. Type GOLD in a race
+  and press Ctrl+B near a tree on Farm Road 29 to see a horizontal box where the physics has an upright trunk.
+- **OMC: fixed.** `sim_data::sit_size_xyz` maps the dimensions to width, height, length for
+  `track_scene::collision_boxes`. Model bounds already use XYZ. The desktop driver-name visibility check
+  in `name_sight.rs` uses the same conversion, matching OpenMTM2's existing `src/game/name-sight.js`.
+  Only the overlay needs this fix in OpenMTM2.
 
 ### A checkpoint passed one tick late counts as missed
 

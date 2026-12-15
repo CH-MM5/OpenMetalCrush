@@ -52,8 +52,11 @@ the particles and the lamps plug in here. Line numbers are as Wave A left them.
   `track_scene::collision_boxes` scales the local axes before rotation and `name_sight::sight_boxes` uses the
   same conversion. Model bounds already use XYZ. The overlay shows boxes, not individual tire contact points.
 - `omc-assets/src/tree_snap.rs` indexes static, upright, unnamed type 0 trunk candidates in a wrapping grid.
-  It checks stationary type 8 trees by model or texture name, with a silhouette check for unfamiliar single-texture
-  cards. The center must be within 5 ft horizontally and the two bases within 5 ft vertically. Multiple candidates
+  It checks flat, stationary type 8 facing models with a single textured mesh. Model and texture names have no
+  effect. It samples 64 points per row and takes the median opaque count of three rows near the base. At least
+  two of twelve higher rows must show gaps and at least 1.5 times that count. This admits broad cacti while
+  rejecting solid signs. Dense canopies can be missed and unusual props can pass.
+  The center must be within 5 ft horizontally and the two bases within 5 ft vertically. Multiple candidates
   or competing placements are skipped. Exact duplicates may share a box. Only the draw matrix’s X and Z change.
   Type 9 models have their own collision behavior and do not use this matching step.
 - `openmetalcrush/src/billboard_center.rs` examines each facing draw once at scene assembly. The mapped alpha

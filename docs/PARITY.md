@@ -205,7 +205,7 @@ Silent updates to v0.7.5, ported under the same version:
 ## Desktop scenery alignment
 
 OpenMetalCrush adds **Snap trees to hitboxes** in Advanced → OMTM2. `snapTreesToHitboxes` defaults to true.
-On track load it centers transparent facing scenery and aligns recognized MTM2 trees with nearby trunk boxes.
+On track load it centers transparent facing scenery and aligns MTM2 trees and cacti with nearby trunk boxes.
 Disable it to preserve the track’s original scenery transforms. The simulation, authored placements on disk
 and race rules are unchanged.
 
