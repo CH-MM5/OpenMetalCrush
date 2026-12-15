@@ -676,7 +676,7 @@ keeps the art's places wherever the art has the control.
 - **OMC (fixed, 2026-12-15, user report):** with `evoWorld` (the 4x4 Evolution track build) a moving object rides the
   highest of the ground (the meshes too) and the solid scenery boxes under it, counting only surfaces under its bottom
   or a 4 ft step over it (`session.rs` `box_top_under`). crates/omc-assets/tests/evo_train.rs checks FM109's train
-  stays at 508 ft across the valley. To fix in OpenMTM2.
+  stays at 508 ft across the valley. Fixed the same way in OpenMTM2 0.8.0 (`sim-worker.js` `boxTopUnder`).
 
 ## Found in OpenMTM2-Server (the LAN codecs OMC ports natively)
 

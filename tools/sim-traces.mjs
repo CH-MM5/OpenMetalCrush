@@ -165,7 +165,7 @@ function sessionInit(build, rules, difficulty, vehicles = null) {
     keyframedSoups: rules === "cp4" ? build.sim.keyframedSoups ?? null : null,
     v6World: !!build.formatV6,
     cp4TrackTriangles, surfaceTriangles, difficulty, autoShift: true, shiftInAuto: true, checkpointHeli: false,
-    aiBehaviour: resolveAiBehaviour("physics", rules), evoLine: build.sim.evoLine ?? null,
+    aiBehaviour: resolveAiBehaviour("physics", rules), evoLine: build.sim.evoLine ?? null, ...(build.sim.evoWorld ? { evoWorld: true } : {}),
     steeringResponse: 10, steerCurveMode: 0, steerRange: 90, steerExpo: 100, steerSpeedSens: 35,
     trucks: build.sim.grid.map((g, slot) => {
       const model = (vehicles ? build.truckModels[vehicles[slot % vehicles.length]] : build.truckModels[g.file]) ?? fallback;

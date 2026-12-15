@@ -167,8 +167,8 @@ pub struct TrackSim {
     pub paths: Vec<Value>,
     pub script: Option<Value>,
     pub evo_line: Option<Value>,
-    /// A 4x4 Evolution world (OMC only, not in OpenMTM2): its trains ride the solid boxes under them, its bridges'
-    /// decks, as well as the ground (`evoWorld`; docs/OPENMTM2_BUGS.md, "FM109's train").
+    /// A 4x4 Evolution world (`evoWorld`, worker/evo-track-build.js, 0.8.0): its trains ride the solid boxes under
+    /// them, its bridges' decks, as well as the ground (docs/OPENMTM2_BUGS.md, "FM109's train").
     pub evo_world: bool,
     pub mesh_ground: Option<SurfaceTriangles>,
     pub faces: Option<Vec<f32>>,
