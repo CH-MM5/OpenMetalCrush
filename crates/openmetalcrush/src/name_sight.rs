@@ -90,7 +90,10 @@ pub fn sight_boxes(sim: &TrackSim) -> SightBoxes {
         .filter_map(|b| {
             let (min, max) = match (b.bounds, b.size_ft) {
                 (Some(r), _) => (r.min, r.max),
-                (None, Some(s)) => ([-s[0] / 2.0, -s[1] / 2.0, -s[2] / 2.0], [s[0] / 2.0, s[1] / 2.0, s[2] / 2.0]),
+                (None, Some(size)) => {
+                    let half = omc_assets::sim_data::sit_size_xyz(size).map(|v| v / 2.0);
+                    (half.map(|v| -v), half)
+                }
                 (None, None) => return None,
             };
             let min = [min[0] + BOX_INSET_FT, min[1] + BOX_INSET_FT, min[2] + BOX_INSET_FT];
@@ -199,6 +202,28 @@ mod tests {
 
     fn cube(pos: [f64; 3], half: f64) -> SightBox {
         SightBox { pos, m: [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0], min: [-half; 3], max: [half; 3], reach: half * 3f64.sqrt() }
+    }
+
+    // A tall post turned a quarter turn. Using SIT order as XYZ makes it stretch across the track.
+    fn post_blocks_truck(eye_height: f64, x: f64) -> bool {
+        let post = omc_assets::sim_data::CollisionBox {
+            position_ft: [100.0, 11.0, 110.0],
+            size_ft: Some([2.0, 4.0, 22.0]),
+            psi: std::f64::consts::FRAC_PI_2,
+            ..Default::default()
+        };
+        let boxes = sight_boxes(&TrackSim { boxes: vec![post], ..Default::default() });
+        truck_hidden([x, eye_height, 100.0], [x, 5.0, 200.0], 3.0, 9.0, &|_, _| 0.0, 8192.0, &boxes)
+    }
+
+    #[test]
+    fn a_truck_beside_a_sit_post_keeps_its_name() {
+        assert!(!post_blocks_truck(11.0, 108.0));
+    }
+
+    #[test]
+    fn a_sit_post_blocks_the_truck_and_name_behind_it() {
+        assert!(post_blocks_truck(6.0, 100.0));
     }
 
     #[test]
