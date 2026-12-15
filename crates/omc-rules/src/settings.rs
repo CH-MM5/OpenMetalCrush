@@ -692,7 +692,7 @@ impl Default for Settings {
             mtm1_particles: false,
             original_backdrops: false,
             center_billboards: true,
-            snap_trees_to_hitboxes: false,
+            snap_trees_to_hitboxes: true,
             mtm1_sounds: false,
             mtm1_earth_sky: false,
             terrain_overlap: true,

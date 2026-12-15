@@ -11,7 +11,7 @@ Monster Truck Madness 2, read in place.
 - **Options → Advanced → OMTM2 → Center transparent scenery** is on by default, including for existing profiles.
   It centers the visible base of flat, camera-facing artwork as the track loads. Switch it off if an intentionally
   offset sign or an irregular plant looks better in its original position.
-- **Snap trees to hitboxes** is off by default. Enable it in the same panel to align recognizable MTM2 trees
+- **Snap trees to hitboxes** is on by default. It aligns recognizable MTM2 trees
   with separate trunk boxes on stock and add-on tracks. Both changes are visual. Existing track files and
   driving physics stay unchanged.
 

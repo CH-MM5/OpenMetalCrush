@@ -146,12 +146,13 @@ mod tests {
     use super::*;
 
     #[test]
-    fn tree_snapping_is_opt_in_and_persists() {
+    fn tree_snapping_defaults_on_and_preserves_opt_out() {
         let mut settings = Settings::from_json("{}");
-        assert!(!track_visuals(&settings, 0, None).snap_trees_to_hitboxes);
-        settings.snap_trees_to_hitboxes = true;
+        assert!(Settings::default().snap_trees_to_hitboxes);
+        assert!(track_visuals(&settings, 0, None).snap_trees_to_hitboxes);
+        settings.snap_trees_to_hitboxes = false;
         let saved = Settings::from_json(&settings.to_json());
-        assert!(track_visuals(&saved, 0, None).snap_trees_to_hitboxes);
+        assert!(!track_visuals(&saved, 0, None).snap_trees_to_hitboxes);
     }
 
     #[test]

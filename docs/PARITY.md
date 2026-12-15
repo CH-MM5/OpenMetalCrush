@@ -206,7 +206,7 @@ Silent updates to v0.7.5, ported under the same version:
 
 OpenMetalCrush adds two independent settings in Advanced → OMTM2. `centerBillboards` defaults to true
 and estimates the horizontal center of the visible base of transparent facing scenery. `snapTreesToHitboxes`
-defaults to false and aligns a recognized MTM2 tree with a nearby trunk box. Both are applied on track load.
+defaults to true and aligns a recognized MTM2 tree with a nearby trunk box. Both are applied on track load.
 Disable both to preserve the track’s original scenery transforms. The simulation, authored placements on disk
 and race rules are unchanged.
 
