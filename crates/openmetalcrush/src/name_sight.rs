@@ -88,7 +88,7 @@ pub fn sight_boxes(sim: &TrackSim) -> SightBoxes {
         .iter()
         .filter(|b| b.mass == 0.0 && b.bvel.is_none())
         .filter_map(|b| {
-            let (min, max) = match (b.bounds, b.size_ft) {
+            let (min, max) = match (b.bounds, b.size_ft.map(omc_assets::sim_data::sit_size_xyz)) {
                 (Some(r), _) => (r.min, r.max),
                 (None, Some(s)) => ([-s[0] / 2.0, -s[1] / 2.0, -s[2] / 2.0], [s[0] / 2.0, s[1] / 2.0, s[2] / 2.0]),
                 (None, None) => return None,
@@ -199,6 +199,16 @@ mod tests {
 
     fn cube(pos: [f64; 3], half: f64) -> SightBox {
         SightBox { pos, m: [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0], min: [-half; 3], max: [half; 3], reach: half * 3f64.sqrt() }
+    }
+
+    #[test]
+    fn a_sit_trunk_blocks_sight_along_its_height() {
+        let b = omc_assets::sim_data::CollisionBox {
+            position_ft: [100.0, 20.0, 100.0], size_ft: Some([4.0, 4.0, 20.0]), ..Default::default()
+        };
+        let boxes = sight_boxes(&TrackSim { boxes: vec![b], ..Default::default() });
+        assert!(boxes.cut([60.0, 14.0, 100.0], [140.0, 14.0, 100.0]));
+        assert!(!boxes.cut([60.0, 20.0, 109.0], [140.0, 20.0, 109.0]));
     }
 
     #[test]

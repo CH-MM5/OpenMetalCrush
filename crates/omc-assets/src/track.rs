@@ -1565,6 +1565,9 @@ fn build_mtm_track(vfs: &PodSet, level: Level, opts: &BuildOptions, mut clock: C
     if let Some(r) = road {
         render.road = Some(crate::cpr_road::add_road_render(&mut render, r.render));
     }
+    if opts.visuals.snap_trees_to_hitboxes && render.game == "MTM2" {
+        crate::tree_snap::snap(&mut render, &sim.boxes);
+    }
     clock.lap("assemble");
     Ok(TrackBuild { sim, render, problems, notices: level
             .v6

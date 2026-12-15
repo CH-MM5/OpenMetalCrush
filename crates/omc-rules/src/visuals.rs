@@ -114,6 +114,7 @@ pub fn visual_settings(s: &Settings) -> Visuals {
 /// What the track build makes for a race (`trackVisuals`).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct TrackVisuals {
+    pub snap_trees_to_hitboxes: bool,
     pub smoothing: bool,
     pub ground_map: bool,
     pub puddles: bool,
@@ -131,6 +132,7 @@ pub fn track_visuals(settings: &Settings, weather: i32, weather_mask: Option<u32
     let puddles = on.puddles && (weather == RAIN || allowed.contains(&RAIN));
     let falls = weather == RAIN || weather == SNOW || allowed.contains(&RAIN) || allowed.contains(&SNOW);
     TrackVisuals {
+        snap_trees_to_hitboxes: settings.snap_trees_to_hitboxes,
         smoothing: on.smoothing,
         ground_map: on.water || on.weather || puddles,
         puddles,
@@ -142,6 +144,15 @@ pub fn track_visuals(settings: &Settings, weather: i32, weather_mask: Option<u32
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tree_snapping_is_opt_in_and_persists() {
+        let mut settings = Settings::from_json("{}");
+        assert!(!track_visuals(&settings, 0, None).snap_trees_to_hitboxes);
+        settings.snap_trees_to_hitboxes = true;
+        let saved = Settings::from_json(&settings.to_json());
+        assert!(track_visuals(&saved, 0, None).snap_trees_to_hitboxes);
+    }
 
     #[test]
     fn every_part_is_off_by_default_and_the_slider_reads_none() {
@@ -184,7 +195,7 @@ mod tests {
     #[test]
     fn the_track_is_built_with_what_the_switches_ask_for() {
         let all = with(|s| VISUAL_OPTIONS.iter().for_each(|o| (o.set)(s, true)));
-        let tv = |smoothing, ground_map, puddles, snow, cover| TrackVisuals { smoothing, ground_map, puddles, snow, cover };
+        let tv = |smoothing, ground_map, puddles, snow, cover| TrackVisuals { smoothing, ground_map, puddles, snow, cover, ..Default::default() };
         assert_eq!(track_visuals(&all, 0, Some(0x90)), tv(true, true, true, false, true));
         assert_eq!(track_visuals(&all, 0, Some(1)), tv(true, true, false, false, false));
         assert!(track_visuals(&all, RAIN, Some(0)).puddles);

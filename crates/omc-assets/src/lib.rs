@@ -40,6 +40,7 @@ pub mod jukebox_list;
 pub mod lake_sheets;
 pub mod terrain_mesh;
 pub mod track;
+mod tree_snap;
 pub mod truck;
 pub mod tv_track;
 pub mod twin_props;
