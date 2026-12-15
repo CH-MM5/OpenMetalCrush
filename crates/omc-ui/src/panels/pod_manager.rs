@@ -9,17 +9,15 @@
 //! not offered (they would have to be unpacked). The Kpodman lite button (OMC's own, `super::kpodman_lite`) closes it
 //! and opens the game folder's `pod.ini` for editing; it opens again when Kpodman lite closes.
 //!
-//! From OpenMTM2 v0.8.0: POD files dropped on the window are added (on the menus they open the manager, `add_dropped`); and mtm2.com's
-//! track and truck pages, where the community's downloads are, are linked from the foot (`COMMUNITY_PAGES`).
+//! From OpenMTM2 v0.8.0: POD files dropped on the window are added (on the menus they open the manager, `add_dropped`);
+//! mtm2.com's tracks and trucks are on the mtm2.com tab (`super::mtm2_browser`).
 
+use super::mtm2_browser::{Mtm2Browser, Mtm2Host};
 use super::widgets::{muted, Tr};
 use super::{megabytes, PanelAction, PanelHost, PodRow};
 use egui::{Align2, Context, Id};
 use omc_rules::mounts::Mounts;
 use omc_rules::strings::Strings;
-
-/// The community's download pages, `(tracks, trucks)` (a free account is needed to download; `COMMUNITY_PAGES`).
-pub const COMMUNITY_PAGES: (&str, &str) = ("https://mtm2.com/~tracks/tracks.php", "https://mtm2.com/~trucks/trucks.php");
 
 /// A file the manager takes (`ADDABLE`, without OpenMTM2's ZIP and `.LTE`, which are not offered here).
 pub fn addable(path: &std::path::Path) -> bool {
@@ -29,6 +27,10 @@ pub fn addable(path: &std::path::Path) -> bool {
 #[derive(Default)]
 pub struct PodManager {
     open: bool,
+    /// The mtm2.com tab is shown (Community Patch 4 beta 0.55's Pod Manager, `super::mtm2_browser`).
+    on_mtm2: bool,
+    /// The mtm2.com tab, when the app gave it its downloads service (`with_mtm2`).
+    mtm2: Option<Mtm2Browser>,
     mounts: Mounts,
     rows: Vec<PodRow>,
     changed: bool,
@@ -39,6 +41,12 @@ pub struct PodManager {
 impl PodManager {
     pub fn new() -> PodManager {
         PodManager::default()
+    }
+
+    /// With the mtm2.com tab, over the app's downloads service.
+    pub fn with_mtm2(mut self, host: Box<dyn Mtm2Host>) -> PodManager {
+        self.mtm2 = Some(Mtm2Browser::new(host));
+        self
     }
 
     pub fn is_open(&self) -> bool {
@@ -64,6 +72,10 @@ impl PodManager {
 
     fn close(&mut self) {
         self.open = false;
+        // What the mtm2.com tab installed is in pod.ini now: mounted again like any other change.
+        if let Some(m) = self.mtm2.as_mut() {
+            self.changed |= std::mem::take(&mut m.changed);
+        }
         if self.changed {
             self.out.push(PanelAction::Remount);
         }
@@ -117,7 +129,8 @@ impl PodManager {
             return std::mem::take(&mut self.out);
         }
         let t = Tr(strings);
-        if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+        let downloading = self.mtm2.as_ref().is_some_and(Mtm2Browser::busy);
+        if ctx.input(|i| i.key_pressed(egui::Key::Escape)) && !downloading {
             self.close();
             return std::mem::take(&mut self.out);
         }
@@ -133,6 +146,27 @@ impl PodManager {
             .anchor(Align2::CENTER_CENTER, [0.0, 0.0])
             .order(egui::Order::Foreground)
             .show(ctx, |ui| {
+                if self.mtm2.is_some() {
+                    ui.horizontal(|ui| {
+                        ui.selectable_value(&mut self.on_mtm2, false, t.s("Mounted"));
+                        ui.selectable_value(&mut self.on_mtm2, true, t.s("mtm2.com"));
+                    });
+                }
+                if self.on_mtm2 {
+                    if let Some(m) = self.mtm2.as_mut() {
+                        let body_h = (ui.available_height() - 40.0).max(80.0);
+                        ui.allocate_ui(egui::vec2(ui.available_width(), body_h), |ui| m.show(ui, &t, self.mounts.folder.as_deref()));
+                    }
+                    ui.separator();
+                    ui.horizontal(|ui| {
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if ui.add_enabled(!downloading, egui::Button::new(t.s("Close"))).clicked() {
+                                self.close();
+                            }
+                        });
+                    });
+                    return;
+                }
                 muted(ui, &t.s("Mounted archives, first mounted first: among archives of one game, a file is taken from the first that has it."));
                 let body_h = (ui.available_height() - 40.0).max(80.0);
                 egui::ScrollArea::both().max_height(body_h).auto_shrink([false, false]).show(ui, |ui| {
@@ -176,24 +210,6 @@ impl PodManager {
                         }
                     });
                 });
-                // mtm2.com's pages (`withLinks`): the text around <<1>> and <<2>> as it is, the two made links.
-                ui.horizontal_wrapped(|ui| {
-                    ui.spacing_mut().item_spacing.x = 0.0;
-                    let text = t.s("More tracks and trucks: <<1>> and <<2>> at mtm2.com (free account). Drop the downloaded POD files here or on the menus.");
-                    for part in split_links(&text) {
-                        match part {
-                            Ok(1) => {
-                                ui.hyperlink_to(t.s("tracks"), COMMUNITY_PAGES.0);
-                            }
-                            Ok(_) => {
-                                ui.hyperlink_to(t.s("trucks"), COMMUNITY_PAGES.1);
-                            }
-                            Err(plain) => {
-                                ui.weak(plain);
-                            }
-                        }
-                    }
-                });
                 ui.separator();
                 ui.horizontal(|ui| {
                     ui.weak(&self.status);
@@ -233,30 +249,6 @@ impl PodManager {
         }
         std::mem::take(&mut self.out)
     }
-}
-
-/// `text` cut at its `<<1>>`, `<<2>>`...: `Ok(n)` for a slot, `Err(text)` for the plain text between.
-fn split_links(text: &str) -> Vec<Result<usize, String>> {
-    let mut out = Vec::new();
-    let mut rest = text;
-    while let Some(at) = rest.find("<<") {
-        let tail = &rest[at + 2..];
-        let Some(end) = tail.find(">>") else { break };
-        let Ok(n) = tail[..end].parse::<usize>() else {
-            out.push(Err(rest[..at + 2].to_string()));
-            rest = tail;
-            continue;
-        };
-        if at > 0 {
-            out.push(Err(rest[..at].to_string()));
-        }
-        out.push(Ok(n));
-        rest = &tail[end + 2..];
-    }
-    if !rest.is_empty() {
-        out.push(Err(rest.to_string()));
-    }
-    out
 }
 
 #[cfg(test)]
@@ -341,9 +333,7 @@ mod tests {
     }
 
     #[test]
-    fn the_community_line_is_cut_at_its_links() {
-        assert_eq!(split_links("More: <<1>> and <<2>> at x."), vec![Err("More: ".into()), Ok(1), Err(" and ".into()), Ok(2), Err(" at x.".into())]);
-        assert_eq!(split_links("<<2>>"), vec![Ok(2)]);
+    fn pod_and_epd_files_are_addable() {
         assert!(addable(std::path::Path::new("/a/b.Pod")) && addable(std::path::Path::new("x.EPD")) && !addable(std::path::Path::new("x.zip")));
     }
 }

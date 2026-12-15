@@ -3,6 +3,23 @@
 ## v0.8.0 (in progress)
 
 - **Version 0.8.0**, as OpenMTM2.
+- **The POD manager's mtm2.com tab** (Community Patch 4 beta 0.55's Pod Manager; omc-rules `pod_catalog`, omc-ui
+  `panels::mtm2_browser`, `pod_downloads.rs`): mtm2.com's 5,300 tracks and 6,500 trucks from its public catalog
+  (`https://mtm2.com/api/`), searched, filtered by type and sorted, with their pictures. Download checks the file's
+  SHA-256, takes the PODs the catalog lists out of the ZIP, writes them into the game folder's `NewDownloads` (an older
+  one of the same name moved to `PodBackup`), adds them at the end of `pod.ini` (keeping `pod.ini.bak`) and tells
+  mtm2.com's download counter as CP4 does (a form POST with an install id kept in `podmgr/podmgr.ini`); closing the
+  manager mounts them. The catalog is kept in the settings folder's
+  `podmgr` by etag and asked at most every five minutes. HTTPS by ureq over the rooms' rustls with ring; SHA-256 by
+  sha2; the pictures by zune-jpeg. MTM2 Pack (`.m2pod`) archives are not unpacked yet. The tab replaces the Mounted
+  tab's line of links to mtm2.com's pages.
+- **Community Patch 4 beta 0.55's race rules**, each its own switch under Options, Advanced, CP4, off by default and a
+  host rule online: no helicopter in drags, crashed drag trucks stay crashed (no reset, stuck count or lift in a drag)
+  the helicopter to the segment start (where the game's own helicopter takes a computer truck), sideways drag landings
+  disqualify (state 100), computer trucks right themselves (OpenPhotex's recovery `cpu_self_right`, copied into
+  vendor/openphotex: righted in place at rest, facing the course 100 ft on, the helicopter only after 5 s within 30 ft)
+  and Neutral from 1st only when slow (`cp4_shift`: OMC's manual box refuses 1st to Neutral and Neutral to Reverse above
+  44 ft/s).
 - **FM109's train stays on its bridge** (user report): a 4x4 Evolution train rides the solid scenery under it, the
   bridge's deck, not only the terrain (docs/OPENMTM2_BUGS.md).
 - **The gear strip** (the G view's gauges) draws in the in-game font while it is chosen (user report).

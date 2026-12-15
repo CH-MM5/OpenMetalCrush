@@ -222,7 +222,8 @@ impl UiPanels {
             strings,
             info: InstallInfo::of(&crate::game_folder::effective_mounts(&settings.mounts)),
             options: OptionsPanel::new(),
-            pods: PodManager::new(),
+            // The mtm2.com tab's downloads (`pod_downloads`), their files in OMC's settings folder.
+            pods: PodManager::new().with_mtm2(Box::new(crate::pod_downloads::PodDownloads::start(crate::storage::config_dir()))),
             kpodman: KpodmanLite::new(),
             install: InstallPanel::new(),
             errors: ErrorDialog::new(),

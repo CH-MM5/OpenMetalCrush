@@ -469,6 +469,25 @@ impl<'de> Deserialize<'de> for LooseWheels {
     }
 }
 
+/// Community Patch 4 beta 0.55's race rules (race.js `cp4Rules055`, OpenMTM2 docs/CP4_EXE_ANALYSIS.md 24), each off
+/// unless the race turns it on (Options, Advanced, CP4; the room's owner online).
+#[derive(Debug, Clone, Copy, Default, Deserialize, PartialEq, Eq)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Cp4Rules055 {
+    /// No helicopter in a drag race, for the player or the computer trucks.
+    pub drag_no_heli: bool,
+    /// A truck that crashes in a drag stays crashed: no reset, no stuck count, no helicopter.
+    pub drag_stay_crashed: bool,
+    /// Landing sideways in a drag race disqualifies.
+    pub drag_sideways_dq: bool,
+    /// The player's helicopter sets the truck down at the start of its course segment.
+    pub heli_segment_start: bool,
+    /// A computer truck lying over rights itself before it calls the helicopter.
+    pub cpu_self_right: bool,
+    /// From 1st, rolling forward, Neutral and Reverse only at 30 mph or slower.
+    pub low_speed_neutral: bool,
+}
+
 /// The session's init payload.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -581,6 +600,8 @@ pub struct SessionInit {
     pub shift_in_auto: bool,
     #[serde(default)]
     pub checkpoint_heli: bool,
+    #[serde(default, rename = "cp4Rules055")]
+    pub cp4_rules_055: Cp4Rules055,
     /// How the computer trucks drive: "omtm2", "mtm2", "mtm1" or "evo".
     #[serde(default)]
     pub ai_behaviour: Option<String>,

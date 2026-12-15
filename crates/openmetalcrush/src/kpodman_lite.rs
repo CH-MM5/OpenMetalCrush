@@ -47,6 +47,11 @@ fn pod_ini_path(root: &Path) -> Option<PathBuf> {
     named.or_else(|| find_case_insensitive(root, "POD.INI").filter(|p| p.is_file()))
 }
 
+/// The folder's `pod.ini` as text (any case), if it has one (the POD manager's mtm2.com installs append to it).
+pub fn read_pod_ini_text(root: &Path) -> Option<String> {
+    std::fs::read(pod_ini_path(root)?).ok().map(|b| String::from_utf8_lossy(&b).into_owned())
+}
+
 /// Save: the folder's `pod.ini` copied to `<its name>.bak`, then `text` written in its place (through a temporary
 /// file, so a failed write leaves the old one). Returns the backup made, if there was a file to keep.
 pub fn save_pod_ini(root: &Path, text: &str) -> io::Result<Option<PathBuf>> {

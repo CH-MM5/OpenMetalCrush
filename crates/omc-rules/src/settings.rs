@@ -521,6 +521,13 @@ pub struct Settings {
     pub cp4_ground_box_detail: bool,
     pub cp4_normal_map_strength: f64,
     pub cp4_water_normal_strength: f64,
+    // Community Patch 4 beta 0.55's race rules (OpenMTM2 docs/CP4_EXE_ANALYSIS.md 24), each off by default (Advanced, CP4).
+    pub cp4_drag_no_heli: bool,
+    pub cp4_drag_stay_crashed: bool,
+    pub cp4_drag_sideways_dq: bool,
+    pub cp4_heli_segment_start: bool,
+    pub cp4_cpu_self_right: bool,
+    pub cp4_low_speed_neutral: bool,
     pub race_line: bool,
     pub drag_beams: bool,
     pub cpx_walls: bool,
@@ -735,6 +742,12 @@ impl Default for Settings {
             cp4_ground_box_detail: false,
             cp4_normal_map_strength: 100.0,
             cp4_water_normal_strength: 100.0,
+            cp4_drag_no_heli: false,
+            cp4_drag_stay_crashed: false,
+            cp4_drag_sideways_dq: false,
+            cp4_heli_segment_start: false,
+            cp4_cpu_self_right: false,
+            cp4_low_speed_neutral: false,
             race_line: false,
             drag_beams: true,
             cpx_walls: false,
@@ -1084,6 +1097,16 @@ fn no_mtm1(s: &mut Settings) {
     s.physics = Physics::Auto;
 }
 
+/// Community Patch 4 beta 0.55's race rules all off (`NO_CP4_RULES`): the MTM2 Classic preset is the 1998 game's rules.
+pub fn no_cp4_rules(s: &mut Settings) {
+    s.cp4_drag_no_heli = false;
+    s.cp4_drag_stay_crashed = false;
+    s.cp4_drag_sideways_dq = false;
+    s.cp4_heli_segment_start = false;
+    s.cp4_cpu_self_right = false;
+    s.cp4_low_speed_neutral = false;
+}
+
 /// The "MTM2 Classic preset" (`applyMtm2Classic`): the 1998 game's own picture, cameras and drivers.
 pub fn apply_mtm2_classic(s: &mut Settings) {
     no_mtm1(s);
@@ -1109,6 +1132,7 @@ pub fn apply_mtm2_classic(s: &mut Settings) {
     s.shift_in_auto = false;
     s.map_checkpoint = false;
     s.commentary_truck_names = true;
+    no_cp4_rules(s);
     s.map_transparency = 0.0;
     s.caption_bar = true;
     s.map_style = MapStyle::Classic;

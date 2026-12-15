@@ -28,6 +28,11 @@ omc-ui = { path = "../omc-ui" }
 omc-net = { path = "../omc-net" }
 mtmnet = { path = "../mtmnet" }
 url.workspace = true
+# The POD manager's mtm2.com downloads (`pod_downloads`).
+ureq.workspace = true
+sha2.workspace = true
+getrandom.workspace = true
+zune-jpeg.workspace = true
 egui = { workspace = true }
 egui-winit = { version = "0.37.0", default-features = false, features = ["clipboard"] }
 rfd = "0.18.0"

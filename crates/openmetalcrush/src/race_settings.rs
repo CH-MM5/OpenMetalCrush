@@ -91,6 +91,14 @@ pub fn apply_to_init(init: &mut SessionInit, s: &Settings, demo: bool, player: O
     init.auto_shift = Some(s.auto_shift);
     init.shift_in_auto = s.shift_in_auto;
     init.checkpoint_heli = s.checkpoint_heli;
+    init.cp4_rules_055 = omc_sim::init::Cp4Rules055 {
+        drag_no_heli: s.cp4_drag_no_heli,
+        drag_stay_crashed: s.cp4_drag_stay_crashed,
+        drag_sideways_dq: s.cp4_drag_sideways_dq,
+        heli_segment_start: s.cp4_heli_segment_start,
+        cpu_self_right: s.cp4_cpu_self_right,
+        low_speed_neutral: s.cp4_low_speed_neutral,
+    };
     init.steering_response = Some(s.steering_response as f64);
     init.steer_curve_mode = Some(if s.steer_model == SteerModel::Expo { 1 } else { 0 });
     init.steer_range = Some(s.steer_range as f64);

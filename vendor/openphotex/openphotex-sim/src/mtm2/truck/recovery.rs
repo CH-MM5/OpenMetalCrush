@@ -11,7 +11,7 @@
 use crate::mtm2::constants::difficulty;
 use crate::mtm2::math::{euler_to_matrix, hypot2, wrap_pi};
 use crate::mtm2::truck::params::Mtm2TruckParams;
-use crate::mtm2::truck::state::{CarryRates, Mtm2TruckState};
+use crate::mtm2::truck::state::{CarryRates, Mtm2TruckState, StuckAnchor};
 use crate::mtm2::world::course::{CourseArc, CourseSegment, Point3};
 use crate::mtm2::world::ground::Mtm2Ground;
 
@@ -25,6 +25,13 @@ pub const HOVER_RATE: f64 = 5.0;
 pub const HOVER_DESCENT_S: f64 = 4.0;
 pub const HELI_KEY_TIMER: f64 = -15.0;
 pub const HELI_IDLE_RPM: f64 = 800.0;
+/// CP4 beta 0.55's stuck test: an autopilot truck within this distance (xz) of its anchor for this long is lifted.
+pub const ANCHOR_FT: f64 = 30.0;
+pub const ANCHOR_S: f64 = 5.0;
+/// The count-down it then sets: just past `STUCK_LIMIT_S`, so the helicopter lifts at once.
+pub const ANCHOR_HELI_TIMER: f64 = -5.01;
+/// How far on from the nearest course point a righted computer truck faces under `cpu_self_right`, ft.
+pub const SELF_RIGHT_LOOK_FT: f64 = 100.0;
 
 /// What the race tells the stuck checks about one truck (§10.3).
 #[derive(Debug, Clone, Copy, Default)]
@@ -50,6 +57,13 @@ pub struct RecoveryContext {
     /// MTM1's rule (MTM1_MONSTER_EXE_ANALYSIS.md 11.2): a CPU truck that misses a checkpoint is lifted on every
     /// difficulty.
     pub missed_lift: bool,
+    /// Community Patch 4 beta 0.55 (OpenMTM2 CP4_EXE_ANALYSIS.md 24.3), an option: a computer truck at rest is righted
+    /// in place (the reset, on every difficulty) instead of lifted or put back on its segment, and the autopilot's
+    /// stuck count is the anchor test (`ANCHOR_FT` for `ANCHOR_S`) instead of the speed. Not for drags: the host
+    /// leaves it off.
+    pub cpu_self_right: bool,
+    /// Under `cpu_self_right`, the point a righted computer truck faces (the nearest course point 100 ft on).
+    pub face_target: Option<Point3>,
 }
 
 /// What the stuck checks did.
@@ -92,6 +106,12 @@ fn update_matrix(s: &mut Mtm2TruckState) {
 /// The reset (0x46fd30): only while racing, with hull contacts and no wheel down. Returns whether it happened.
 /// `contacts` is this step's hull contact count.
 pub fn reset_truck(s: &mut Mtm2TruckState, rc: &RecoveryContext, contacts: u32) -> bool {
+    reset_truck_facing(s, rc, contacts, None)
+}
+
+/// The reset facing `face` instead of the segment's end when given (CP4 beta 0.55's computer truck; the TS's
+/// `resetTruck` with its `face`). A reset re-anchors the 0.55 stuck test.
+pub fn reset_truck_facing(s: &mut Mtm2TruckState, rc: &RecoveryContext, contacts: u32, face: Option<Point3>) -> bool {
     if !rc.racing || contacts == 0 || !no_wheel_down(s) {
         return false;
     }
@@ -100,11 +120,18 @@ pub fn reset_truck(s: &mut Mtm2TruckState, rc: &RecoveryContext, contacts: u32) 
     s.euler[0] = 0.0;
     s.euler[1] = 0.0;
     s.pos[1] += RESET_LIFT_FT;
-    if let (false, Some(seg)) = (rc.summit, &rc.segment) {
-        let target = match seg {
-            CourseSegment::Arc(a) => arc_point(a, a.exit_angle),
-            CourseSegment::Straight(st) => st.end,
-        };
+    s.stuck_anchor = None;
+    let target = if rc.summit {
+        None
+    } else {
+        face.or_else(|| {
+            rc.segment.as_ref().map(|seg| match seg {
+                CourseSegment::Arc(a) => arc_point(a, a.exit_angle),
+                CourseSegment::Straight(st) => st.end,
+            })
+        })
+    };
+    if let Some(target) = target {
         s.euler[2] = heading_to(target[0] - s.pos[0], target[2] - s.pos[2]);
     }
     update_matrix(s);
@@ -175,7 +202,9 @@ pub fn update_stuck(
     s: &mut Mtm2TruckState, p: &Mtm2TruckParams, ground: &dyn Mtm2Ground, rc: &RecoveryContext, speed: f64,
     contacts: u32, at_rest: bool, dt: f64,
 ) -> Option<RecoveryAction> {
-    if rc.autopilot && rc.racing && !rc.drag_gated {
+    if rc.autopilot && rc.racing && !rc.drag_gated && rc.cpu_self_right {
+        anchor_stuck(s, dt);
+    } else if rc.autopilot && rc.racing && !rc.drag_gated {
         if s.heli_timer <= 0.0 && speed < STUCK_SPEED {
             s.heli_timer -= dt;
         } else if s.heli_timer < 0.0 {
@@ -209,6 +238,31 @@ pub fn update_stuck(
     if at_rest { at_rest_action(s, p, ground, rc, contacts) } else { None }
 }
 
+/// CP4 beta 0.55's stuck test for an autopilot truck, in place of the speed count: leaving a circle of `ANCHOR_FT`
+/// round the anchor re-anchors it (and clears a count-down not yet due); staying in it for `ANCHOR_S` sets the
+/// count-down due. In flight, or after a reset, the truck is anchored afresh.
+fn anchor_stuck(s: &mut Mtm2TruckState, dt: f64) {
+    let (x, z) = (s.pos[0], s.pos[2]);
+    let Some(a) = s.stuck_anchor.as_mut().filter(|_| s.heli_timer <= 0.0) else {
+        s.stuck_anchor = Some(StuckAnchor { x, z, time: 0.0 });
+        return;
+    };
+    if hypot2(x - a.x, z - a.z) > ANCHOR_FT {
+        *a = StuckAnchor { x, z, time: 0.0 };
+        if s.heli_timer < 0.0 && s.heli_timer > STUCK_LIMIT_S {
+            s.heli_timer = 0.0;
+        }
+        return;
+    }
+    a.time += dt;
+    if a.time < ANCHOR_S {
+        return;
+    }
+    s.heli_timer = ANCHOR_HELI_TIMER;
+    // Anchored afresh after the flight (the truck step, and so this test, does not run while it flies).
+    s.stuck_anchor = None;
+}
+
 fn at_rest_action(
     s: &mut Mtm2TruckState, p: &Mtm2TruckParams, ground: &dyn Mtm2Ground, rc: &RecoveryContext, contacts: u32,
 ) -> Option<RecoveryAction> {
@@ -218,6 +272,9 @@ fn at_rest_action(
     }
     if rc.player {
         return if reset_truck(s, rc, contacts) { Some(RecoveryAction::Reset) } else { None };
+    }
+    if rc.cpu_self_right {
+        return if reset_truck_facing(s, rc, contacts, rc.face_target) { Some(RecoveryAction::Reset) } else { None };
     }
     if rc.difficulty < difficulty::PROFESSIONAL || rc.pro_lift {
         return if lift_off(s, p, ground, rc, contacts) { Some(RecoveryAction::Lift) } else { None };

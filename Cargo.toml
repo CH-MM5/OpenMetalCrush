@@ -56,6 +56,12 @@ rustls = { version = "=0.23.46", default-features = false, features = ["ring", "
 webpki-roots = "=1.0.12"
 futures-util = { version = "=0.3.34", default-features = false, features = ["sink", "std"] }
 url = "=2.5.9"
+# The POD manager's mtm2.com tab (openmetalcrush::pod_downloads): HTTPS by ureq over the same rustls with ring and webpki's
+# roots as the rooms, SHA-256 to check a download against mtm2.com's catalog, the catalog's JPEG thumbnails.
+ureq = { version = "=3.5.2", default-features = false, features = ["rustls"] }
+sha2 = "=0.10.9"
+getrandom = "=0.2.17"
+zune-jpeg = "=0.5.15"
 
 [profile.release]
 debug = 1

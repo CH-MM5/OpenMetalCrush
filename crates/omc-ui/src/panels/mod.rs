@@ -14,6 +14,7 @@ pub mod install;
 pub mod jukebox;
 pub mod kpodman_lite;
 pub mod options;
+pub mod mtm2_browser;
 pub mod pod_manager;
 pub mod widgets;
 

@@ -107,6 +107,14 @@ pub struct AutopilotState {
     pub candidates: u32,
 }
 
+/// CP4 beta 0.55's stuck-test anchor (`Mtm2TruckState::stuck_anchor`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct StuckAnchor {
+    pub x: f64,
+    pub z: f64,
+    pub time: f64,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct Mtm2TruckState {
     pub pos: [f64; 3],
@@ -158,6 +166,10 @@ pub struct Mtm2TruckState {
     /// Community Patch 4 beta 0.54 hotfix 2 (OpenMTM2 CP4_EXE_ANALYSIS.md 20.6): the physics frame the entry trackers
     /// count, one more at each contact probe (the TS's `collisionFrame`, absent until then).
     pub collision_frame: f64,
+    /// Community Patch 4 beta 0.55's stuck test (recovery.rs `cpu_self_right`, OpenMTM2 CP4_EXE_ANALYSIS.md 24.3):
+    /// where the truck was last anchored (x, z) and how long it has stayed within `ANCHOR_FT` of it; None until the
+    /// test runs (the TS's `stuckAnchor`).
+    pub stuck_anchor: Option<StuckAnchor>,
     /// The moving surface's velocity (world, ft/s) at each contact point (20.5), None until a keyframed box's contact
     /// first sets one (the TS's `contactVel`); see `set_contact_vel`.
     pub contact_vel: Option<[f64; 48]>,
@@ -276,6 +288,7 @@ pub fn create_truck_state(pos: &[f64; 3], heading: f64, gear: i32, params: Optio
             candidates: 0,
         },
         collision_frame: 0.0,
+        stuck_anchor: None,
         contact_vel: None,
         support_vel: None,
     }

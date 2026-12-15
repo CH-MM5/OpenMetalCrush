@@ -35,7 +35,7 @@ use crate::drag_race::{
     CPU_FINISH_COAST_S, TREE_S,
 };
 use crate::heli_flight::{
-    course_window, create_flight, depart_visual, flight_visual, nearest_course_spot, spot_on_segment, step_flight,
+    course_look_ahead, course_window, create_flight, depart_visual, flight_visual, nearest_course_spot, spot_on_segment, step_flight,
     timer_visual, Exit, Flight, HeliVisual,
 };
 use crate::init::{SessionInit, TruckInit};
@@ -1153,6 +1153,8 @@ pub struct World {
     steer_expo: f64,
     steer_speed_sens: f64,
     checkpoint_heli: bool,
+    /// Community Patch 4 beta 0.55's race rules (docs/CP4_EXE_ANALYSIS.md 24 in OpenMTM2).
+    cp4_rules_055: crate::init::Cp4Rules055,
     has_extension: bool,
     /// Hockey's rink ground under the trucks (`extensionSessionGround`, hockey.js `rinkGround`).
     rink_ground: bool,
@@ -1824,6 +1826,7 @@ impl Session {
             steer_expo: num(init.steer_expo, 100.0, 0.0, 100.0),
             steer_speed_sens: num(init.steer_speed_sens, 35.0, 0.0, 100.0),
             checkpoint_heli: init.checkpoint_heli,
+            cp4_rules_055: init.cp4_rules_055,
             has_extension: extension_payload.is_some(),
             rink_ground: crate::extensions::extension_rink_ground(extension_payload.as_ref()),
         };
@@ -1903,6 +1906,13 @@ impl Session {
             && race_init.map_or(0, |r| r.checkpoints.len()) >= if cpx_m == cpx_mode::DRAG { 1 } else { 4 };
         let parallel = cpx_m == cpx_mode::PARALLEL;
         let lane_of = |i: usize| init.trucks[i].lane.unwrap_or(i);
+        // CP4 beta 0.55: a truck at rest is righted in place on every difficulty, and an autopilot truck held within
+        // 30 ft for 5 s is lifted (OpenPhotex recovery `cpu_self_right`, `cpuSelfRight`); any race but a drag.
+        if world.cp4_rules_055.cpu_self_right && !drag_mode {
+            for t in trucks.iter_mut() {
+                t.recovery.cpu_self_right = true;
+            }
+        }
         let mut drag = if drag_mode {
             let r = race_init.expect("a drag race");
             let used = [0, 1].map(|lane| (0..init.trucks.len()).any(|i| lane_of(i) == lane));
@@ -1992,6 +2002,10 @@ impl Session {
                 t.lane = lane_of(i);
                 t.ap = Some(TruckAp { course: if t.lane == 1 { CourseRef::Mirrored } else { CourseRef::Main }, drag_mode: true });
                 t.drag_mode = true;
+                // CP4 beta 0.55's "stay crashed": a drag truck is never the player's for the reset (`dragNoRecovery`).
+                if world.cp4_rules_055.drag_stay_crashed {
+                    t.recovery.player = false;
+                }
                 t.front_z = t.params.hubs.iter().map(|q| q[2]).fold(f64::NEG_INFINITY, max) + t.params.tire_radius_ft;
                 t.stage_depth = init.trucks[i].stage_depth;
                 t.launch = init.trucks[i].launch.filter(|v| v.is_finite());
@@ -2576,6 +2590,8 @@ fn create_truck(
         // The OMTM2 drivers' choice; the MTM2 and EVO drivers keep the game's Professional reset, MTM1's always lifts.
         pro_lift: world.ai_behaviour == AiBehaviour::Omtm2,
         missed_lift: world.ai_behaviour == AiBehaviour::Mtm1,
+        cpu_self_right: false,
+        face_target: None,
     };
     // Shift gears in automatic (Advanced, OMTM2): the player's box takes LB / RB and the keys.
     if human && world.init_shift_in_auto {
@@ -2689,6 +2705,15 @@ fn recovery_of(env: &Env<'_>, t: &mut Truck, i: Option<usize>) {
     t.recovery.segment = oriented_segment(own, i, rev);
     let prev = if rev { (i + 1) % n } else { (i + n - 1) % n };
     t.recovery.previous = oriented_segment(own, prev, rev);
+    // CP4 beta 0.55: a righted computer truck faces the course 100 ft on from its nearest point; asked only near rest.
+    if t.recovery.cpu_self_right && !t.recovery.player {
+        let v = t.state.bvel;
+        t.recovery.face_target = if hypot3(v[0], v[1], v[2]) < 1.0 {
+            course_look_ahead(&oriented_course(own, rev), &t.state.pos, SELF_RIGHT_LOOK_FT, Some(i))
+        } else {
+            None
+        };
+    }
 }
 
 /// The helicopter for a stuck computer truck, at once (`liftStuck`).
@@ -3220,8 +3245,10 @@ impl Session {
             self.with_mutator(|m, s| m.tick(s));
         }
         // The at-rest reset and lift-off run only in the race state, not through the countdown (10.3).
+        // In a drag under CP4 beta 0.55's "stay crashed" no truck is racing for the recovery: no reset, stuck count or lift.
+        let no_recovery = self.drag_no_recovery();
         for t in self.trucks.iter_mut() {
-            t.recovery.racing = go && !t.remote;
+            t.recovery.racing = go && !t.remote && !no_recovery;
         }
         let cp4_net = self.remote_policy == RemotePolicy::Cp4;
         let n = self.trucks.len();
@@ -3720,7 +3747,7 @@ impl Session {
                 }
             }
             // The no-headway helicopter is the OMTM2 drivers' (the games' own check is the speed).
-            if self.world.ai_behaviour == AiBehaviour::Omtm2 || self.drag.is_some() {
+            if (self.world.ai_behaviour == AiBehaviour::Omtm2 || self.drag.is_some()) && !self.drag_no_heli() {
                 watch_headway(&env, &mut self.trucks[i], NO_HEADWAY_S);
             }
             return;
@@ -3757,6 +3784,9 @@ impl Session {
         apply_keyboard(&mut t.state.controls, &keys, &ctx);
         if let Some(j) = joystick {
             apply_joystick(&mut t.state.controls, j, &ctx);
+        }
+        if w.cp4_rules_055.low_speed_neutral && matches!(t.model, TruckModel::Mtm2) {
+            crate::cp4_shift::refuse_fast_neutral(&mut t.state.controls, t.params.auto_shift, t.state.bvel[2]);
         }
         // An Evolution truck's handbrake: under its own physics the game's (rear brakes locked, rear grip a tenth);
         // under MTM physics the rear brakes locked.
@@ -3882,6 +3912,7 @@ impl Session {
 
     /// The drag pass's tick: staging, the tree, the beams, the lanes and the times; at the green the clock starts.
     fn drag_step(&mut self) {
+        let sideways_dq = self.world.cp4_rules_055.drag_sideways_dq;
         let drag = self.drag.as_mut().expect("a drag");
         let lanes: Vec<Option<usize>> = (0..drag.lanes.len()).map(|lane| self.trucks.iter().position(|t| t.lane == lane)).collect();
         let views: Vec<Option<DragTruck>> = lanes
@@ -3895,6 +3926,8 @@ impl Session {
                         reversing: t.state.bvel[2] < -drag_race::REVERSE_SPEED && t.state.contact_count > 0,
                         // The front wheel's hub height, for a new-style drag's height band.
                         hub_y: hub_of(t)[1],
+                        // CP4 beta 0.55's sideways rule: the up axis's y under zero, a local truck only.
+                        rolled: sideways_dq && !t.remote && t.state.matrix[4] < 0.0,
                     }
                 })
             })
@@ -4031,12 +4064,13 @@ impl Session {
             return self.trucks[0].ap_level;
         }
         let summit = self.race.as_ref().is_some_and(|r| r.summit.is_some());
+        let no_recovery = self.drag_no_recovery();
         let p = &mut self.trucks[0];
         p.ap_level = level;
         p.autopilot = level == 2;
         p.human = level != 2;
         // In a Rumble every truck recovers as the player does.
-        p.recovery.player = level != 2 || summit;
+        p.recovery.player = (level != 2 || summit) && !no_recovery;
         p.recovery.autopilot = level == 2 && !summit;
         if let Some(r) = self.race.as_mut() {
             r.trucks[0].player = level != 2;
@@ -4069,7 +4103,7 @@ impl Session {
     /// the pterodactyl instead (`callHelicopter`).
     fn call_helicopter(&mut self, i: usize) {
         let racing_now = self.race.as_ref().map_or(true, race_started);
-        if self.trucks[i].recovery.summit || !racing_now || self.gold.slew {
+        if self.trucks[i].recovery.summit || !racing_now || self.gold.slew || self.drag_no_heli() {
             return;
         }
         if self.trucks[i].flight.is_some() {
@@ -4091,6 +4125,7 @@ impl Session {
         let racing = self.race.as_ref().is_some_and(|r| r.summit.is_none() && race_started(r));
         // An extension may name its own spot (Hockey: the rink's centre).
         let spot = self.extension.as_ref().and_then(|e| e.heli_spot(self, i)).or_else(|| if racing && w.checkpoint_heli && i == 0 { self.last_checkpoint_spot(i) } else { None })
+            .or_else(|| if racing && w.cp4_rules_055.heli_segment_start && i == 0 { self.segment_start_spot(i) } else { None })
             .or_else(|| {
                 let driven = oriented_course(&w.course, self.reversed);
                 nearest_course_spot(&driven, &here, |x, z, y| w.course_ground(x, z, y), if racing { Some(t.state.ap.segment) } else { None })
@@ -4102,6 +4137,43 @@ impl Session {
         t.flight = Some(flight);
         t.state.heli_timer = 1.0;
         t.exit = None;
+    }
+
+    /// In a drag under CP4 beta 0.55's "stay crashed" (`dragNoRecovery`): no truck is reset, counted as stuck or lifted.
+    fn drag_no_recovery(&self) -> bool {
+        self.drag.is_some() && self.world.cp4_rules_055.drag_stay_crashed
+    }
+
+    /// No helicopter at all in this drag (`dragNoHeli`): CP4 beta 0.55's rule, or "stay crashed", which implies it.
+    fn drag_no_heli(&self) -> bool {
+        self.drag.is_some() && (self.world.cp4_rules_055.drag_no_heli || self.world.cp4_rules_055.drag_stay_crashed)
+    }
+
+    /// CP4 beta 0.55's Helicopter to the segment start (`segmentStartSpot`): where the game's own helicopter takes a
+    /// computer truck (`lift_off`): a straight's start facing along it, or an arc's entry facing along the straight
+    /// before it. None without a course.
+    fn segment_start_spot(&self, i: usize) -> Option<([f64; 3], f64)> {
+        let t = &self.trucks[i];
+        let env = Env { world: &self.world, boxes: &self.level_boxes, meta: &self.box_meta, reversed: self.reversed, obstacle_grid: self.obstacle_grid.as_ref() };
+        let own = env.course_of(t);
+        if own.is_empty() {
+            return None;
+        }
+        let n = own.len();
+        let k = t.state.ap.segment % n;
+        let prev = if self.reversed { (k + 1) % n } else { (k + n - 1) % n };
+        let (at, heading) = match oriented_segment(own, k, self.reversed)? {
+            CourseSegment::Straight(st) => (st.start, (st.end[0] - st.start[0]).atan2(st.end[2] - st.start[2])),
+            CourseSegment::Arc(a) => {
+                let at = [a.centre[0] + a.entry_angle.sin() * a.radius, a.centre[1], a.centre[2] + a.entry_angle.cos() * a.radius];
+                let heading = match oriented_segment(own, prev, self.reversed) {
+                    Some(CourseSegment::Straight(pv)) => (pv.end[0] - pv.start[0]).atan2(pv.end[2] - pv.start[2]),
+                    _ => t.state.euler[2],
+                };
+                (at, heading)
+            }
+        };
+        Some(([at[0], self.world.course_ground(at[0], at[2], at[1]), at[2]], heading))
     }
 
     /// 4x4 Evolution 2's H key: 32 ft behind the last checkpoint passed, facing along it; None before the first.

@@ -12,7 +12,11 @@ use crate::settings::Settings;
 use serde_json::{Map, Value};
 
 /// The settings the owner decides for the room (`HOST_RULE_KEYS`).
-pub const HOST_RULE_KEYS: [&str; 9] = ["physics", "aiBehaviour", "aiSpeed", "opponentFps", "sonicTrucks", "shiftInAuto", "checkpointHeli", "difficulty", "cp4Collision"];
+pub const HOST_RULE_KEYS: [&str; 15] = [
+    "physics", "aiBehaviour", "aiSpeed", "opponentFps", "sonicTrucks", "shiftInAuto", "checkpointHeli", "difficulty", "cp4Collision",
+    // Community Patch 4 beta 0.55's race rules (OpenMTM2 docs/CP4_EXE_ANALYSIS.md 24).
+    "cp4DragNoHeli", "cp4DragStayCrashed", "cp4DragSidewaysDq", "cp4HeliSegmentStart", "cp4CpuSelfRight", "cp4LowSpeedNeutral",
+];
 
 /// A value a rule may carry (`ruleValue`): a boolean, a string or a finite number.
 fn rule_value(v: &Value) -> Option<Value> {

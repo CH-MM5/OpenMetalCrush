@@ -24,6 +24,7 @@ pub mod course_ground;
 pub mod course_repair;
 pub mod course_route;
 pub mod cp4_limits;
+pub mod cp4_shift;
 pub mod cp4_sync;
 pub mod cpr_anchors;
 pub mod cpr_driver;

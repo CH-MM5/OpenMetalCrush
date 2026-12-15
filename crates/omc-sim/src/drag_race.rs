@@ -46,6 +46,8 @@ pub mod out_code {
     pub const LANE: u32 = 97;
     pub const NOT_STAGED: u32 = 98;
     pub const RED_LIGHT: u32 = 99;
+    /// Community Patch 4 beta 0.55: the truck tipped past its side (OpenMTM2 docs/CP4_EXE_ANALYSIS.md 24).
+    pub const ROLLED: u32 = 100;
 }
 
 /// A disqualification.
@@ -57,6 +59,8 @@ pub enum Dq {
     NotStaged,
     RedLight,
     Wall,
+    /// CP4 beta 0.55's sideways rule.
+    Rolled,
 }
 
 impl Dq {
@@ -69,6 +73,7 @@ impl Dq {
             Dq::NotStaged => "not staged",
             Dq::RedLight => "red light",
             Dq::Wall => "wall",
+            Dq::Rolled => "rolled",
         }
     }
     /// The disqualification's code (`DQ_CODE`).
@@ -78,11 +83,12 @@ impl Dq {
             Dq::OutOfLane | Dq::Reversing | Dq::Wall => out_code::LANE,
             Dq::NotStaged => out_code::NOT_STAGED,
             Dq::RedLight => out_code::RED_LIGHT,
+            Dq::Rolled => out_code::ROLLED,
         }
     }
     /// The first disqualification of a code (`Object.keys(DQ_CODE).find`).
     pub fn of_code(code: u32) -> Option<Dq> {
-        [Dq::Timeout, Dq::OutOfLane, Dq::Reversing, Dq::NotStaged, Dq::RedLight, Dq::Wall].into_iter().find(|d| d.code() == code)
+        [Dq::Timeout, Dq::OutOfLane, Dq::Reversing, Dq::NotStaged, Dq::RedLight, Dq::Wall, Dq::Rolled].into_iter().find(|d| d.code() == code)
     }
 }
 
@@ -228,6 +234,19 @@ mod strip_line_tests {
         drag.lanes[1].remote = false;
         drag_collision(&mut drag, 1, 0);
         assert!(drag.lanes[1].rerun, "this machine's own lane is judged here");
+    }
+
+    // tests/drag-race.test.mjs, "CP4 beta 0.55: a truck on its side is out (100)".
+    #[test]
+    fn a_truck_on_its_side_is_out() {
+        let beam = |z: f64| cp([0.0, 0.0, z], [40.0, 10.0, 1.0]);
+        let mut drag = create_drag(&[beam(0.0), beam(1.5), beam(4.0), beam(300.0)], [true, true], DragRules::Mtm1, None, 1.0);
+        let truck = |rolled| Some(DragTruck { front: [0.0, 0.0, -50.0], centre: [0.0, 0.0, -55.0], reversing: false, hub_y: 1.0, rolled });
+        drag_tick(&mut drag, &[truck(false), truck(true)], 1.0 / 60.0);
+        assert_eq!(drag.lanes[0].dq, None);
+        assert_eq!(drag.lanes[1].dq, Some(Dq::Rolled));
+        assert_eq!(Dq::Rolled.code(), out_code::ROLLED);
+        assert_eq!(out_code::ROLLED, 100);
     }
 }
 
@@ -417,6 +436,8 @@ pub struct DragTruck {
     pub centre: [f64; 3],
     pub reversing: bool,
     pub hub_y: f64,
+    /// CP4 beta 0.55's sideways rule: the body's up axis below the horizon, set only when the rule is on.
+    pub rolled: bool,
 }
 
 /// One step. `trucks[i]` is lane i's truck, or None. Returns true on the step the tree turns green.
@@ -467,6 +488,11 @@ pub fn drag_tick(drag: &mut Drag, trucks: &[Option<DragTruck>], dt: f64) -> bool
             None
         };
         if settled(lane) {
+            continue;
+        }
+        // CP4 beta 0.55's sideways rule (`truck.rolled`): out at once, at any time of the pass.
+        if truck.rolled {
+            lane.dq = Some(Dq::Rolled);
             continue;
         }
         if pre.is_some() && lane.state < staged::PRESTAGED {

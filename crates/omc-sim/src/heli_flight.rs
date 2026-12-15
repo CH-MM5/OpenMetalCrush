@@ -173,6 +173,58 @@ pub fn nearest_course_spot(
     Some(CourseSpot { pos: [b.x, y, b.z], heading: b.heading, distance: b.distance, segment })
 }
 
+/// A segment's length along the course, ft (in x and z).
+fn segment_length(seg: &CourseSegment) -> f64 {
+    match seg {
+        CourseSegment::Arc(a) => wrap_pi(a.exit_angle - a.entry_angle).abs() * a.radius,
+        CourseSegment::Straight(s) => hypot2(s.end[0] - s.start[0], s.end[2] - s.start[2]),
+    }
+}
+
+/// The point `u` (0 to 1) of the way along a segment, (x, z).
+fn segment_point(seg: &CourseSegment, u: f64) -> (f64, f64) {
+    match seg {
+        CourseSegment::Arc(a) => {
+            let angle = a.entry_angle + wrap_pi(a.exit_angle - a.entry_angle) * u;
+            (a.centre[0] + angle.sin() * a.radius, a.centre[2] + angle.cos() * a.radius)
+        }
+        CourseSegment::Straight(s) => (lerp(s.start[0], s.end[0], u), lerp(s.start[2], s.end[2], u)),
+    }
+}
+
+/// The point `ahead` ft on along the course from its point nearest `pos` (in x and z), with `y` the truck's own, or
+/// None for no course (`courseLookAhead`). `around` keeps the search to the part of the course round the truck's
+/// segment. Community Patch 4 beta 0.55 faces a righted computer truck at this point with `ahead` 100 ft.
+pub fn course_look_ahead(course: &[CourseSegment], pos: &[f64; 3], ahead: f64, around: Option<usize>) -> Option<[f64; 3]> {
+    if course.is_empty() {
+        return None;
+    }
+    let mut best: Option<(Spot, usize)> = None;
+    for i in course_window(course.len(), around, WINDOW_BACK, WINDOW_AHEAD) {
+        if let Some(spot) = spot_on_segment(&course[i], pos) {
+            if best.map_or(true, |(b, _)| spot.distance < b.distance) {
+                best = Some((spot, i));
+            }
+        }
+    }
+    let (b, mut i) = best?;
+    let (mut u, mut left) = (b.u, ahead);
+    // At most once round the course.
+    for _ in 0..=course.len() {
+        let length = segment_length(&course[i]);
+        let rest = (1.0 - u) * length;
+        if rest >= left && length > 0.0 {
+            let (x, z) = segment_point(&course[i], u + left / length);
+            return Some([x, pos[1], z]);
+        }
+        left -= rest;
+        i = (i + 1) % course.len();
+        u = 0.0;
+    }
+    let (x, z) = segment_point(&course[i], 0.0);
+    Some([x, pos[1], z])
+}
+
 /// A flight under way (`createFlight`).
 #[derive(Debug, Clone, PartialEq)]
 pub struct Flight {
@@ -314,6 +366,31 @@ mod tests {
             track_width: 0.0,
             last_entry: false,
         })
+    }
+
+    // OpenMTM2 tests/heli-flight.test.mjs, "CP4 beta 0.55: the look-ahead point is 100 ft on along the course".
+    #[test]
+    fn the_look_ahead_point_is_100_ft_on_along_the_course() {
+        let arc = CourseSegment::Arc(openphotex_sim::mtm2::CourseArc {
+            centre: [50.0, 0.0, 200.0],
+            entry_angle: -PI / 2.0,
+            exit_angle: 0.0,
+            radius: 50.0,
+            dec_point: 0.0,
+            speed: 0.0,
+            bank: 0.0,
+            last_entry: false,
+        });
+        let course = [straight([0.0, 0.0, 0.0], [0.0, 0.0, 200.0]), arc, straight([50.0, 0.0, 250.0], [300.0, 0.0, 250.0])];
+        let near = |a: f64, b: f64| assert!((a - b).abs() < 1e-6, "{a} != {b}");
+        let a = course_look_ahead(&course, &[10.0, 7.0, 50.0], 100.0, None).unwrap();
+        near(a[0], 0.0);
+        near(a[1], 7.0);
+        near(a[2], 150.0);
+        let b = course_look_ahead(&course, &[0.0, 0.0, 180.0], 100.0, None).unwrap();
+        near(b[2], 250.0);
+        near(b[0], 50.0 + (100.0 - 20.0 - PI * 25.0));
+        assert_eq!(course_look_ahead(&[], &[0.0; 3], 100.0, None), None);
     }
 
     // OpenMTM2 tests/heli-flight.test.mjs (629cb0c): "the ground is asked with the height the course runs at, so a
