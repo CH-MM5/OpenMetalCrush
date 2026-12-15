@@ -960,10 +960,6 @@ impl Settings {
     pub fn migrate(stored: Value) -> Settings {
         let Value::Object(mut map) = stored else { return Settings::default() };
         migrate_map(&mut map);
-        // The preview had two controls. Prefer the saved snapping choice when both exist.
-        if let Some(Value::Bool(center)) = map.remove("centerBillboards") {
-            map.entry("snapTreesToHitboxes").or_insert(Value::Bool(center));
-        }
         Settings::from_map(map)
     }
 

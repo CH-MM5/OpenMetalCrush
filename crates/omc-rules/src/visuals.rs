@@ -146,19 +146,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn tree_snapping_migrates_the_preview_controls() {
-        for (profile, expected) in [
-            (r#"{"centerBillboards":false}"#, false),
-            (r#"{"centerBillboards":false,"snapTreesToHitboxes":true}"#, true),
-            (r#"{"centerBillboards":true,"snapTreesToHitboxes":false}"#, false),
-        ] {
-            let settings = Settings::from_json(profile);
-            assert_eq!(track_visuals(&settings, 0, None).snap_trees_to_hitboxes, expected);
-            assert!(settings.to_value().get("centerBillboards").is_none());
-        }
-    }
-
-    #[test]
     fn tree_snapping_defaults_on_and_preserves_opt_out() {
         let mut settings = Settings::from_json("{}");
         assert!(Settings::default().snap_trees_to_hitboxes);
