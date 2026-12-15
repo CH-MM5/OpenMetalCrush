@@ -111,17 +111,6 @@ mod tests {
     }
 
     #[test]
-    fn existing_profiles_enable_centering_independently_of_snapping() {
-        use omc_rules::settings::Settings;
-        let mut settings = Settings::from_json("{}");
-        assert!(settings.center_billboards);
-        settings.center_billboards = false;
-        settings.snap_trees_to_hitboxes = true;
-        let saved = Settings::from_json(&settings.to_json());
-        assert!(!saved.center_billboards && saved.snap_trees_to_hitboxes);
-    }
-
-    #[test]
     fn base_ignores_branches_and_root_flare() {
         let (model, mut t) = card();
         for y in 0..20 {

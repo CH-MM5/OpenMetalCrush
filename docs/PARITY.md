@@ -204,14 +204,13 @@ Silent updates to v0.7.5, ported under the same version:
 
 ## Desktop scenery alignment
 
-OpenMetalCrush adds two independent settings in Advanced → OMTM2. `centerBillboards` defaults to true
-and estimates the horizontal center of the visible base of transparent facing scenery. `snapTreesToHitboxes`
-defaults to true and aligns a recognized MTM2 tree with a nearby trunk box. Both are applied on track load.
-Disable both to preserve the track’s original scenery transforms. The simulation, authored placements on disk
+OpenMetalCrush adds **Snap trees to hitboxes** in Advanced → OMTM2. `snapTreesToHitboxes` defaults to true.
+On track load it centers transparent facing scenery and aligns recognized MTM2 trees with nearby trunk boxes.
+Disable it to preserve the track’s original scenery transforms. The simulation, authored placements on disk
 and race rules are unchanged.
 
 The GOLD overlay and the desktop driver-name visibility check now convert SIT dimensions into model axes.
-This correction remains active with both settings off. See [the rendering notes](RENDER_HOOKS.md#scenery-alignment)
+This correction remains active with snapping off. See [the rendering notes](RENDER_HOOKS.md#scenery-alignment)
 for the matching rules, limitations and checks.
 
 ## OMC fixes to ported behaviour (2026-12-03)

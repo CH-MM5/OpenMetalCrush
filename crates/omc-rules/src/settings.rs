@@ -472,7 +472,6 @@ pub struct Settings {
     pub mtm1_trucks_apart: bool,
     pub mtm1_particles: bool,
     pub original_backdrops: bool,
-    pub center_billboards: bool,
     pub snap_trees_to_hitboxes: bool,
     pub mtm1_sounds: bool,
     pub mtm1_earth_sky: bool,
@@ -691,7 +690,6 @@ impl Default for Settings {
             mtm1_trucks_apart: true,
             mtm1_particles: false,
             original_backdrops: false,
-            center_billboards: true,
             snap_trees_to_hitboxes: true,
             mtm1_sounds: false,
             mtm1_earth_sky: false,
@@ -962,6 +960,10 @@ impl Settings {
     pub fn migrate(stored: Value) -> Settings {
         let Value::Object(mut map) = stored else { return Settings::default() };
         migrate_map(&mut map);
+        // The preview had two controls. Prefer the saved snapping choice when both exist.
+        if let Some(Value::Bool(center)) = map.remove("centerBillboards") {
+            map.entry("snapTreesToHitboxes").or_insert(Value::Bool(center));
+        }
         Settings::from_map(map)
     }
 

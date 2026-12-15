@@ -63,9 +63,9 @@ the particles and the lamps plug in here. Line numbers are as Wave A left them.
   face the camera keep their original coordinates. The algorithm assumes rectangular texture mapping.
   Low foliage, broad roots, unusual UV layouts and non-tree props can give imperfect estimates.
 - To verify in game, use a stock MTM2 install, load Farm Road 29, type `GOLD` and press **Ctrl+B**. Compare
-  the same tree from opposite sides. With both options off, the overlay should already be upright. Enable
-  centering and reload to check the rotation pivot, then enable snapping and reload to check the pivot against
-  the trunk box. The wireframe should stay fixed throughout.
+  the same tree from opposite sides. With **Snap trees to hitboxes** off, the overlay should already be upright.
+  Enable it in Advanced → OMTM2, reload and check the trunk against the box from both sides.
+  The wireframe should stay fixed throughout.
 
 ## The world's shaders
 

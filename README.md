@@ -14,14 +14,10 @@ the offline copy.
 
 ## Tree and scenery alignment
 
-Under **Options → Advanced → OMTM2**, two independent settings take effect the next time a track loads.
-
-- **Center transparent scenery** (on by default) keeps the visible base of flat scenery near its rotation axis
-  as it turns toward the camera. It also affects plants and signs. Turn it off to keep the original artwork placement.
-- **Snap trees to hitboxes** (on by default) moves the visible tree over a nearby trunk box on MTM2 tracks,
-  including add-ons. Disable both settings to restore the original placement. Unclear matches stay in place.
-
-Neither setting moves collision boxes or edits track files. No replacement POD is needed. To inspect the boxes,
+**Options → Advanced → OMTM2 → Snap trees to hitboxes** is on by default. When a track loads, it centers
+transparent scenery marked Facing, including signs and plants, and aligns recognized MTM2 trees with matching
+trunk boxes on stock and add-on tracks. Turn it off to restore original placement. Collision boxes and track
+files stay unchanged. No replacement POD is needed. To inspect the boxes,
 type `GOLD` during a race and press **Ctrl+B** to cycle through wireframe, solid and off.
 
 ## Building

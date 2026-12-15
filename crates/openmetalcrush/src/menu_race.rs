@@ -259,7 +259,7 @@ pub fn build_with(
     let look = if settings.look.as_str() == "classic" { Look::Classic } else { Look::Enhanced };
     // The sky is kept in every weather: the renderer hides it where the weather shows fog alone, and with "Volumetric
     // weather" draws it veiled in every weather (weather-scene.js `skyShown`).
-    let mut adapted = adapt_with(&build.render, look, true, settings.reflections, settings.cp4_normal_map_strength, settings.center_billboards);
+    let mut adapted = adapt_with(&build.render, look, true, settings.reflections, settings.cp4_normal_map_strength, visuals.snap_trees_to_hitboxes);
     // MTM2's blimp on a Circuit or a Rally at detail 2 or more (race.js `hasBlimp` by the track's type and the stored
     // detail level), unless Options leave it out.
     let blimp = adapted.scene.blimp.is_some() && settings.mtm2_blimp && omc_rules::blimp::has_blimp(settings.detail_level, &track.race_type);

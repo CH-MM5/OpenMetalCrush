@@ -8,12 +8,9 @@ Monster Truck Madness 2, read in place.
 
 - GOLD’s **Ctrl+B** overlay now draws track-defined boxes and ramps with the correct width, height and length.
   This fixes sideways trunk boxes. Driver name visibility uses the same axis order.
-- **Options → Advanced → OMTM2 → Center transparent scenery** is on by default, including for existing profiles.
-  It centers the visible base of flat, camera-facing artwork as the track loads. Switch it off if an intentionally
-  offset sign or an irregular plant looks better in its original position.
-- **Snap trees to hitboxes** is on by default. It aligns recognizable MTM2 trees
-  with separate trunk boxes on stock and add-on tracks. Both changes are visual. Existing track files and
-  driving physics stay unchanged.
+- **Options → Advanced → OMTM2 → Snap trees to hitboxes** is on by default. It centers transparent scenery
+  marked Facing, including signs and plants, and aligns MTM2 trees with matching hitboxes on stock and add-on
+  tracks. Reload the track after changing it. Driving physics and track files stay unchanged.
 
 ## Downloads
 
