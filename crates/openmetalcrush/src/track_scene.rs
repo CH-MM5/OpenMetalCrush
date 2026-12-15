@@ -486,6 +486,25 @@ fn colored_gear_lamp(mut mesh: SceneMesh, order: &[usize], gear: i32) -> SceneMe
     mesh
 }
 
+/// The headlight-on version of a 3D speedometer or tachometer needle. The needle is a separate model, so it
+/// can be self-lit without guessing its colour from a material's tint (textured parts normally have a white tint).
+/// Keep the original texture, alpha and geometry; dark hubs stay dark and painted red faces gain a brighter red.
+fn lit_cockpit_needle(mesh: &SceneMesh) -> SceneMesh {
+    let mut lit = mesh.clone();
+    for part in &mut lit.parts {
+        let mat = &mut part.material;
+        mat.lighting = Lighting::Unlit;
+        mat.weather_shade = false;
+        mat.emissive = 0;
+        mat.cp3 = None;
+        let [r, g, b, a] = mat.color;
+        if mat.texture.is_none() && r >= 24 && r > g.saturating_add(12) && r > b.saturating_add(12) {
+            mat.color = [r.max(220), g.min(35), b.min(35), a];
+        }
+    }
+    lit
+}
+
 /// An animated model for the morph drawer (omc-render `evo_life`: the AI life's bird, the pterodactyl): its mesh as the
 /// look draws a model, and each keyframe's positions and normals in the mesh's vertex order (the mesh's own for a still
 /// model), for `count` instances.
@@ -1009,7 +1028,22 @@ pub fn adapt_with(r: &RenderData, look: Look, sky_shown: bool, reflections: bool
             let (lamp, order) = model_mesh_ordered(&mut p, r, model, look);
             colored_gear_lamp(lamp, &order, i as i32 + 1)
         });
-        scene.cockpits.push(CockpitModel { cab, parts, gear_lamps, shift_light });
+        // Alternate materials only: preserve the original geometry and the unlit-night appearance when lamps are off.
+        let mut lit_cab = cab.clone();
+        if let Some(model) = l.cab.as_deref().and_then(|n| c.model(n)) {
+            for (part, &i) in lit_cab.parts.iter_mut().zip(&order) {
+                let name = model.meshes[i].texture_name.to_ascii_uppercase();
+                let stem = name.rsplit(['\\', '/']).next().unwrap_or("").split('.').next().unwrap_or("");
+                if matches!(stem, "CPD_SPEEDO" | "CPD_TACH") {
+                    part.material.lighting = Lighting::Unlit;
+                    part.material.color = [190, 190, 190, part.material.color[3]];
+                    part.material.cp3 = None;
+                }
+            }
+        }
+        // Only the two instrument models have a lamp-on variant; the wheel and shifter are never changed.
+        let lit_needles = std::array::from_fn(|i| parts[i].as_ref().map(|(m, _)| lit_cockpit_needle(m)));
+        scene.cockpits.push(CockpitModel { cab, lit_cab, lit_needles, parts, gear_lamps, shift_light });
     }
     // The drag tree's face (render/drag-tree-lamps.js): the layer every material drawn with TRLFACE.RAW samples, which
     // shines by itself; repainted as the tree runs.
@@ -1321,6 +1355,42 @@ mod tests {
         assert!(mat.blended && !mat.additive && !mat.writes_depth());
         assert!(!mat.cutout && mat.alpha_ref == 0);
         assert!(mat.texture.is_none());
+    }
+
+    #[test]
+    fn cockpit_needles_self_light_regardless_of_material_colour() {
+        let texture = TextureRef { array: 1, layer: 2 };
+        let materials = [
+            Material { color: [255; 4], texture: Some(texture), cutout: true, ..Default::default() },
+            Material { color: [120, 20, 15, 200], ..Default::default() },
+            Material { color: [30, 4, 4, 255], ..Default::default() },
+            Material { color: [200, 200, 200, 255], ..Default::default() },
+            Material { color: [12, 12, 12, 255], ..Default::default() },
+            Material { color: [160, 10, 10, 255], texture: Some(texture), ..Default::default() },
+        ].map(|m| Material { lighting: Lighting::Smooth, weather_shade: true, emissive: 4, cp3: Some(omc_render::Cp3::default()), ..m });
+        let original = SceneMesh {
+            positions: vec![0.0; materials.len() * 9],
+            uvs: vec![0.0; materials.len() * 6],
+            indices: (0..materials.len() as u32 * 3).collect(),
+            parts: materials.iter().enumerate().map(|(i, &material)| MeshPart { first_index: i as u32 * 3, index_count: 3, material }).collect(),
+            ..Default::default()
+        };
+        let lit = lit_cockpit_needle(&original);
+        assert_eq!(lit.positions, original.positions);
+        assert_eq!(lit.uvs, original.uvs);
+        assert_eq!(lit.indices, original.indices);
+        for (i, part) in lit.parts.iter().enumerate() {
+            let expected_color = match i {
+                1 => [220, 20, 15, 200],
+                2 => [220, 4, 4, 255],
+                _ => materials[i].color,
+            };
+            let expected = Material { color: expected_color, lighting: Lighting::Unlit, weather_shade: false, emissive: 0, cp3: None, ..materials[i] };
+            assert_eq!(part.material, expected);
+            assert_eq!(original.parts[i].material, materials[i], "headlights off keeps the original material");
+            assert_eq!(part.first_index, original.parts[i].first_index);
+            assert_eq!(part.index_count, original.parts[i].index_count);
+        }
     }
 
     /// track-scene.js `modelMaterial`'s record mapping.

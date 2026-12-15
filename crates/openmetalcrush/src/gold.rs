@@ -132,6 +132,7 @@ impl Gold {
     }
 
     /// A key went down (`onKeyDown`). `chord`: Ctrl or Alt held. `ask` runs a session command and answers.
+    #[allow(clippy::too_many_arguments)]
     pub fn key_down(
         &mut self, code: &str, repeat: bool, chord: bool, shift: bool, weather: (i32, Option<u32>), bindings: &omc_rules::input::bindings::Bindings, ask: &mut dyn FnMut(Command) -> Option<CommandResult>,
     ) -> GoldKey {

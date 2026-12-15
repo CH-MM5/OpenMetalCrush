@@ -1670,16 +1670,13 @@ impl App {
                 .then(|| self.slot_models.get(target).and_then(|m| self.looks.truck_cockpits.get(*m).copied().flatten()))
                 .flatten()
                 .filter(|k| *k < self.looks.cockpit_layouts.len());
-            match cockpit {
-                Some(k) => {
+            if let Some(k) = cockpit {
                     let layout = &self.looks.cockpit_layouts[k];
                     let (turn, (yaw, pitch)) = self.rig.cockpit_angles();
                     let eye = layout.eye.unwrap_or(omc_rules::cockpit3d::DEFAULT_EYE);
                     let e = omc_rules::cockpit3d::cockpit_camera(&shown[target].matrix, watched_pos, eye, turn, yaw, pitch);
                     view = omc_rules::camera_rig::CameraView { position: e.position, forward: e.forward, up: e.up, fov_deg: omc_rules::cockpit3d::layout_vertical_fov(layout) };
                     seated = Some((k, turn, e));
-                }
-                None => {},
             }
             // GOLD's Z-mode zoom (ui/gold-mode.js `setZoom`, three.js `camera.zoom`).
             let zoom = self.gold.zoom();

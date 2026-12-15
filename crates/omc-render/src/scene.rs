@@ -300,6 +300,8 @@ pub struct Beam {
 #[derive(Debug, Clone, Default)]
 pub struct CockpitModel {
     pub cab: SceneMesh,
+    pub lit_cab: SceneMesh,
+    pub lit_needles: [Option<SceneMesh>; 2],
     pub parts: [Option<(SceneMesh, [f64; 3])>; 4],
     pub gear_lamps: [SceneMesh; 6],
     pub shift_light: SceneMesh,
