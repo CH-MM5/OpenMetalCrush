@@ -19,7 +19,8 @@ PLATFORM="${1:-}"
 NAME=OpenMetalCrush
 PACK="${OMC_FREE_PACK:-$ROOT/../openmtm2.github.io/freepack}"
 PY="$(command -v python3 || command -v python)"
-VERSION="$(cargo metadata --no-deps --format-version 1 | "$PY" -c 'import json,sys; print(next(p["version"] for p in json.load(sys.stdin)["packages"] if p["name"]=="openmetalcrush"))')"
+# Python on Windows ends its lines with CR LF: every answer read from it drops the CRs.
+VERSION="$(cargo metadata --no-deps --format-version 1 | "$PY" -c 'import json,sys; print(next(p["version"] for p in json.load(sys.stdin)["packages"] if p["name"]=="openmetalcrush"))' | tr -d '\r')"
 DIST="$ROOT/dist"
 PKG="$ROOT/target/release-package"
 
@@ -51,7 +52,8 @@ if int(lines[0]) != len(lines) - 1 or [l.upper() for l in lines[1:]] != [n.upper
 print("\n".join(names))
 PY
 )"
-echo "   $(echo "$PODS" | wc -l | tr -d ' ') archives, version $("$PY" -c 'import json,sys; print(json.load(open(sys.argv[1]))["version"])' "$PACK/pack.json")"
+PODS="$(printf '%s\n' "$PODS" | tr -d '\r')"
+echo "   $(echo "$PODS" | wc -l | tr -d ' ') archives, version $("$PY" -c 'import json,sys; print(json.load(open(sys.argv[1]))["version"])' "$PACK/pack.json" | tr -d '\r')"
 
 WORK="$PKG/$PLATFORM-freepack"
 STAGE="$WORK/$NAME-$VERSION-$SUFFIX-freepack"

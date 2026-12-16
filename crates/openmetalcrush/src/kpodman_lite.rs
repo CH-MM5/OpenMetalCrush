@@ -224,7 +224,8 @@ mod tests {
         assert!(check.missing.is_empty(), "{:?}", check.missing);
         assert_eq!(check.files.len(), entries.len());
         assert_eq!(check.files[0].1, PathBuf::from(&outside));
-        assert!(check.files[1].1.to_string_lossy().to_uppercase().ends_with("MY PODS/TRACK ONE.POD"));
+        // Either separator: Windows joins the folder with a backslash.
+        assert!(check.files[1].1.to_string_lossy().to_uppercase().replace('\\', "/").ends_with("MY PODS/TRACK ONE.POD"));
         let mut mounts = Mounts { folder: Some(root.to_string_lossy().into_owned()), unmounted: vec!["UI.POD".into()], ..Default::default() };
         let back = mounts.reload_pod_ini(&check.files.iter().map(|(k, _)| k.clone()).collect::<Vec<_>>());
         assert_eq!(back, ["UI.POD"]);
