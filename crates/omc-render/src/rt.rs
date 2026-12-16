@@ -401,7 +401,7 @@ impl<'a> RtBuilder<'a> {
             let mut enc = d.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("rays: models") });
             let entries: Vec<wgpu::BlasBuildEntry> = models[start..end].iter().map(|m| m.entry(vertices, indices, 0)).collect();
             enc.build_acceleration_structures(entries.iter(), std::iter::empty());
-            q.submit([enc.finish()]);
+            crate::queue_gate::submit(q, [enc.finish()]);
             start = end;
         }
         let still_room = self.terrain.map_or(0, |_| COPIES)
@@ -588,7 +588,7 @@ impl Texels {
                 pass.dispatch_workgroups(side.div_ceil(8), side.div_ceil(8), n);
             }
         }
-        q.submit([enc.finish()]);
+        crate::queue_gate::submit(q, [enc.finish()]);
         Ok(Texels { view: read_view, sampler, firsts, side, bytes })
     }
 }
@@ -633,7 +633,7 @@ impl RtEmpty {
         let tlas = d.create_tlas(&wgpu::CreateTlasDescriptor { label: Some("rays: none"), max_instances: 1, flags: wgpu::AccelerationStructureFlags::PREFER_FAST_TRACE, update_mode: wgpu::AccelerationStructureUpdateMode::Build });
         let mut enc = d.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("rays: none") });
         enc.build_acceleration_structures(std::iter::empty(), std::iter::once(&tlas));
-        q.submit([enc.finish()]);
+        crate::queue_gate::submit(q, [enc.finish()]);
         let buf = |label: &str, size: u64| d.create_buffer(&wgpu::BufferDescriptor { label: Some(label), size, usage: wgpu::BufferUsages::STORAGE, mapped_at_creation: false });
         // One 1x1 white layer in the hardware texture array.
         let tex = d.create_texture(&wgpu::TextureDescriptor {

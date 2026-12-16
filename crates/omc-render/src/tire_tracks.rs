@@ -1085,7 +1085,7 @@ impl Ruts {
             pass.set_index_buffer(soft.indices.slice(..), wgpu::IndexFormat::Uint32);
             pass.draw_indexed(0..(gpu.pieces * SOFT_INDICES) as u32, 0, 0..1);
         }
-        q.submit([encoder.finish()]);
+        crate::queue_gate::submit(q, [encoder.finish()]);
     }
 
     /// The map made the first time it is drawn, and every ring's bind group then reading it.
@@ -1152,7 +1152,7 @@ impl Ruts {
                 pass.draw_indexed(0..(gpu.patch_count * PATCH_INDICES) as u32, 0, 0..1);
             }
         }
-        q.submit([encoder.finish()]);
+        crate::queue_gate::submit(q, [encoder.finish()]);
     }
 
     /// The ruts, their ridges while any piece has them, and the hollows' lids into the world's pass (the film's while a

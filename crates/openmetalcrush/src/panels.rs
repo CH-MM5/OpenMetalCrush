@@ -68,6 +68,8 @@ pub(crate) struct DesktopHost<'a> {
     rt_needs_dxc: bool,
     vr_available: bool,
     vr_active: bool,
+    /// The truck whose seat the headset sits in, racing in the headset (`UiPanels::vr_seat_truck`).
+    vr_seat: Option<&'a str>,
     /// The renderer traces rays (`Renderer::traces_rays`).
     ray_tracing: bool,
 }
@@ -192,6 +194,9 @@ impl PanelHost for DesktopHost<'_> {
     fn vr_active(&self) -> bool {
         self.vr_active
     }
+    fn vr_seat_truck(&self) -> Option<String> {
+        self.vr_seat.map(str::to_owned)
+    }
 }
 
 /// The panels and their egui input.
@@ -217,8 +222,12 @@ pub struct UiPanels {
     rt_needs_dxc: bool,
     /// Whether VR (OpenXR or mock) is available for the Options Headset tab button.
     pub vr_available: bool,
+    /// Racing in the headset, the truck file whose seat Options' Headset tab moves (set by the race each frame).
+    pub vr_seat_truck: Option<String>,
     /// Whether the renderer traces rays, for Options' ray tracing switches.
     ray_tracing: bool,
+    /// Where the headset's laser last met the menus' pane, egui points (`laser`).
+    laser_at: Option<egui::Pos2>,
 }
 
 impl UiPanels {
@@ -242,7 +251,9 @@ impl UiPanels {
             jukebox: omc_ui::panels::jukebox::JukeboxPanel::new(),
             rt_needs_dxc: renderer.is_dx12() && !renderer.traces_rays() && !dxc_beside_exe(),
             vr_available: false,
+            vr_seat_truck: None,
             ray_tracing: renderer.traces_rays(),
+            laser_at: None,
         }
     }
 
@@ -279,19 +290,49 @@ impl UiPanels {
         consumed || (self.blocks_game_input() && matches!(event, WindowEvent::KeyboardInput { .. } | WindowEvent::MouseInput { .. } | WindowEvent::MouseWheel { .. }))
     }
 
+    /// The headset's laser on the menus' pane, as the mouse (OMC's own, `crate::vr_pane`): where it meets the pane in the
+    /// window's pixels, its trigger going down (`Some(true)`) or up, and wheel lines (down positive). The window's own
+    /// mouse is not the panels' meanwhile (`Panels::on_window_event`).
+    pub fn laser(&mut self, window: &Window, at: Option<[f32; 2]>, button: Option<bool>, wheel: f32) {
+        let ppp = egui_winit::pixels_per_point(self.state.egui_ctx(), window);
+        let events = &mut self.state.egui_input_mut().events;
+        let modifiers = egui::Modifiers::default();
+        match at.map(|[x, y]| egui::pos2(x / ppp, y / ppp)) {
+            Some(pos) => {
+                events.push(egui::Event::PointerMoved(pos));
+                self.laser_at = Some(pos);
+            }
+            None if self.laser_at.is_some() && button.is_none() => {
+                events.push(egui::Event::PointerGone);
+                self.laser_at = None;
+            }
+            None => {}
+        }
+        if let (Some(pressed), Some(pos)) = (button, self.laser_at) {
+            events.push(egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers });
+            if !pressed && at.is_none() {
+                events.push(egui::Event::PointerGone);
+                self.laser_at = None;
+            }
+        }
+        if wheel != 0.0 {
+            events.push(egui::Event::MouseWheel { unit: egui::MouseWheelUnit::Line, delta: egui::vec2(0.0, -wheel), phase: egui::TouchPhase::Move, source: egui::MouseWheelSource::Unknown, modifiers });
+        }
+    }
+
     /// Open Options (`openOptionsModal`).
     #[allow(dead_code)] // for the menu screens, which open the panels
     /// `in_race`: from a race's pause menu (`OptionsPanel::in_race`).
     #[allow(clippy::too_many_arguments)]
     pub fn open_options(&mut self, window: &Window, pads: &mut Pads, adapter: &str, settings: &Settings, tab: Option<&str>, extension: Option<&str>, in_race: bool) {
-        let mut host = DesktopHost { window, pads, storage: &self.storage, info: &self.info, adapter, rt_needs_dxc: self.rt_needs_dxc, vr_available: self.vr_available, vr_active: false, ray_tracing: self.ray_tracing };
+        let mut host = DesktopHost { window, pads, storage: &self.storage, info: &self.info, adapter, rt_needs_dxc: self.rt_needs_dxc, vr_available: self.vr_available, vr_active: false, vr_seat: self.vr_seat_truck.as_deref(), ray_tracing: self.ray_tracing };
         self.options.open(settings, &mut host, tab, extension);
         self.options.in_race = in_race;
     }
 
     /// A panel by its `--panel` name (a dev check): the POD manager, or Kpodman lite and one of its windows.
     pub fn open_named(&mut self, window: &Window, pads: &mut Pads, adapter: &str, settings: &Settings, name: &str) {
-        let mut host = DesktopHost { window, pads, storage: &self.storage, info: &self.info, adapter, rt_needs_dxc: self.rt_needs_dxc, vr_available: self.vr_available, vr_active: false, ray_tracing: self.ray_tracing };
+        let mut host = DesktopHost { window, pads, storage: &self.storage, info: &self.info, adapter, rt_needs_dxc: self.rt_needs_dxc, vr_available: self.vr_available, vr_active: false, vr_seat: self.vr_seat_truck.as_deref(), ray_tracing: self.ray_tracing };
         let mounts = crate::game_folder::effective_mounts(&settings.mounts);
         let (panel, view) = name.split_once(':').unwrap_or((name, ""));
         match panel {
@@ -321,6 +362,11 @@ impl UiPanels {
             let rows = debug_rows(settings, renderer, window, self.info.exe_version.as_deref());
             self.errors.report(e, product::NAME, &local_stamp(), &rows);
         }
+        // In the headset the panels hang on the pane: drawn larger, to read there as on the monitor (`vr_pane::pane_zoom`).
+        let zoom = if renderer.xr_active() { crate::vr_pane::pane_zoom(window.inner_size().height, window.scale_factor()) } else { 1.0 };
+        if (self.state.egui_ctx().zoom_factor() - zoom).abs() > 1e-3 {
+            self.state.egui_ctx().set_zoom_factor(zoom);
+        }
         let input = self.state.take_egui_input(window);
         let adapter = renderer.adapter_name().to_string();
         let mut actions = Vec::new();
@@ -334,7 +380,7 @@ impl UiPanels {
             let (options, pods, install, errors, fps, strings, jukebox) = (&mut self.options, &mut self.pods, &mut self.install, &mut self.errors, &mut self.fps, &self.strings, &mut self.jukebox);
             let vr_available = self.vr_available;
             let vr_active = renderer.xr_active();
-            let mut host = DesktopHost { window, pads, storage: &self.storage, info: &self.info, adapter: &adapter, rt_needs_dxc: self.rt_needs_dxc, vr_available, vr_active, ray_tracing: self.ray_tracing };
+            let mut host = DesktopHost { window, pads, storage: &self.storage, info: &self.info, adapter: &adapter, rt_needs_dxc: self.rt_needs_dxc, vr_available, vr_active, vr_seat: self.vr_seat_truck.as_deref(), ray_tracing: self.ray_tracing };
             renderer.run_ui(input, hud, |ctx| {
                 actions.extend(install.show(ctx, strings, product::NAME, &mut host));
                 actions.extend(options.show(ctx, strings, &mut host));
@@ -497,6 +543,18 @@ impl Shell {
         omc_rules::graphics::apply_graphics(&mut self.settings, &graphics_hardware(window, renderer.adapter_name()));
         self.sync_strings();
         self.ui = Some(UiPanels::new(window, renderer, self.storage.clone(), &self.settings, self.strings.current()));
+    }
+
+    /// Whether the panels (egui) take the pointer where it is: a press there is not the menus'.
+    pub fn wants_pointer(&self) -> bool {
+        self.ui.as_ref().is_some_and(|u| u.state.egui_ctx().egui_wants_pointer_input() || u.state.egui_ctx().is_pointer_over_egui())
+    }
+
+    /// The headset's laser on the menus' pane, as the mouse (`UiPanels::laser`).
+    pub fn laser(&mut self, window: &Window, at: Option<[f32; 2]>, button: Option<bool>, wheel: f32) {
+        if let Some(ui) = self.ui.as_mut() {
+            ui.laser(window, at, button, wheel);
+        }
     }
 
     /// A window event; true when the panels or the console took it and the game must not see it.

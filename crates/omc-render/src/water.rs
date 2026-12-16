@@ -825,7 +825,7 @@ impl Water {
             self.land_on = l.render(q, encoder, eye, if frozen { None } else { self.level_now.map(|v| v as f32) }, &light, timer);
         }
         if self.ripples.is_some() || self.land.is_some() {
-            q.submit(Some(enc.finish()));
+            crate::queue_gate::submit(q, Some(enc.finish()));
         }
         // The surface's numbers for the frame, with the ripples and the land as they now are.
         let (dt, plane, land_on, ripple_at) = (self.dt, self.plane, self.land_on, self.ripple_at);

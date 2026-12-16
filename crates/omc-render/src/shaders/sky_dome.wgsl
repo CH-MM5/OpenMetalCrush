@@ -1,8 +1,9 @@
 // The realistic sky's dome (docs/SKY.md; real_sky.rs `RealSky::draw`), in the game's dome's place (sky.wgsl): the same
 // rings round the eye, each fragment the air's colour along its way, the sun's or the moon's disc, the stars where the
 // sky is dark, and the clouds over them; with Volumetric weather veiled by the fog as the game's dome is (`veilSky`).
-// `fs_main` lays the clouds the eye's own picture of them holds over it (sky_passes.wgsl `fs_gather`); `fs_round`, for a
-// picture from another eye (the mirror, the headset), the sky's round picture's.
+// `fs_main` lays the clouds the eye's own picture of them holds over it (sky_passes.wgsl `fs_gather`); `fs_both`, for
+// the headset's eyes, those of the picture marched once for both; `fs_round`, for a picture from another eye (the
+// mirror, the water's mirrored picture), the sky's round picture's.
 #import omc::view::{view, sky_round_uv}
 #import omc::sky_model::{sky, air_seen, clamp_sampler, repeat_sampler, PI}
 #ifdef VOLUMETRIC
@@ -115,6 +116,17 @@ fn finish(c: vec3<f32>, world: vec3<f32>) -> vec4<f32> {
 fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
     let dir = normalize(in.world - view.eye.xyz);
     let clouds = textureSampleLevel(cloud_picture, clamp_sampler, in.clip.xy / sky.size.zw, 0.0);
+    return finish(behind(dir) * clouds.a + clouds.rgb, in.world);
+}
+
+// The headset's eyes: the clouds marched once for both (real_sky.rs, xr `both_eyes_fov`), each fragment's way found in
+// that picture through its lens. They are so far off that the eyes' few inches apart do not move them.
+@fragment
+fn fs_both(in: VertexOut) -> @location(0) vec4<f32> {
+    let dir = normalize(in.world - view.eye.xyz);
+    let at = sky.view_proj * vec4<f32>(dir, 0.0);
+    let ndc = at.xy / max(at.w, 1e-4);
+    let clouds = textureSampleLevel(cloud_picture, clamp_sampler, vec2<f32>(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5), 0.0);
     return finish(behind(dir) * clouds.a + clouds.rgb, in.world);
 }
 

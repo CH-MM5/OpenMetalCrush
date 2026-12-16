@@ -9,7 +9,8 @@
 //!   Community Patch 3's shiny materials and the dome seen from another eye (the mirror, the headset) show of the sky,
 //!   in the painted sky's place (`round_view`);
 //! - the clouds along every way the eye looks, at a fraction of the scene's size (the quality's `shrink`), each frame's
-//!   march started at a point of its own so that gathered over the frames (`fs_gather`) the steps between fill in.
+//!   march started at a point of its own so that gathered over the frames (`fs_gather`) the steps between fill in. In
+//!   the headset, once for both eyes, through a lens as wide as the two together (xr `both_eyes_fov`).
 //!
 //! The dome itself is drawn where the game's is (renderer.rs `draw_world`), with the game's own rings.
 
@@ -65,6 +66,7 @@ struct SkyUniform {
     eye: [f32; 4],
     inv_view_proj: [f32; 16],
     last_view_proj: [f32; 16],
+    view_proj: [f32; 16],
     size: [f32; 4],
     march: [f32; 4],
     gather: [f32; 4],
@@ -130,7 +132,7 @@ impl CloudNoise {
             pass.set_pipeline(&pipeline("cs_detail"));
             pass.dispatch_workgroups(DETAIL_SIDE / 4, DETAIL_SIDE / 4, DETAIL_SIDE / 4);
         }
-        q.submit([encoder.finish()]);
+        crate::queue_gate::submit(q, [encoder.finish()]);
         let bytes = 4 * (SHAPE_SIDE.pow(3) + DETAIL_SIDE.pow(3)) as u64;
         Ok(CloudNoise { shape: shape_view, detail: detail_view, bytes })
     }
@@ -238,6 +240,9 @@ pub(crate) struct RealSky {
 pub(crate) struct SkyBuild<'a> {
     pub format: wgpu::TextureFormat,
     pub samples: u32,
+    /// The headset's two eyes: the clouds are marched once for both (xr `both_eyes_fov`) and each eye's dome finds its
+    /// ways in that picture (sky_dome.wgsl `fs_both`).
+    pub both_eyes: bool,
     pub volumetric: bool,
     pub cloud_level: u32,
     pub view_layout: &'a wgpu::BindGroupLayout,
@@ -413,7 +418,7 @@ impl RealSky {
             sun_pipe,
             halve_pipe,
             clouds_pipe,
-            dome: dome("fs_main"),
+            dome: dome(if build.both_eyes { "fs_both" } else { "fs_main" }),
             dome_round: dome("fs_round"),
             written: 0,
             restart: true,
@@ -527,7 +532,11 @@ impl RealSky {
         let wrap = look.clouds.size_ft * 7.0 * 4.0;
         self.wind_ft = [0, 1].map(|i| (self.wind_ft[i] + WIND_WAY[i] * wind) % wrap);
         let ground = *self.ground_ft.get_or_insert(f.eye.y - 10.0);
-        let view_proj = f.proj * f.view;
+        // The clouds' picture needs only the ways from the eye: its turn and lens are taken from the eye, not from where it
+        // stands. Scene feet run to tens of thousands, and a lens undone in single floats there turned each way by up to a
+        // pixel or two, by a different amount as the eye turned: in the headset the clouds shook against the world
+        // (user 2026-12-13).
+        let turn_lens = f.proj * Mat4::from_mat3(glam::Mat3::from_mat4(f.view));
         if eye {
             self.fit(d, f.size);
             self.frame = (self.frame + 1) % 64;
@@ -546,8 +555,10 @@ impl RealSky {
         u.wind = [self.wind_ft[0] as f32, ground, self.wind_ft[1] as f32, look.clouds.dark as f32];
         u.eye = [f.eye.x, f.eye.y, f.eye.z, f.dome_radius];
         if eye {
-            u.inv_view_proj = view_proj.inverse().to_cols_array();
-            u.last_view_proj = self.last.map(|l| l.0).unwrap_or(view_proj).to_cols_array();
+            u.inv_view_proj = turn_lens.as_dmat4().inverse().as_mat4().to_cols_array();
+            // Last frame's, for a point from this frame's eye: moved by how far the eye went since.
+            u.last_view_proj = self.last.map_or(turn_lens, |(l, at, _)| l * Mat4::from_translation(f.eye - at)).to_cols_array();
+            u.view_proj = turn_lens.to_cols_array();
             let pic = self.clouds.as_ref().map(|c| c.size).unwrap_or([1, 1]);
             u.size = [pic[0] as f32, pic[1] as f32, f.size[0] as f32, f.size[1] as f32];
         }
@@ -557,7 +568,7 @@ impl RealSky {
         u.misc = [self.hdr as u32 as f32, MOON_PHASE, 0.0, 0.0];
         q.write_buffer(&self.buffer, 0, bytemuck::bytes_of(&self.uniform));
         if eye {
-            self.last = Some((view_proj, f.eye, f.forward));
+            self.last = Some((turn_lens, f.eye, f.forward));
         } else {
             // Another eye's frame (the headset's): the eye's clouds wait, and start afresh when they are marched again.
             self.restart = true;

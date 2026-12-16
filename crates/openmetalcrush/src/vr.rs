@@ -1,23 +1,22 @@
 //! Headset mode (VR) runtime controller for `openmetalcrush` (OpenMTM2 `src/app/xr.js`,
 //! `src/render/xr/race-vr.js`, `src/render/xr/vr-panel.js`, `src/render/xr/vr-hud.js`).
 //!
-//! Owns the VR calibration, horizon tracker, chase seat, controller input state, 3D menu boards
-//! (Lobby, Loading, Pause, VR Options, Winner's Circle), 3D HUD boards (Timing, Messages, Gauges),
-//! and crisp RGBA8 software rasterisation using the embedded League Spartan font (`ab_glyph`).
+//! Owns the VR calibration, horizon tracker, chase seat, controller input state, 3D HUD boards (Timing, Messages,
+//! Gauges), and crisp RGBA8 software rasterisation using the embedded League Spartan font (`ab_glyph`).
+//!
+//! OMC's own: the game's menus, its loading screen, the race's pause menu and the panels hang on a pane in the headset
+//! (`crate::vr_pane`), the picture the window shows, in place of OpenMTM2's boards of its own: the Lobby
+//! (`src/game/vr/vr-lobby.js`), the Winner's Circle, Loading, VR Pause and VR Options (`src/game/vr/vr-menus.js`).
+//! Options' Headset tab has the VR Options board's rows.
 
 use ab_glyph::{Font, FontRef, PxScale, ScaleFont};
-use omc_render::xr::{XrBeam, XrBoard, XrFrameState};
-use omc_rules::settings::Settings;
+use omc_render::xr::{XrBeam, XrBoard};
 use omc_rules::strings::Strings;
 use omc_rules::vr::cab::{CabFit, GEAR_LETTERS};
-use omc_rules::vr::controls::{xr_menu_input, XrInputMemory, XrMenuOut};
+use omc_rules::vr::controls::XrInputMemory;
 use omc_rules::vr::hud::{fps_rows, BoardPacer, FrameCost};
-use omc_rules::vr::lobby::LobbyState;
-use omc_rules::vr::menu::{VrMenu, VrMenuEvent, VrMenuItem, VrTableRow};
 use omc_rules::vr::pose::{calibrate, Calibration, ChaseSeat, HorizonTracker, NO_CALIBRATION};
-use omc_rules::vr::seat::{move_seat, SEAT_STEP_FT};
 use omc_rules::vr::settings::VrView;
-use omc_ui::bitmap::context::RaceResults;
 use std::sync::OnceLock;
 
 /// Embedded League Spartan font (SIL OFL 1.1, shared with `omc-ui`).
@@ -32,22 +31,9 @@ fn ui_font() -> &'static FontRef<'static> {
 pub const BOARD_TIMING: u32 = 1;
 pub const BOARD_MESSAGE: u32 = 2;
 pub const BOARD_GAUGES: u32 = 3;
-pub const BOARD_MENU: u32 = 4;
-
-// Menu board geometry in seat space metres (OpenMTM2 `vr-panel.js`).
-const MENU_WIDTH_PX: u32 = 1024;
-const MENU_WIDTH_M: f32 = 1.15;
-const MENU_PLACE_M: [f32; 3] = [0.0, -0.08, -1.45];
-const PAD: f32 = 44.0;
-const TITLE_H: f32 = 96.0;
-const LINE_H: f32 = 48.0;
-const ROW_H: f32 = 48.0;
-const ITEM_H: f32 = 74.0;
-const GAP: f32 = 18.0;
 
 const ACCENT: [u8; 4] = [0xf2, 0xa5, 0x16, 0xff];
 const TEXT: [u8; 4] = [0xf1, 0xed, 0xe2, 0xff];
-const MUTED: [u8; 4] = [0x9a, 0xa3, 0xab, 0xff];
 const WHITE: [u8; 4] = [0xff, 0xff, 0xff, 0xff];
 
 /// Lightweight RGBA8 software canvas for VR HUD and menu boards.
@@ -184,223 +170,188 @@ impl RgbaCanvas {
     }
 }
 
-/// Which menu board is currently open in the headset.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum VrMenuKind {
-    None,
-    Lobby,
-    Loading,
-    Pause,
-    VrOptions,
-    Results,
+/// What an in-race HUD board shows, painted by `HudPainter`.
+#[derive(Debug, Clone, PartialEq)]
+enum HudJob {
+    Timing(Vec<(String, String)>),
+    Message(String),
+    Gauges { speed: f64, units_kph: bool, rpm: f64, gear: i32 },
 }
 
-#[derive(Debug, Clone, Copy)]
-struct ItemRect {
-    top: f32,
-    bottom: f32,
-    arrow_mid: f32,
-}
-
-/// Keeps the rasterised VR menu board and hit-tests controller beams against it.
-#[derive(Default)]
-pub struct MenuBoardCache {
-    canvas: Option<RgbaCanvas>,
-    version: u64,
-    last_hash: String,
-    rects: Vec<ItemRect>,
-}
-
-impl MenuBoardCache {
-    fn ensure_drawn(&mut self, menu: &VrMenu) {
-        let key = format!(
-            "{}|{:?}|{:?}|{:?}|{:?}",
-            menu.title,
-            menu.lines,
-            menu.table,
-            menu.index,
-            menu.items.iter().map(|i| (&i.label, &i.value, i.stepped, i.disabled)).collect::<Vec<_>>()
-        );
-        if key == self.last_hash && self.canvas.is_some() {
-            return;
+impl HudJob {
+    /// The board it paints: Timing, Message, Gauges.
+    fn kind(&self) -> usize {
+        match self {
+            HudJob::Timing(_) => 0,
+            HudJob::Message(_) => 1,
+            HudJob::Gauges { .. } => 2,
         }
-        self.last_hash = key;
-        self.version = self.version.wrapping_add(1).max(1);
+    }
 
-        let height = (PAD
-            + if menu.title.is_empty() { 0.0 } else { TITLE_H }
-            + menu.lines.len() as f32 * LINE_H
-            + if menu.lines.is_empty() { 0.0 } else { GAP }
-            + menu.table.len() as f32 * ROW_H
-            + if menu.table.is_empty() { 0.0 } else { GAP }
-            + menu.items.len() as f32 * ITEM_H
-            + PAD)
-            .ceil()
-            .max(160.0) as u32;
-
-        let mut c = RgbaCanvas::new(MENU_WIDTH_PX, height);
-        c.fill_round_rect(0.0, 0.0, MENU_WIDTH_PX as f32, height as f32, 26.0, [9, 12, 16, 232]);
-        c.stroke_round_rect(2.0, 2.0, MENU_WIDTH_PX as f32 - 4.0, height as f32 - 4.0, 24.0, 4.0, [0xf2, 0xa5, 0x16, 195]);
-
-        let mut y = PAD;
-        if !menu.title.is_empty() {
-            c.draw_text(&menu.title, MENU_WIDTH_PX as f32 * 0.5, y + 6.0, 56.0, 1, MENU_WIDTH_PX as f32 - PAD * 2.0, ACCENT);
-            y += TITLE_H;
-        }
-        for line in &menu.lines {
-            c.draw_text(line, MENU_WIDTH_PX as f32 * 0.5, y + 4.0, 32.0, 1, MENU_WIDTH_PX as f32 - PAD * 2.0, TEXT);
-            y += LINE_H;
-        }
-        if !menu.lines.is_empty() {
-            y += GAP;
-        }
-        if !menu.table.is_empty() {
-            let cols = menu.table.iter().map(|r| r.cells.len()).max().unwrap_or(1).max(1);
-            let col_w = (MENU_WIDTH_PX as f32 - PAD * 2.0) / cols as f32;
-            for row in &menu.table {
-                let col = if row.highlight { ACCENT } else { TEXT };
-                for (ci, cell) in row.cells.iter().enumerate() {
-                    c.draw_text(cell, PAD + ci as f32 * col_w, y + 6.0, 26.0, 0, col_w - 10.0, col);
+    fn paint(&self) -> RgbaCanvas {
+        match self {
+            HudJob::Timing(rows) => {
+                let w = 440u32;
+                let row_h = 38.0f32;
+                let h = ((rows.len().max(1) as f32) * row_h + 32.0) as u32;
+                let mut c = RgbaCanvas::new(w, h);
+                c.fill_round_rect(0.0, 0.0, w as f32, h as f32, 14.0, [9, 12, 16, 175]);
+                c.stroke_round_rect(1.0, 1.0, w as f32 - 2.0, h as f32 - 2.0, 13.0, 2.0, [0xf2, 0xa5, 0x16, 130]);
+                for (i, (label, val)) in rows.iter().enumerate() {
+                    let y = 16.0 + i as f32 * row_h;
+                    c.draw_text(label, 18.0, y + 4.0, 26.0, 0, 200.0, ACCENT);
+                    c.draw_text(val, w as f32 - 18.0, y + 4.0, 26.0, 2, 220.0, TEXT);
                 }
-                y += ROW_H;
+                c
             }
-            y += GAP;
-        }
-
-        self.rects.clear();
-        for (i, item) in menu.items.iter().enumerate() {
-            let top = y + i as f32 * ITEM_H;
-            let selected = menu.index == Some(i);
-            if selected {
-                c.fill_round_rect(PAD * 0.5, top + 4.0, MENU_WIDTH_PX as f32 - PAD, ITEM_H - 8.0, 14.0, [0xf2, 0xa5, 0x16, 62]);
+            HudJob::Message(s) => {
+                let (w, h) = (860u32, 92u32);
+                let mut c = RgbaCanvas::new(w, h);
+                c.fill_round_rect(0.0, 0.0, w as f32, h as f32, 16.0, [9, 12, 16, 190]);
+                c.stroke_round_rect(1.0, 1.0, w as f32 - 2.0, h as f32 - 2.0, 15.0, 2.0, [0xf2, 0xa5, 0x16, 165]);
+                c.draw_text(s, w as f32 * 0.5, 22.0, 40.0, 1, w as f32 - 48.0, WHITE);
+                c
             }
-            let color = if item.disabled { MUTED } else if selected { WHITE } else { TEXT };
-            let mut arrow_mid = 0.0;
-            if !item.value.is_empty() || item.stepped {
-                c.draw_text(&item.label, PAD, top + 16.0, 36.0, 0, MENU_WIDTH_PX as f32 * 0.45, color);
-                let right = MENU_WIDTH_PX as f32 - PAD;
-                if item.stepped && !item.disabled {
-                    c.draw_text(">", right, top + 16.0, 36.0, 2, 40.0, ACCENT);
-                    let w = c.draw_text(&item.value, right - 44.0, top + 16.0, 36.0, 2, MENU_WIDTH_PX as f32 * 0.40, color);
-                    c.draw_text("<", right - 58.0 - w, top + 16.0, 36.0, 2, 40.0, ACCENT);
-                    arrow_mid = right - 44.0 - w * 0.5;
-                } else {
-                    c.draw_text(&item.value, right, top + 16.0, 36.0, 2, MENU_WIDTH_PX as f32 * 0.40, color);
-                }
-            } else {
-                c.draw_text(&item.label, MENU_WIDTH_PX as f32 * 0.5, top + 16.0, 36.0, 1, MENU_WIDTH_PX as f32 - PAD * 2.0, color);
+            HudJob::Gauges { speed, units_kph, rpm, gear } => {
+                let (w, h) = (520u32, 120u32);
+                let mut c = RgbaCanvas::new(w, h);
+                c.fill_round_rect(0.0, 0.0, w as f32, h as f32, 14.0, [9, 12, 16, 175]);
+                c.stroke_round_rect(1.0, 1.0, w as f32 - 2.0, h as f32 - 2.0, 13.0, 2.0, [0xf2, 0xa5, 0x16, 120]);
+                let spd = if *units_kph { speed * 1.60934 } else { *speed };
+                let unit = if *units_kph { "KPH" } else { "MPH" };
+                c.draw_text(&format!("{:.0} {unit}", spd.abs()), 22.0, 32.0, 42.0, 0, 190.0, WHITE);
+                let g = GEAR_LETTERS[(gear - 1).clamp(0, 5) as usize];
+                c.draw_text(g, w as f32 * 0.5, 28.0, 50.0, 1, 80.0, ACCENT);
+                c.draw_text(&format!("{:.0} RPM", rpm.max(0.0)), w as f32 - 22.0, 32.0, 36.0, 2, 200.0, TEXT);
+                c
             }
-            self.rects.push(ItemRect { top, bottom: top + ITEM_H, arrow_mid });
         }
-        self.canvas = Some(c);
-    }
-
-    pub fn board(&self) -> Option<XrBoard<'_>> {
-        let c = self.canvas.as_ref()?;
-        let h_m = MENU_WIDTH_M * c.h as f32 / MENU_WIDTH_PX as f32;
-        Some(XrBoard {
-            id: BOARD_MENU,
-            place_m: MENU_PLACE_M,
-            size_m: [MENU_WIDTH_M, h_m],
-            face_origin: false,
-            width: c.w,
-            height: c.h,
-            version: self.version,
-            rgba: Some(&c.px),
-            uv: [0.0, 0.0, 1.0, 1.0],
-        })
-    }
-
-    /// Raycasts a seat-space ray `(origin_m, dir)` onto the menu board plane `z = MENU_PLACE_M[2]`.
-    /// Returns `(item_index_if_any, side (-1 left / +1 right), hit_point_m)`.
-    pub fn pick(&self, origin: [f32; 3], dir: [f32; 3]) -> Option<(Option<usize>, i32, [f32; 3])> {
-        let c = self.canvas.as_ref()?;
-        if dir[2] >= -1e-5 {
-            return None;
-        }
-        let t = (MENU_PLACE_M[2] - origin[2]) / dir[2];
-        if !(0.05..=8.0).contains(&t) {
-            return None;
-        }
-        let hx = origin[0] + dir[0] * t;
-        let hy = origin[1] + dir[1] * t;
-        let h_m = MENU_WIDTH_M * c.h as f32 / MENU_WIDTH_PX as f32;
-        let nx = (hx - MENU_PLACE_M[0]) / MENU_WIDTH_M + 0.5;
-        let ny = 0.5 - (hy - MENU_PLACE_M[1]) / h_m;
-        if !(0.0..=1.0).contains(&nx) || !(0.0..=1.0).contains(&ny) {
-            return None;
-        }
-        let px = nx * c.w as f32;
-        let py = ny * c.h as f32;
-        let idx = self.rects.iter().position(|r| py >= r.top && py < r.bottom);
-        let side = idx
-            .and_then(|i| self.rects.get(i))
-            .map(|r| if r.arrow_mid > 0.0 && px < r.arrow_mid { -1 } else { 1 })
-            .unwrap_or(1);
-        Some((idx, side, [hx, hy, MENU_PLACE_M[2]]))
     }
 }
 
-/// Cached RGBA canvases for the in-race VR HUD boards (Timing, Message, Gauges).
+/// Paints the HUD boards on a thread of its own (OMC only: a debug build took 7 ms on the race's thread for the timing
+/// board, 20 times a second, and a headset's frame has 11). Each board's latest job wins: one asked for while the board
+/// is being painted waits, and is replaced by a later one.
+struct HudPainter {
+    jobs: std::sync::mpsc::Sender<HudJob>,
+    done: std::sync::mpsc::Receiver<(HudJob, RgbaCanvas)>,
+    busy: [bool; 3],
+    waiting: [Option<HudJob>; 3],
+}
+
+impl HudPainter {
+    fn spawn() -> Option<HudPainter> {
+        let (jobs, rx) = std::sync::mpsc::channel::<HudJob>();
+        let (tx, done) = std::sync::mpsc::channel();
+        std::thread::Builder::new()
+            .name("vr hud".into())
+            .spawn(move || {
+                while let Ok(job) = rx.recv() {
+                    let c = job.paint();
+                    if tx.send((job, c)).is_err() {
+                        break;
+                    }
+                }
+            })
+            .ok()?;
+        Some(HudPainter { jobs, done, busy: [false; 3], waiting: [None, None, None] })
+    }
+
+    fn ask(&mut self, job: HudJob) {
+        let k = job.kind();
+        if self.busy[k] {
+            self.waiting[k] = Some(job);
+        } else if self.jobs.send(job).is_ok() {
+            self.busy[k] = true;
+        }
+    }
+
+    /// The boards painted since the last call; the jobs that waited go out.
+    fn take(&mut self) -> Vec<(HudJob, RgbaCanvas)> {
+        let got: Vec<(HudJob, RgbaCanvas)> = self.done.try_iter().collect();
+        for (job, _) in &got {
+            let k = job.kind();
+            self.busy[k] = false;
+            if let Some(next) = self.waiting[k].take() {
+                self.ask(next);
+            }
+        }
+        got
+    }
+}
+
+/// The in-race VR HUD boards (Timing, Message, Gauges): their pictures, painted by a `HudPainter`, each with the version
+/// the overlay's upload checks.
 #[derive(Default)]
 pub struct VrHudCache {
     pacer: BoardPacer,
     timing: Option<(RgbaCanvas, u64)>,
     message: Option<(RgbaCanvas, u64, String)>,
     gauges: Option<(RgbaCanvas, u64)>,
+    /// The message asked for last: a picture painted for an older one is not shown.
+    message_wanted: Option<String>,
+    painter: Option<HudPainter>,
 }
 
 impl VrHudCache {
+    fn ask(&mut self, job: HudJob) {
+        if self.painter.is_none() {
+            self.painter = HudPainter::spawn();
+        }
+        match self.painter.as_mut() {
+            Some(p) => p.ask(job),
+            // No thread to paint on: painted here.
+            None => {
+                let c = job.paint();
+                self.keep(job, c);
+            }
+        }
+    }
+
+    fn keep(&mut self, job: HudJob, c: RgbaCanvas) {
+        let next = |v: Option<u64>| v.map_or(1, |v| v.wrapping_add(1).max(1));
+        match job {
+            HudJob::Timing(_) => self.timing = Some((c, next(self.timing.as_ref().map(|t| t.1)))),
+            HudJob::Message(s) => {
+                if self.message_wanted.as_deref() == Some(s.as_str()) {
+                    self.message = Some((c, next(self.message.as_ref().map(|m| m.1)), s));
+                }
+            }
+            HudJob::Gauges { .. } => self.gauges = Some((c, next(self.gauges.as_ref().map(|g| g.1)))),
+        }
+    }
+
+    /// The boards painted since the last frame, ready for `boards`.
+    pub fn collect(&mut self) {
+        let got = self.painter.as_mut().map(HudPainter::take).unwrap_or_default();
+        for (job, c) in got {
+            self.keep(job, c);
+        }
+    }
+
     pub fn update_timing(&mut self, now_s: f64, rows: &[(String, String)]) {
         if !self.pacer.due(now_s) && self.timing.is_some() {
             return;
         }
-        let w = 440u32;
-        let row_h = 38.0f32;
-        let h = ((rows.len().max(1) as f32) * row_h + 32.0) as u32;
-        let mut c = RgbaCanvas::new(w, h);
-        c.fill_round_rect(0.0, 0.0, w as f32, h as f32, 14.0, [9, 12, 16, 175]);
-        c.stroke_round_rect(1.0, 1.0, w as f32 - 2.0, h as f32 - 2.0, 13.0, 2.0, [0xf2, 0xa5, 0x16, 130]);
-        for (i, (label, val)) in rows.iter().enumerate() {
-            let y = 16.0 + i as f32 * row_h;
-            c.draw_text(label, 18.0, y + 4.0, 26.0, 0, 200.0, ACCENT);
-            c.draw_text(val, w as f32 - 18.0, y + 4.0, 26.0, 2, 220.0, TEXT);
-        }
-        let ver = self.timing.as_ref().map_or(1, |(_, v)| v.wrapping_add(1).max(1));
-        self.timing = Some((c, ver));
+        self.ask(HudJob::Timing(rows.to_vec()));
     }
 
     pub fn update_message(&mut self, text: Option<&str>) {
         let s = text.unwrap_or("").trim();
         if s.is_empty() {
             self.message = None;
+            self.message_wanted = None;
             return;
         }
-        if self.message.as_ref().is_some_and(|(_, _, prev)| prev == s) {
+        if self.message_wanted.as_deref() == Some(s) {
             return;
         }
-        let (w, h) = (860u32, 92u32);
-        let mut c = RgbaCanvas::new(w, h);
-        c.fill_round_rect(0.0, 0.0, w as f32, h as f32, 16.0, [9, 12, 16, 190]);
-        c.stroke_round_rect(1.0, 1.0, w as f32 - 2.0, h as f32 - 2.0, 15.0, 2.0, [0xf2, 0xa5, 0x16, 165]);
-        c.draw_text(s, w as f32 * 0.5, 22.0, 40.0, 1, w as f32 - 48.0, WHITE);
-        let ver = self.message.as_ref().map_or(1, |(_, v, _)| v.wrapping_add(1).max(1));
-        self.message = Some((c, ver, s.to_string()));
+        self.message_wanted = Some(s.to_string());
+        self.ask(HudJob::Message(s.to_string()));
     }
 
     pub fn update_gauges(&mut self, speed: f64, units_kph: bool, rpm: f64, gear: i32) {
-        let (w, h) = (520u32, 120u32);
-        let mut c = RgbaCanvas::new(w, h);
-        c.fill_round_rect(0.0, 0.0, w as f32, h as f32, 14.0, [9, 12, 16, 175]);
-        c.stroke_round_rect(1.0, 1.0, w as f32 - 2.0, h as f32 - 2.0, 13.0, 2.0, [0xf2, 0xa5, 0x16, 120]);
-        let spd = if units_kph { speed * 1.60934 } else { speed };
-        let unit = if units_kph { "KPH" } else { "MPH" };
-        c.draw_text(&format!("{:.0} {unit}", spd.abs()), 22.0, 32.0, 42.0, 0, 190.0, WHITE);
-        let g = GEAR_LETTERS[(gear - 1).clamp(0, 5) as usize];
-        c.draw_text(g, w as f32 * 0.5, 28.0, 50.0, 1, 80.0, ACCENT);
-        c.draw_text(&format!("{:.0} RPM", rpm.max(0.0)), w as f32 - 22.0, 32.0, 36.0, 2, 200.0, TEXT);
-        let ver = self.gauges.as_ref().map_or(1, |(_, v)| v.wrapping_add(1).max(1));
-        self.gauges = Some((c, ver));
+        self.ask(HudJob::Gauges { speed, units_kph, rpm, gear });
     }
 
     pub fn boards<'a>(&'a self, show_timing: bool, show_message: bool, show_gauges: bool) -> Vec<XrBoard<'a>> {
@@ -467,13 +418,7 @@ pub struct VrSession {
     pub horizon: HorizonTracker,
     pub chase: ChaseSeat,
     pub drive_mem: XrInputMemory,
-    pub menu_mem: XrInputMemory,
-    pub menu_kind: VrMenuKind,
-    pub menu: Option<VrMenu>,
-    pub menu_fresh: bool,
-    pub menu_board: MenuBoardCache,
     pub hud: VrHudCache,
-    pub lobby: Option<LobbyState>,
     /// Per-race truck geometry for the seat and cab.
     pub truck_file: String,
     pub base_eye: [f64; 3],
@@ -482,10 +427,9 @@ pub struct VrSession {
     /// Simulated head angles for `--vr-mock` (radians).
     pub mock_yaw: f32,
     pub mock_pitch: f32,
-    /// Last frame's laser beams and hit dot in seat space.
+    /// Last frame's laser beams and where the pointing one meets the pane, seat space (`crate::vr_pane`).
     pub beams: Vec<XrBeam>,
     pub hit_dot_m: Option<[f32; 3]>,
-    pub hover_side: i32,
 }
 
 impl Default for VrSession {
@@ -496,13 +440,7 @@ impl Default for VrSession {
             horizon: HorizonTracker::new(),
             chase: ChaseSeat::new(),
             drive_mem: XrInputMemory::new(),
-            menu_mem: XrInputMemory::new(),
-            menu_kind: VrMenuKind::None,
-            menu: None,
-            menu_fresh: false,
-            menu_board: MenuBoardCache::default(),
             hud: VrHudCache::default(),
-            lobby: None,
             truck_file: String::new(),
             base_eye: [0.0, 3.9, 1.0],
             cab_fit: CabFit { half_width: 3.2, cowl: -0.75 },
@@ -511,7 +449,6 @@ impl Default for VrSession {
             mock_pitch: 0.0,
             beams: Vec::new(),
             hit_dot_m: None,
-            hover_side: 1,
         }
     }
 }
@@ -525,7 +462,7 @@ impl VrSession {
         self.chase.reset();
         self.last_truck_pos = None;
         self.hud.pacer.reset();
-        self.close_menu();
+        self.drop_lasers();
     }
 
     pub fn recenter(&mut self, head_pos_m: [f32; 3], head_quat: [f32; 4]) {
@@ -536,210 +473,10 @@ impl VrSession {
         self.calibrated = true;
     }
 
-    pub fn open_menu(&mut self, kind: VrMenuKind, menu: VrMenu) {
-        self.menu_kind = kind;
-        self.menu = Some(menu);
-        self.menu_fresh = true;
-    }
-
-    pub fn close_menu(&mut self) {
-        self.menu_kind = VrMenuKind::None;
-        self.menu = None;
+    /// No lasers drawn: the pane went down.
+    pub fn drop_lasers(&mut self) {
         self.beams.clear();
         self.hit_dot_m = None;
-    }
-
-    pub fn open_loading(&mut self, tr: &dyn Fn(&str) -> String, track_name: &str) {
-        let menu = VrMenu::new(tr("Loading"), Vec::new(), false).with_lines(vec![track_name.to_string()]);
-        self.open_menu(VrMenuKind::Loading, menu);
-    }
-
-    pub fn open_results(&mut self, results: &RaceResults, tr: &dyn Fn(&str) -> String) {
-        let table: Vec<VrTableRow> = results
-            .rows
-            .iter()
-            .take(8)
-            .map(|r| {
-                let time_or_score = r.score_text.clone().unwrap_or_else(|| {
-                    if r.finished {
-                        omc_rules::race_setup::format_race_time(r.race_time + r.penalty_ms / 1000.0)
-                    } else if r.dq {
-                        tr("DQ")
-                    } else {
-                        format!("{}/{}", r.laps, results.request.laps)
-                    }
-                });
-                VrTableRow {
-                    cells: vec![
-                        omc_rules::race_setup::ordinal(r.place),
-                        r.name.clone(),
-                        r.truck_name.clone(),
-                        time_or_score,
-                    ],
-                    highlight: r.player,
-                }
-            })
-            .collect();
-        let items = vec![
-            VrMenuItem::action("again", tr("Race again")),
-            VrMenuItem::action("lobby", tr("New race")),
-            VrMenuItem::action("leave", tr("Leave VR")),
-        ];
-        let menu = VrMenu::new(tr("Winner's Circle"), items, false).with_table(table);
-        self.open_menu(VrMenuKind::Results, menu);
-    }
-
-    pub fn build_pause_menu(settings: &Settings, tr: &dyn Fn(&str) -> String, keep_index: Option<usize>) -> VrMenu {
-        let items = vec![
-            VrMenuItem::action("resume", tr("Resume")),
-            VrMenuItem::action("recenter", tr("Recentre view")),
-            VrMenuItem::stepped("view", tr("View"), tr(settings.vr.view.name())),
-            VrMenuItem::action("vr_options", tr("VR options")),
-            VrMenuItem::action("end_race", tr("End race")),
-            VrMenuItem::action("leave", tr("Leave VR")),
-        ];
-        let mut m = VrMenu::new(tr("Paused"), items, true);
-        if let Some(i) = keep_index {
-            m.hover(i);
-        }
-        m
-    }
-
-    pub fn build_vr_options_menu(&self, settings: &Settings, tr: &dyn Fn(&str) -> String, keep_index: Option<usize>) -> VrMenu {
-        let off = settings.vr.seat_offset_for(&self.truck_file);
-        let on_off = |b: bool| if b { tr("On") } else { tr("Off") };
-        let items = vec![
-            VrMenuItem::stepped("horizon_lock", tr("Horizon lock"), on_off(settings.vr.horizon_lock)),
-            VrMenuItem::stepped("seat_z", tr("Seat forward"), format!("{:+.2} ft", off[2])),
-            VrMenuItem::stepped("seat_y", tr("Seat height"), format!("{:+.2} ft", off[1])),
-            VrMenuItem::stepped("seat_x", tr("Seat sideways"), format!("{:+.2} ft", off[0])),
-            VrMenuItem::action("seat_reset", tr("Reset seat")),
-            VrMenuItem::stepped("cab", tr("Cab"), on_off(settings.vr.cab)),
-            VrMenuItem::stepped("cab_style", tr("Cab style"), tr(settings.vr.cab_style.name())),
-            VrMenuItem::stepped("hud", tr("HUD"), on_off(settings.vr.hud)),
-            VrMenuItem::stepped("steering", tr("Steering"), tr(settings.vr.steering.name())),
-            VrMenuItem::stepped("view_distance", tr("View distance"), tr(settings.vr.view_distance.name())),
-            VrMenuItem::action("back", tr("Back")),
-        ];
-        let mut m = VrMenu::new(tr("VR options"), items, true);
-        if let Some(i) = keep_index {
-            m.hover(i);
-        }
-        m
-    }
-
-    /// Applies a VR Options menu event to `settings`; returns `true` when settings changed,
-    /// `false` if Back was chosen.
-    pub fn apply_vr_option(&mut self, ev: &VrMenuEvent, settings: &mut Settings) -> Option<bool> {
-        let mut step_seat = |axis: usize, dir: i32| {
-            let cur = settings.vr.seat_offset_for(&self.truck_file);
-            let mut delta = [0.0; 3];
-            delta[axis] = dir as f64 * SEAT_STEP_FT;
-            settings.vr.set_seat_offset(&self.truck_file, move_seat(cur, delta));
-        };
-        match ev {
-            VrMenuEvent::Back => return Some(false),
-            VrMenuEvent::Action(id) if id == "back" => return Some(false),
-            VrMenuEvent::Action(id) if id == "seat_reset" => {
-                settings.vr.set_seat_offset(&self.truck_file, [0.0; 3]);
-                return Some(true);
-            }
-            VrMenuEvent::Change(id, dir) => match id.as_str() {
-                "horizon_lock" => settings.vr.horizon_lock = !settings.vr.horizon_lock,
-                "seat_x" => step_seat(0, *dir),
-                "seat_y" => step_seat(1, *dir),
-                "seat_z" => step_seat(2, *dir),
-                "cab" => settings.vr.cab = !settings.vr.cab,
-                "cab_style" => settings.vr.cab_style = settings.vr.cab_style.toggle(),
-                "hud" => settings.vr.hud = !settings.vr.hud,
-                "steering" => settings.vr.steering = settings.vr.steering.toggle(),
-                "view_distance" => settings.vr.view_distance = settings.vr.view_distance.step(*dir),
-                _ => return None,
-            },
-            _ => return None,
-        }
-        Some(true)
-    }
-
-    /// Updates menu board texture, laser beams, raycast hover, and controller menu navigation.
-    pub fn step_menu(&mut self, xr: &XrFrameState) -> Option<VrMenuEvent> {
-        let input: XrMenuOut = xr_menu_input(&xr.hands, &mut self.menu_mem, xr.display_time_s);
-        let menu = self.menu.as_mut()?;
-        self.menu_board.ensure_drawn(menu);
-
-        // Update beams & raycast hover.
-        self.beams.clear();
-        self.hit_dot_m = None;
-        self.hover_side = 1;
-        for hand in [xr.hands.right, xr.hands.left].into_iter().flatten() {
-            if let (Some(o), Some(d)) = (hand.aim_origin, hand.aim_dir) {
-                let origin = [o[0] as f32, o[1] as f32, o[2] as f32];
-                let dir = [d[0] as f32, d[1] as f32, d[2] as f32];
-                let mut len = 3.0f32;
-                if self.hit_dot_m.is_none() {
-                    if let Some((idx, side, hit)) = self.menu_board.pick(origin, dir) {
-                        let dx = hit[0] - origin[0];
-                        let dy = hit[1] - origin[1];
-                        let dz = hit[2] - origin[2];
-                        len = (dx * dx + dy * dy + dz * dz).sqrt();
-                        self.hit_dot_m = Some(hit);
-                        self.hover_side = side;
-                        if let Some(i) = idx {
-                            menu.hover(i);
-                        }
-                    }
-                }
-                self.beams.push(XrBeam { origin_m: origin, dir, length_m: len });
-            }
-        }
-
-        // Ignore the press that just opened the menu (docs/VR.md "Menus").
-        if self.menu_fresh {
-            self.menu_fresh = false;
-            return None;
-        }
-        if input.up {
-            menu.move_by(-1);
-        }
-        if input.down {
-            menu.move_by(1);
-        }
-        if input.left {
-            return menu.change(-1);
-        }
-        if input.right {
-            return menu.change(1);
-        }
-        if input.select {
-            return menu.select(self.hover_side);
-        }
-        if input.confirm {
-            return menu.select(1);
-        }
-        if input.back {
-            return menu.back();
-        }
-        None
-    }
-
-    /// Handles a keyboard key while a VR menu board is open (Arrows, Enter, Escape).
-    pub fn menu_key(&mut self, code: &str) -> Option<VrMenuEvent> {
-        let menu = self.menu.as_mut()?;
-        match code {
-            "ArrowUp" => {
-                menu.move_by(-1);
-                None
-            }
-            "ArrowDown" => {
-                menu.move_by(1);
-                None
-            }
-            "ArrowLeft" => menu.change(-1),
-            "ArrowRight" => menu.change(1),
-            "Enter" | "NumpadEnter" => menu.select(1),
-            "Escape" => menu.back(),
-            _ => None,
-        }
     }
 
     /// Formats the timing rows for the VR timing HUD board.
@@ -860,32 +597,9 @@ pub fn transform_scene_point(mat: &[f32; 16], p: [f64; 3]) -> [f64; 3] {
     ]
 }
 
-/// Computes the VR view cycle list count for tests.
 #[cfg(test)]
 mod tests {
     use super::*;
-    use omc_rules::vr::settings::VR_VIEWS;
-
-    #[test]
-    fn menu_board_rasterises_and_raycasts() {
-        let mut cache = MenuBoardCache::default();
-        let menu = VrMenu::new(
-            "Race",
-            vec![
-                VrMenuItem::stepped("track", "Track", "Toxic Park"),
-                VrMenuItem::action("start", "Start race"),
-            ],
-            true,
-        );
-        cache.ensure_drawn(&menu);
-        assert!(cache.board().is_some());
-        // Straight ahead ray hits the board.
-        let hit = cache.pick([0.0, -0.08, 0.0], [0.0, 0.0, -1.0]);
-        assert!(hit.is_some());
-        // Ray pointing up misses.
-        assert!(cache.pick([0.0, 0.0, 0.0], [0.0, 1.0, 0.0]).is_none());
-        assert_eq!(VR_VIEWS.len(), 3);
-    }
 
     #[test]
     fn scene_matrix_and_quat_round_trip() {
@@ -901,20 +615,5 @@ mod tests {
         assert!((rot[0] + pos[0] - p[0]).abs() < 1e-5);
         assert!((rot[1] + pos[1] - p[1]).abs() < 1e-5);
         assert!((rot[2] - pos[2] - p[2]).abs() < 1e-5);
-    }
-
-    #[test]
-    fn vr_options_menu_updates_settings() {
-        let mut vr = VrSession::default();
-        vr.truck_file = "BIGFOOT.TRK".into();
-        let mut settings = Settings::default();
-        assert!(settings.vr.horizon_lock);
-        assert_eq!(vr.apply_vr_option(&VrMenuEvent::Change("horizon_lock".into(), 1), &mut settings), Some(true));
-        assert!(!settings.vr.horizon_lock);
-        assert_eq!(vr.apply_vr_option(&VrMenuEvent::Change("seat_y".into(), 2), &mut settings), Some(true));
-        assert!((settings.vr.seat_offset_for("BIGFOOT.TRK")[1] - 0.5).abs() < 1e-6);
-        assert_eq!(vr.apply_vr_option(&VrMenuEvent::Action("seat_reset".into()), &mut settings), Some(true));
-        assert_eq!(settings.vr.seat_offset_for("BIGFOOT.TRK"), [0.0; 3]);
-        assert_eq!(vr.apply_vr_option(&VrMenuEvent::Back, &mut settings), Some(false));
     }
 }

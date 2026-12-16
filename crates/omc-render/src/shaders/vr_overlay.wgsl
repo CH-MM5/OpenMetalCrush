@@ -59,6 +59,24 @@ fn fs_quad(v: QuadOut) -> @location(0) vec4<f32> {
     return c;
 }
 
+// The menus' pane's picture over the previews (OMC's own): its colour is already times its cover.
+@fragment
+fn fs_quad_premul(v: QuadOut) -> @location(0) vec4<f32> {
+    return textureSample(board_tex, board_smp, v.uv) * u.tint;
+}
+
+// A preview window in the menus' pane (OMC's own): the farthest depth over it, so the world drawn next shows there alone.
+@vertex
+fn vs_mask(v: SolidIn) -> @builtin(position) vec4<f32> {
+    let c = u.view_proj * vec4<f32>(v.pos, 1.0);
+    return vec4<f32>(c.xy, c.w, c.w);
+}
+
+@fragment
+fn fs_mask() -> @location(0) vec4<f32> {
+    return vec4<f32>(0.0);
+}
+
 // Desktop companion mirror blit: full-screen triangle reading left eye (or side-by-side stereo).
 struct MirrorUniform {
     // x: 0 = single eye (left), 1 = side-by-side stereo (mock); y: aspect ratio correction.

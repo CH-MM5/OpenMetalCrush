@@ -14,7 +14,7 @@ off, the picture is OpenMTM2's.
 For a run only: `--realistic-sky`, or `--clouds <0-3>`, which turns the sky on too (not stored).
 
 A track with a flat sky (MTM1's ceiling, a level's fixed in the world) or none keeps its own, and so does the world in
-the menus' 2D screens. The headset (VR) draws the sky too, its clouds from the round picture (below).
+the menus' 2D screens. The headset (VR) draws the sky too, its clouds marched once for both eyes (below).
 
 ## The weathers
 
@@ -65,14 +65,23 @@ place in the lights and the paint (`SkyTones`), at most white as a painted sky's
   width and height, each frame from a point of its own along the way, and gathered over the frames: last frame's
   picture taken to where the clouds now are and held to this frame's neighbours. A cut (the eye moving 300 ft in a
   frame or turning sharply) starts the picture again.
+- **In the headset.** The clouds are marched once a frame for both eyes, from between them, through one lens as wide
+  as the two eyes' together (xr `both_eyes_fov`) and at the eyes' own sharpness, and each eye finds its ways in that
+  picture (sky_dome.wgsl `fs_both`). The clouds are so far off that the eyes' few inches apart do not move them.
+  The headset used to draw them from the round picture, a texel to about a degree, and they looked blocky there
+  (user 2026-12-13).
+- **From the eye.** The clouds' picture is marched and gathered through the eye's turn and lens alone, not where it
+  stands: the ways are all it needs. Scene feet run to tens of thousands, and a lens undone in single floats so far
+  out turned each way by up to a pixel or two, by a different amount as the eye turned; in the headset the clouds shook
+  against the world (user 2026-12-13).
 - **With TAA.** The clouds are marched and laid on without TAA's shift of the camera, so TAA (and TAAU) takes the sky
   with them in it from the frame before where each pixel's own place was, and by its way from the eye alone (taa.wgsl
   `before`). Taken, as the world is, from where the shifted sample lies, the clouds' still picture moved with the
   shift, by up to half a pixel from frame to frame, and their edges shimmered.
 - **The round picture.** The air with the clouds over it, 512 by 128 (one turn of the horizon across, straight up to
   the horizon down) and its smaller copies, made each frame. The water, the puddles, the waterfalls and Community
-  Patch 3's shiny materials mirror it in the painted sky's place; the rear-view mirror, the water's mirrored picture
-  and the headset draw the dome from it.
+  Patch 3's shiny materials mirror it in the painted sky's place; the rear-view mirror and the water's mirrored
+  picture draw the dome from it.
 - **The lens flare.** One more texel each frame: how much of the sun shows through the clouds, which dims the game's
   flare (sun_flare.rs).
 - **The dome.** Drawn where the game's is (renderer.rs `draw_world`), with the game's rings, depth tested and not

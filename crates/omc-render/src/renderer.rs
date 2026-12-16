@@ -22,6 +22,10 @@ mod renderer_particles;
 mod renderer_extensions;
 #[path = "renderer_xr.rs"]
 mod renderer_xr;
+#[path = "renderer_load.rs"]
+mod renderer_load;
+pub use renderer_load::RaceLoad;
+use renderer_load::Eyes;
 use crate::shadows::{self, Caster, CasterUniform, Cascades, ShadowUniform, CASCADES, CASTER_SLOTS, CASTER_STRIDE, MAP_SIZE, MOTION_EPSILON, SLOT_GROUND, SLOT_LOOSE, SLOT_STATIC, SLOT_TRUCKS};
 use crate::timing::{GpuTimer, GpuTimes};
 use crate::truck::{truck_matrices, TruckPose};
@@ -750,6 +754,7 @@ struct SetKey {
 
 /// The world's pipelines for one `SetKey`: built in `Renderer::new` for the base look, and in `load_track` for a race's
 /// switches (kept for the next race that asks for the same).
+#[derive(Clone)]
 struct WorldSet {
     key: SetKey,
     /// By (drawn in the world's nine copies, key).
@@ -807,6 +812,7 @@ impl WorldSet {
     }
 }
 
+#[derive(Clone)]
 struct Pipelines {
     set: WorldSet,
     /// The rare keys the loaded track draws with (`need`), built into each set it uses.
@@ -982,7 +988,7 @@ pub struct Renderer {
     sun_shadows_held: bool,
     /// Hardware ray tracing (rt.rs), where the device has it: the empty scene the view group binds where a race traces
     /// none, and the ray-traced ambient occlusion's group 1's layout. None on a card without it (and in the headset).
-    rt_empty: Option<crate::rt::RtEmpty>,
+    rt_empty: Option<std::sync::Arc<crate::rt::RtEmpty>>,
     /// The rays' noise's frame (view.wgsl `rt.y`), counted to `RT_NOISE_FRAMES`.
     rt_frame: u32,
     rt_post_layout: Option<wgpu::BindGroupLayout>,
@@ -993,6 +999,11 @@ pub struct Renderer {
     xr: Option<crate::xr::XrSession>,
     /// 3D VR overlays (HUD boards, menus, beams, idle grid, modelled cab, desktop mirror).
     xr_overlay: Option<crate::xr::overlay::VrOverlayPass>,
+    /// A race loading on a thread of its own (`begin_race_load`).
+    race_load: Option<renderer_load::RaceLoading>,
+    /// The picture the loaded track was built for: a headset's eyes or the window, and the window's format
+    /// (`drawn_for_other_picture`).
+    track_for: Option<(Option<renderer_load::Eyes>, wgpu::TextureFormat)>,
 }
 
 /// The rear-view mirror's picture (race.js `mirrorTarget`) and its depth, in the world's format and samples (the
@@ -1388,7 +1399,7 @@ impl Renderer {
         // Whether the device traces rays (rt.rs): its view group then has the rays' bindings, empty where a race traces
         // none; the headset's never does.
         let traces = options.xr == crate::xr::XrMode::Off && crate::rt::can_trace(device.features(), &device.limits());
-        let rt_empty = traces.then(|| crate::rt::RtEmpty::new(&device, &queue));
+        let rt_empty = traces.then(|| std::sync::Arc::new(crate::rt::RtEmpty::new(&device, &queue)));
         let rt_post_layout = traces.then(|| crate::rt::post_layout(&device));
         let first = options.first.map(|v| set_key(&config, &sample_counts, &v.traced(traces)).1);
         let pipelines = build_pipelines(&device, &mut shaders, first.unwrap_or(SetKey { format, samples: 1, defines: Vec::new() }), traces)?;
@@ -1513,6 +1524,8 @@ impl Renderer {
             xr_bridge,
             xr: None,
             xr_overlay: None,
+            race_load: None,
+            track_for: None,
         };
         match options.xr {
             crate::xr::XrMode::OpenXr => {
@@ -1567,24 +1580,14 @@ impl Renderer {
 
     /// The chain of passes and the world's pipelines `visuals` ask for at the window's size now (or the XR eye size).
     fn chain_for(&self, visuals: &RenderVisuals) -> ([u32; 2], crate::post::Chain, SetKey) {
-        if let Some(xr) = &self.xr {
-            let mut vr_vis = visuals.traced(false);
-            vr_vis.on.lens = false;
-            vr_vis.gtao = false;
-            vr_vis.ssr = false;
-            vr_vis.taau = false;
-            let key = SetKey { format: xr.eye_format(), samples: xr.eye_samples(), defines: vr_vis.defines() };
-            let chain = crate::post::Chain { lens: false, samples: 1, taa: false, taau: false, gtao: false, rtao: false, rtgi: false, ssr: false, rcas: false, spatial: None, scaled: false };
-            return (xr.eye_size(), chain, key);
-        }
-        let (chain, key) = set_key(&self.config, &self.sample_counts, visuals);
-        (crate::post::scene_size([self.config.width, self.config.height], visuals.render_scale), chain, key)
+        chain_of(self.eyes(), &self.config, &self.sample_counts, visuals)
     }
 
     /// Starts building the pipelines `visuals` ask for on a thread of their own, as the next race begins to load
     /// (OpenMTM2 compiles its materials while the track is built: render/scenery.js `compile`), so `load_track` finds
     /// them made. Pipelines already built are not built again.
     pub fn prepare_visuals(&mut self, visuals: &RenderVisuals) {
+        self.settle_race_load();
         let visuals = &self.traced(visuals);
         let (size, chain, key) = self.chain_for(visuals);
         // The ground's pipelines (ground.rs), on a thread of their own.
@@ -1745,9 +1748,11 @@ impl Renderer {
 
     /// Lets the loaded track (or truck preview) go: the menus draw no world.
     pub fn unload_track(&mut self) {
+        self.settle_race_load();
         self.keep_ground_pipelines();
         self.lit_pending = None;
         self.track = None;
+        self.track_for = None;
         self.real_sky = None;
         // The race's passes and pictures go with it; the menus draw straight to the window.
         self.post = None;
@@ -1844,37 +1849,6 @@ impl Renderer {
         self.track.as_ref().is_some_and(|t| t.evo_grass.is_some())
     }
 
-    /// AI life's birds this frame (render/evo-life.js `update`), before `render`.
-    /// The race camera's culling, after `load_track`: the boxes watched, their pipeline and the race camera's culled
-    /// bundles. What is wholly out of view is always left out (three.js `frustumCulled`); `on` is Skip hidden scenery
-    /// (Options; race.js `createOcclusion` with `occlusionCulling`), which also leaves out what is hidden behind
-    /// something. Without indirect draws from a first instance everything is drawn.
-    pub fn load_occlusion(&mut self, on: bool) {
-        self.came_loose.clear();
-        let Some(t) = self.track.as_mut() else { return };
-        t.occlusion = None;
-        if !self.device.features().contains(wgpu::Features::INDIRECT_FIRST_INSTANCE) {
-            return;
-        }
-        let statics: Vec<crate::occlusion::StaticDraw> = t
-            .scenery
-            .statics
-            .iter()
-            .map(|(dr, base, count)| crate::occlusion::StaticDraw { first_index: dr.first_index, index_count: dr.index_count, base_vertex: dr.base_vertex, first_instance: *base, instance_count: *count, watched: t.object_boxes.get(base).copied() })
-            .collect();
-        let chunks = t.ground.as_ref().map(|g| g.chunk_boxes()).unwrap_or_default();
-        let target = crate::water::Target { format: self.pipelines.set.key.format, samples: self.pipelines.set.key.samples };
-        let copies = if t.scenery.copies { 9 } else { 1 };
-        match crate::occlusion::Occlusion::new(&self.device, &mut self.shaders, &self.pipelines.view_layout, target, &statics, copies, t.instance_count, &chunks, t.world_ft as f32, on) {
-            Ok(o) => {
-                let (solid, blend) = t.scenery.record_culled(&self.device, &self.pipelines.set, &t.static_group, (&t.vertices, &t.indices), &t.arrays, &o.args);
-                t.bytes += o.bytes();
-                t.occlusion = Some((o, solid, blend));
-            }
-            Err(e) => eprintln!("skip hidden scenery: {e}"),
-        }
-    }
-
     /// Whether the race camera's picture is culled this frame: not while a replay plays (OpenMTM2's replay screen draws
     /// everything).
     pub fn set_occlusion_active(&mut self, active: bool) {
@@ -1926,6 +1900,7 @@ impl Renderer {
         }
     }
 
+    /// AI life's birds this frame (render/evo-life.js `update`), before `render`.
     pub fn update_evo_life(&mut self, birds: &[crate::evo_life::BirdDraw]) {
         if let Some(l) = self.track.as_mut().and_then(|t| t.evo_life.as_mut()) {
             l.frame(&self.queue, birds);
@@ -1960,8 +1935,19 @@ impl Renderer {
             return;
         }
         self.vsync = vsync;
-        self.config.present_mode = present_mode(&self.present_modes, vsync);
-        self.surface.configure(&self.device, &self.config);
+        self.present_as_asked();
+    }
+
+    /// The window presents with V-sync as asked, but never waits for the monitor while a headset's runtime paces the
+    /// frames (`headset_paced`): the window then only mirrors the eyes, and waiting on its refresh too held the headset to
+    /// the monitor's rate (a 90 Hz headset drawn at a 60 Hz monitor's, a hidden window's slower still) whenever V-sync was
+    /// on. Configured again only when the mode changes.
+    pub(crate) fn present_as_asked(&mut self) {
+        let mode = if self.headset_paced() { mirror_present_mode(&self.present_modes) } else { present_mode(&self.present_modes, self.vsync) };
+        if mode != self.config.present_mode {
+            self.config.present_mode = mode;
+            self.surface.configure(&self.device, &self.config);
+        }
     }
 
     /// Whether V-sync is asked for.
@@ -1969,1063 +1955,10 @@ impl Renderer {
         self.vsync
     }
 
-    /// Uploads a track and its trucks, and records the static scenery's bundles (the solid world, then what is
-    /// blended over it), drawn with `visuals`: the pipelines and the passes over the picture they ask for are built
-    /// here, while the track loads, or found built by `prepare_visuals` (scenery.js `createScenery`; a change of the
-    /// switches takes effect from the next race). The menus' truck previews pass `RenderVisuals::default()`, the game's
-    /// own picture.
     /// Keeps the loaded track's ground pipelines for the next race that asks for the same (ground.rs).
     fn keep_ground_pipelines(&mut self) {
         if let Some(g) = self.track.as_mut().and_then(|t| t.ground.take()) {
             self.ground_spare = Some(g.into_pipelines());
-        }
-    }
-
-    pub fn load_track(&mut self, scene: &TrackScene, trucks: &[TruckModel], visuals: &RenderVisuals) {
-        let mut visuals = self.traced(visuals);
-        // The realistic sky takes the place of a dome (docs/SKY.md): a track with a flat sky (MTM1's ceiling, a level's
-        // fixed in the world) or none keeps its own, and what mirrors the sky reads the art as the game has it.
-        visuals.sky &= scene.sky.as_ref().is_some_and(|s| s.flat.is_none());
-        let visuals = &visuals;
-        self.keep_ground_pipelines();
-        self.lit_pending = None;
-        self.post = None;
-        // A new track's water takes the mirrored picture anew (water.rs `set_mirror`).
-        self.water_mirror = None;
-        let (size, _, key) = self.chain_for(visuals);
-        // The world's, the ground's and the lens's pipelines, on threads while the rest loads: started by the menus as
-        // the track was built (`prepare_visuals`), else now (the `--track` path).
-        if !self.pending.as_ref().is_some_and(|p| p.visuals == *visuals && p.size == size) {
-            self.prepare_visuals(visuals);
-        }
-        let mut bytes = 0u64;
-        // The noises the scenery shares (ground.rs `SharedNoise`): the fog's banks, "Reflective water" and the ground's
-        // detail and weather read them.
-        let ground_reads = scene.ground.is_some() && (visuals.on.detail || visuals.on.puddles || visuals.on.snow);
-        if (visuals.weather_level > 0 || visuals.on.water || ground_reads) && self.shared_noise.is_none() {
-            let n = crate::ground::SharedNoise::new(&self.device, &self.queue);
-            bytes += n.bytes;
-            self.shared_noise = Some(n);
-        }
-        let sky = self.upload_sky(scene, &mut bytes);
-        // The realistic sky (real_sky.rs, docs/SKY.md) in the painted one's place, where the track has a sky: what
-        // mirrors the sky (the water, the puddles, Community Patch 3's materials) reads its round picture instead.
-        self.real_sky = None;
-        if visuals.sky && sky.is_some() {
-            match self.build_real_sky(visuals, &key) {
-                Ok(r) => {
-                    bytes += r.gpu_bytes() + self.cloud_noise.as_ref().map_or(0, |n| n.bytes);
-                    self.real_sky = Some(r);
-                }
-                Err(e) => eprintln!("realistic sky: {e}"),
-            }
-        }
-        let sky = match &self.real_sky {
-            Some(r) => sky.map(|(bg, ub, _)| (bg, ub, r.round_view().clone())),
-            None => sky,
-        };
-        let sky_view = sky.as_ref().map(|s| s.2.clone());
-        // The weather's and the water's parts (their pipelines compiled by the driver) on threads of their own beside the
-        // world's: `build_parts`.
-        let parts_in = |r: &Renderer, key: SetKey, mut visuals: RenderVisuals| {
-            if r.xr.is_some() {
-                visuals.gtao = false;
-                visuals.ssr = false;
-                visuals.taau = false;
-                visuals.sharpness = 0.0;
-            }
-            PartsInput {
-                d: r.device.clone(),
-                q: r.queue.clone(),
-                view_layout: r.pipelines.view_layout.clone(),
-                key,
-                visuals,
-                screen: r.config.format,
-                scene,
-                trucks,
-                cloud: r.shared_noise.as_ref().map(|n| n.cloud.clone()),
-                sky_view: sky_view.clone(),
-            }
-        };
-        let input = parts_in(self, key, *visuals);
-        std::thread::scope(|s| {
-            let parts = s.spawn(move || build_parts(&input));
-            let parts = Box::new(move || parts.join().unwrap_or_else(|e| std::panic::resume_unwind(e)));
-            self.load_track_with(scene, trucks, visuals, sky, bytes, parts, &parts_in);
-        });
-    }
-
-    /// The realistic sky for a race drawn with `key`'s pipelines: its clouds' noises made the first time.
-    fn build_real_sky(&mut self, visuals: &RenderVisuals, key: &SetKey) -> Result<crate::real_sky::RealSky, String> {
-        if self.cloud_noise.is_none() {
-            self.cloud_noise = Some(crate::real_sky::CloudNoise::new(&self.device, &self.queue, &mut self.shaders)?);
-        }
-        let noise = self.cloud_noise.as_ref().ok_or("no cloud noise")?;
-        let build = crate::real_sky::SkyBuild { format: key.format, samples: key.samples, volumetric: key.defines.contains(&"VOLUMETRIC"), cloud_level: visuals.clouds, view_layout: &self.pipelines.view_layout };
-        crate::real_sky::RealSky::new(&self.device, &mut self.shaders, noise, &build)
-    }
-
-    /// The sky art's picture, which "Reflective water" mirrors (water_surface.rs), its bind group and uniform.
-    fn upload_sky(&self, scene: &TrackScene, bytes: &mut u64) -> Option<(wgpu::BindGroup, wgpu::Buffer, wgpu::TextureView)> {
-        let d = &self.device;
-        scene.sky.as_ref().map(|s| {
-            let art = if s.rgba.len() as u32 == s.width * s.height * 4 && s.width > 0 {
-                TextureArray { width: s.width, height: s.height, layers: vec![s.rgba.clone()] }
-            } else {
-                TextureArray { width: 1, height: 1, layers: vec![[s.cap_color[0], s.cap_color[1], s.cap_color[2], 255].to_vec()] }
-            };
-            let (view, b, _) = upload_array(d, &self.queue, &art);
-            *bytes += b;
-            let ub = d.create_buffer(&wgpu::BufferDescriptor {
-                label: Some("sky"),
-                size: std::mem::size_of::<SkyUniform>() as u64,
-                usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-                mapped_at_creation: false,
-            });
-            let bg = d.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("sky"),
-                layout: &self.pipelines.sky_layout,
-                entries: &[
-                    wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&view) },
-                    wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(&self.sky_sampler) },
-                    wgpu::BindGroupEntry { binding: 2, resource: ub.as_entire_binding() },
-                ],
-            });
-            // A flat sky's horizon colour stands where the dome's cap colour does.
-            let cap = s.flat.map_or(s.cap_color, |f| f.horizon).map(|c| srgb_to_linear(c as f32 / 255.0));
-            self.queue.write_buffer(&ub, 0, bytemuck::bytes_of(&SkyUniform { radius: [6000.0, 0.0, 0.0, 0.0], cap: [cap[0], cap[1], cap[2], 1.0], flat: flat_uniform(s.flat) }));
-            (bg, ub, view)
-        })
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn load_track_with<'s>(
-        &mut self,
-        scene: &'s TrackScene,
-        trucks: &'s [TruckModel],
-        visuals: &RenderVisuals,
-        sky: Option<(wgpu::BindGroup, wgpu::Buffer, wgpu::TextureView)>,
-        mut bytes: u64,
-        parts: Box<dyn FnOnce() -> Parts + '_>,
-        parts_in: &dyn Fn(&Renderer, SetKey, RenderVisuals) -> PartsInput<'s>,
-    ) {
-        self.visuals = *visuals;
-        let (size, chain, key) = self.chain_for(visuals);
-        // The pipelines built ahead while the track loaded (`prepare_visuals`), or built now.
-        let ahead = self.pending.take().filter(|p| p.visuals == *visuals && p.size == size).map(|p| p.handle.join().unwrap_or_else(|_| Err("the pipelines' thread stopped".into())));
-        let built = match ahead {
-            Some(Ok((set, post))) => {
-                if let Some(set) = set {
-                    self.pipelines.adopt(set);
-                }
-                self.pipelines.activate(&self.device, &mut self.shaders, key).map(|_| post).map_err(|e| e.to_string())
-            }
-            Some(Err(e)) => Err(e),
-            None => self.pipelines.activate(&self.device, &mut self.shaders, key).map_err(|e| e.to_string()).and_then(|_| {
-                if chain.direct() {
-                    Ok(None)
-                } else {
-                    crate::post::Post::new(&self.device, &self.queue, &mut self.shaders, chain, self.config.format, visuals.light, visuals.sharpness, self.rt_post_layout.as_ref()).map(Some)
-                }
-            }),
-        };
-        match built {
-            Ok(post) => self.post = post,
-            Err(e) => {
-                // A switch whose shaders cannot be built: the game's own picture, straight to the window.
-                eprintln!("shader: {e}");
-                self.visuals = RenderVisuals::default();
-                let _ = self.pipelines.activate(&self.device, &mut self.shaders, SetKey { format: self.config.format, samples: 1, defines: Vec::new() });
-            }
-        }
-        // Per-object motion vectors for TAAU and screen-space reflections for water/puddles.
-        if self.xr.is_none() && self.post.as_ref().is_some_and(|p| p.chain.taau) {
-            if let Some(m) = self.motion.as_mut() {
-                m.history.reset();
-            } else {
-                self.motion = crate::motion::MotionPass::new(&self.device, &mut self.shaders, std::mem::size_of::<Vertex>() as u64)
-                    .map_err(|e| eprintln!("motion shader: {e}"))
-                    .ok();
-            }
-        } else {
-            self.motion = None;
-        }
-        let ssr_ms = self.post.as_ref().is_some_and(|p| p.chain.samples > 1);
-        if self.xr.is_none() && self.visuals.ssr && self.post.as_ref().is_some_and(|p| p.chain.ssr) {
-            let reuse = self.ssr.as_ref().is_some_and(|s| s.depth_ms == ssr_ms);
-            if reuse {
-                if let Some(s) = self.ssr.as_mut() {
-                    s.reset();
-                }
-            } else {
-                self.ssr = crate::ssr::SsrState::new(&self.device, &self.queue, &mut self.shaders, ssr_ms)
-                    .map_err(|e| eprintln!("ssr shader: {e}"))
-                    .ok();
-            }
-        } else {
-            self.ssr = None;
-        }
-        // The ground's pipelines (ground.rs): built ahead with the world's, kept from a race before, or built now. A
-        // ground that cannot be built is drawn as the rest of the world is.
-        let ground_key = crate::ground::GroundKey {
-            format: self.pipelines.set.key.format,
-            samples: self.pipelines.set.key.samples,
-            defines: self.pipelines.set.key.defines.clone(),
-            detail: self.visuals.on.detail,
-            box_grain: self.visuals.on.detail && self.visuals.box_grain,
-            puddles: self.visuals.on.puddles,
-            snow: self.visuals.on.snow,
-            water_bed: self.visuals.on.water,
-            water_real: self.visuals.water_real,
-            ripples: self.visuals.on.puddles,
-            fade: self.visuals.weather_level > 0 && self.visuals.backdrops,
-            ssr: self.ssr.is_some() && self.visuals.on.puddles,
-            pbr: self.visuals.pbr,
-        };
-        let mut ground_pipelines = match self.ground_pending.take() {
-            Some(p) if p.key == ground_key => p.join().map_err(|e| eprintln!("ground shader: {e}")).ok(),
-            _ => None,
-        };
-        if ground_pipelines.is_none() && self.ground_spare.as_ref().is_some_and(|g| g.key == ground_key) {
-            ground_pipelines = self.ground_spare.take();
-        }
-        if scene.ground.is_some() && ground_pipelines.is_none() {
-            ground_pipelines = crate::ground::GroundPipelines::new(&self.device, &mut self.shaders, &self.pipelines.view_layout, world_vertex_layout(), ground_key)
-                .map_err(|e| eprintln!("ground shader: {e}"))
-                .ok();
-        }
-        if scene.ground.is_none() {
-            self.ground_spare = ground_pipelines.take().or(self.ground_spare.take());
-        }
-        // The ground's tiles as stacks (ground.rs): the track's own (its HD tiles at their own size), else the atlas's
-        // tiles, where the card holds them; the atlas is then not kept on the card, where it holds nothing else.
-        let limits = self.device.limits();
-        let own_stacks = scene.ground_tiles.as_ref().and_then(|t| t.stacks.as_ref());
-        let atlas_stack = if own_stacks.is_none() {
-            ground_pipelines.as_ref().and(scene.ground_art).zip(scene.ground_tiles.as_ref()).and_then(|(art, tiles)| crate::ground::stack_layers(scene.textures.arrays.get(art.array as usize)?, tiles))
-        } else {
-            None
-        };
-        let ground_stack = ground_pipelines.as_ref().and(own_stacks.or(atlas_stack.as_ref())).filter(|s| crate::ground::stacks_fit(s, &limits));
-        let atlas_alone = scene.ground_art.filter(|art| art.layer == 0 && scene.textures.arrays.get(art.array as usize).is_some_and(|a| a.layers.len() == 1));
-        // Hardware ray tracing (rt.rs): the race's scenes as the rays see them, where a part of it is on. Its reflections
-        // read the ground's colour from the atlas, which is then kept on the card.
-        // The scene the rays see is made only where a part traces in this race: the sun's shadows where the look casts
-        // them, the lamps' where their pools are summed.
-        let switches = self.visuals.rt;
-        let rt_shadows = self.rt_empty.is_some() && switches.shadows && scene.sun_shadows;
-        let rt_on = self.rt_empty.is_some() && (rt_shadows || switches.reflections || switches.ambient_occlusion || switches.gi || (switches.lamp_shadows && self.visuals.pools));
-        let skip_atlas = if ground_stack.is_some() && !(rt_on && (self.visuals.rt.reflections || self.visuals.rt.gi)) { atlas_alone.map(|a| a.array as usize + 1) } else { None };
-        let d = &self.device;
-        // Texture arrays: an internal white one first, for parts with no texture.
-        let white = TextureArray { width: 1, height: 1, layers: vec![vec![255; 4]] };
-        let mut array_textures = Vec::new();
-        // The drag tree's face is sampled point by point from its first mip only (render/drag-tree-lamps.js:
-        // NearestFilter, no mipmaps); its array holds nothing else (`track_scene`).
-        let tree_array = scene.drag_tree.map(|t| t.array as usize + 1);
-        let nearest = d.create_sampler(&wgpu::SamplerDescriptor {
-            label: Some("drag tree"),
-            address_mode_u: wgpu::AddressMode::Repeat,
-            address_mode_v: wgpu::AddressMode::Repeat,
-            ..Default::default()
-        });
-        // A backdrop's pictures: filtered as the art, but V clamped, so the picture's top row is never filtered into its
-        // bottom (render/track-scene.js `createBackdrops`).
-        let clamp_v = (!scene.textures.clamp_v.is_empty()).then(|| {
-            let (filter, mip) = if self.filtered { (wgpu::FilterMode::Linear, wgpu::MipmapFilterMode::Linear) } else { (wgpu::FilterMode::Nearest, wgpu::MipmapFilterMode::Nearest) };
-            d.create_sampler(&wgpu::SamplerDescriptor {
-                label: Some("backdrop art"),
-                address_mode_u: wgpu::AddressMode::Repeat,
-                address_mode_v: wgpu::AddressMode::ClampToEdge,
-                mag_filter: filter,
-                min_filter: filter,
-                mipmap_filter: mip,
-                // As the art (track-scene.js `dataTexture`: `anisotropy = 8` in the enhanced look).
-                anisotropy_clamp: if self.filtered { ART_ANISOTROPY } else { 1 },
-                ..Default::default()
-            })
-        });
-        // Natural light's clean edges (track-scene.js `createModelLibrary` `cleanEdges`): a picture that a cut-out face of
-        // the world's models uses (the placed models, Community Patch 4's plants, the forest) has its see-through texels
-        // take the colour beside them (omc-rules `cutouts`, game/cutouts.js `bleedCutout`), before its mipmaps are made.
-        let bleed: std::collections::HashSet<(u32, u32)> = if self.visuals.light {
-            let veg = scene.vegetation.iter().flat_map(|v| v.layers.iter().map(|l| &l.mesh));
-            let forest = scene.forest.iter().flat_map(|f| f.models.iter().map(|m| &m.mesh));
-            scene
-                .objects
-                .iter()
-                .map(|o| &o.mesh)
-                .chain(veg)
-                .chain(forest)
-                .flat_map(|m| m.parts.iter())
-                .filter(|p| p.material.cutout && p.material.frames <= 1)
-                .filter_map(|p| p.material.texture.map(|t| (t.array, t.layer)))
-                .collect()
-        } else {
-            Default::default()
-        };
-        let arrays: Vec<wgpu::BindGroup> = std::iter::once(&white)
-            .chain(scene.textures.arrays.iter())
-            .enumerate()
-            .map(|(k, a)| {
-                // A model's see-through picture in the enhanced look with Community Patch 4's mipmaps (`modelTexture`).
-                let cp4 = |layer: usize| k > 0 && scene.textures.cp4_mips.binary_search(&((k - 1) as u32, layer as u32)).is_ok();
-                let bled = |layer: usize| k > 0 && bleed.contains(&((k - 1) as u32, layer as u32));
-                let (view, b, tex) = upload_array_bled(d, &self.queue, if skip_atlas == Some(k) { &white } else { a }, &cp4, &bled);
-                bytes += b;
-                let (w, h) = (a.width.max(1), a.height.max(1));
-                let tree = tree_array == Some(k);
-                let view = if tree { tex.create_view(&wgpu::TextureViewDescriptor { dimension: Some(wgpu::TextureViewDimension::D2Array), mip_level_count: Some(1), ..Default::default() }) } else { view };
-                array_textures.push((tex, w, h, 32 - w.max(h).leading_zeros()));
-                d.create_bind_group(&wgpu::BindGroupDescriptor {
-                    label: Some("art"),
-                    layout: &self.pipelines.art_layout,
-                    entries: &[
-                        wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&view) },
-                        wgpu::BindGroupEntry {
-                            binding: 1,
-                            resource: wgpu::BindingResource::Sampler(match clamp_v.as_ref().filter(|_| k > 0 && scene.textures.clamp_v.binary_search(&((k - 1) as u32)).is_ok()) {
-                                Some(clamped) => clamped,
-                                None if tree => &nearest,
-                                None => &self.art_sampler,
-                            }),
-                        },
-                    ],
-                })
-            })
-            .collect();
-
-        let mut geo = Geometry::default();
-        // Natural light's clean edges (`cleanEdges`: `alphaToCoverage`): the models' cut-outs take the pipelines with the
-        // edge's ramp, which spread it over the samples under MSAA.
-        let clean_edges = self.visuals.light;
-        let mut instances: Vec<Instance> = Vec::new();
-        // Static draws with the instance range each covers (slot base, count).
-        let mut statics: Vec<(Draw, u32, u32)> = Vec::new();
-        // What casts the sun's shadow into the kept copies (`enableSunShadows`): the ground boxes but not the ground,
-        // water or road, and nothing blended; every placed object.
-        let mut casters: Vec<(Draw, u32, u32)> = Vec::new();
-        let identity = Instance { model: Mat4::IDENTITY.to_cols_array(), info: [0; 4] };
-        let identity_slot = instances.len() as u32;
-        instances.push(identity);
-        // With Natural light the ground casts too, from behind, in every copy of the world (`enableSunShadows`
-        // `natural`).
-        let mut ground_casters: Vec<Draw> = Vec::new();
-        // OMC only (a Windows player's report, 2026-12-05): the drawn ground's fine level casts in the copy the camera is
-        // in, so a smoothed hill throws the shadow of its rounded shape; the other copies, always far, cast the
-        // game's facets. OpenMTM2 casts each chunk by the level it shows (docs/OPENMTM2_BUGS.md); the static cascades
-        // here are recorded once, so the near copy takes the fine level whole.
-        let mut ground_fine_casters: Vec<Draw> = Vec::new();
-        // The ground and its boxes, drawn by ground.rs where its pipelines are built.
-        let mut ground_runs = crate::ground::GroundRuns::default();
-        let run_of = |dr: &Draw| crate::ground::IndexRun { first_index: dr.first_index, index_count: dr.index_count, base_vertex: dr.base_vertex };
-        // What the rays see of it (rt.rs): the solid ground and boxes, the drawn ground's own draws marked.
-        let rt_draw = |dr: &Draw, ground: bool| (!dr.key.blended && !dr.key.additive).then_some(crate::rt::RtDraw { first_index: dr.first_index, index_count: dr.index_count, base_vertex: dr.base_vertex, array: dr.array, ground });
-        let rt_draws = |draws: &[Draw]| -> Vec<crate::rt::RtDraw> { draws.iter().filter_map(|dr| rt_draw(dr, false)).collect() };
-        let mut rt_terrain: Vec<crate::rt::RtDraw> = Vec::new();
-        for (k, m) in scene.terrain.iter().enumerate() {
-            let casts = scene.casting_terrain.contains(&k);
-            let ground = self.visuals.light && scene.ground == Some(k);
-            let own = ground_pipelines.is_some() && (scene.ground == Some(k) || casts);
-            // The game's own ground in chunks, so the race camera leaves out those out of view (occlusion.rs); the drawn
-            // ground has its own.
-            let chunked = (own && scene.ground == Some(k) && scene.ground_levels.is_none()).then(|| crate::ground::chunk_plain(m)).flatten();
-            let m = chunked.as_ref().map_or(m, |(c, _)| c);
-            for dr in geo.add(m) {
-                rt_terrain.extend(rt_draw(&dr, scene.ground == Some(k)));
-                if own && !dr.key.blended && !dr.key.double_sided {
-                    if scene.ground == Some(k) {
-                        match &chunked {
-                            Some((_, chunks)) => ground_runs.chunks = chunks.iter().map(|c| crate::ground::ChunkRuns::of(c, run_of(&dr), c, run_of(&dr))).collect(),
-                            None => ground_runs.plain = Some(run_of(&dr)),
-                        }
-                    } else {
-                        ground_runs.boxes = Some(run_of(&dr));
-                    }
-                } else {
-                    statics.push((dr, identity_slot, 1));
-                }
-                if casts && !dr.key.blended {
-                    casters.push((dr, identity_slot, 1));
-                }
-                if ground && !dr.key.blended {
-                    ground_casters.push(dr);
-                }
-            }
-        }
-        // The drawn ground's two levels (Smooth terrain, snow with depth): the fine level's own mesh, the coarse level the
-        // ground's mesh itself, chunk by chunk.
-        if let (Some(levels), Some(coarse)) = (scene.ground_levels.as_ref().filter(|_| ground_pipelines.is_some()), ground_runs.plain) {
-            let fine_draws = geo.add(&levels.fine.mesh);
-            // The rays see the fine level, which the ground near the eye is drawn with, in the coarse one's place.
-            if !fine_draws.is_empty() {
-                rt_terrain.retain(|r| !r.ground);
-                rt_terrain.extend(fine_draws.iter().filter_map(|dr| rt_draw(dr, true)));
-            }
-            if let Some(fine) = fine_draws.first().map(run_of) {
-                // Cast by the fine level only where it covers every chunk of the ground.
-                let whole = levels.coarse.chunks.iter().all(|c| levels.fine.chunks.iter().any(|f| f.row == c.row && f.col == c.col));
-                if self.visuals.light && whole && !ground_casters.is_empty() {
-                    ground_fine_casters = fine_draws.iter().filter(|dr| !dr.key.blended).cloned().collect();
-                }
-                ground_runs.chunks = levels
-                    .fine
-                    .chunks
-                    .iter()
-                    .filter_map(|f| levels.coarse.chunks.iter().find(|c| c.row == f.row && c.col == f.col).map(|c| crate::ground::ChunkRuns::of(f, fine, c, coarse)))
-                    .collect();
-                ground_runs.plain = None;
-            }
-        }
-        let mut moving = Moving { slots: HashMap::new() };
-        let mut object_draws: Vec<(Vec<Draw>, f32)> = Vec::new();
-        // Each scene object's first instance, for the shadow shells (shells.rs).
-        let mut object_bases: Vec<u32> = Vec::with_capacity(scene.objects.len());
-        let mut object_boxes: HashMap<u32, crate::occlusion::Bounds> = HashMap::new();
-        // The keyframed placed models (keyframed.rs): each one's frames and run of vertices, and its placements'
-        // instances, which cast with what moves (sun-shadows.js: a mesh with `frameCount` is a dynamic caster).
-        let mut keyframed_meshes: Vec<crate::keyframed::KeyframedMesh> = Vec::new();
-        let mut keyframed_loose: Vec<(u32, Mat4, usize, f32)> = Vec::new();
-        // Each placed model as the rays see it: its draws, its placements (slot, matrix), facing, keyframed; and the
-        // slots the simulation may move.
-        type RtObject = (Vec<crate::rt::RtDraw>, Vec<(u32, Mat4)>, bool, bool);
-        let mut rt_objects: Vec<RtObject> = Vec::new();
-        let mut rt_movable: std::collections::HashSet<u32> = std::collections::HashSet::new();
-        for obj in &scene.objects {
-            object_bases.push(instances.len() as u32);
-            if obj.placements.is_empty() {
-                continue;
-            }
-            let base = instances.len() as u32;
-            let reach = mesh_reach(&obj.mesh);
-            let animated = obj.keyframes.as_ref().filter(|k| k.frames.len() > 1);
-            for p in &obj.placements {
-                let placed = Mat4::from_cols_array(&p.matrix);
-                let m = instance_matrix(placed, p.local_scale, obj.facing);
-                if let Some(s) = p.sit_index {
-                    rt_movable.insert(instances.len() as u32);
-                    let ms = MovingSlot { slot: instances.len() as u32, scale: p.local_scale, facing: obj.facing, object: object_draws.len(), placed: m };
-                    moving.slots.entry(s).or_default().push(ms);
-                }
-                if animated.is_some() {
-                    keyframed_loose.push((instances.len() as u32, m, object_draws.len(), reach * p.local_scale.iter().fold(1f32, |a, b| a.max(b.abs()))));
-                }
-                instances.push(Instance { model: m.to_cols_array(), info: [obj.facing as u32, animated.is_some() as u32, 0, 0] });
-            }
-            // The box round its placements, for Skip hidden scenery (track-scene.js `boundInstances`). Not a keyframed
-            // model's: OpenMTM2 places those apart (`placeAnimatedObjects`), where occlusion.js never leaves them out.
-            let placed: Vec<Mat4> = instances[base as usize..].iter().map(|i| Mat4::from_cols_array(&i.model)).collect();
-            if let Some(b) = crate::occlusion::instances_box(&obj.mesh.positions, &placed, obj.facing).filter(|_| animated.is_none()) {
-                object_boxes.insert(base, b);
-            }
-            // A placed model's cut-outs with Natural light: alpha to coverage (`cleanEdges`).
-            geo.coverage = clean_edges;
-            let first_vertex = geo.vertices.len() as u32;
-            let draws = geo.add(&obj.mesh);
-            geo.coverage = false;
-            if let Some(k) = animated {
-                keyframed_meshes.push(crate::keyframed::KeyframedMesh { keyframes: k, first_vertex, vertices: obj.mesh.vertex_count() as u32 });
-            }
-            for &dr in &draws {
-                statics.push((dr, base, obj.placements.len() as u32));
-                casters.push((dr, base, obj.placements.len() as u32));
-            }
-            if rt_on {
-                let placed = instances[base as usize..].iter().enumerate().map(|(k, i)| (base + k as u32, Mat4::from_cols_array(&i.model))).collect();
-                rt_objects.push((rt_draws(&draws), placed, obj.facing, animated.is_some()));
-            }
-            let scale = obj.placements.iter().map(|p| p.local_scale.iter().fold(0f32, |a, b| a.max(b.abs()))).fold(1f32, f32::max);
-            object_draws.push((draws, reach * scale));
-        }
-        // Community Patch 4's trees and grass (vegetation.rs): each layer's mesh with the world's, its instances by chunk
-        // after the placed objects' (`info.y` the chunk, `info.w` the band).
-        // Community Patch 4's plants and the forest are the world's models too (`createVegetation`, `createForest` with the
-        // model library): their cut-outs take the clean edges as the placed models' do.
-        geo.coverage = clean_edges;
-        let veg_parts = scene.vegetation.as_ref().map(|vs| {
-            let draws: Vec<Vec<crate::vegetation::VegDraw>> = vs
-                .layers
-                .iter()
-                .map(|l| {
-                    geo.add(&l.mesh)
-                        .into_iter()
-                        .map(|dr| crate::vegetation::VegDraw { array: dr.array, double_sided: dr.key.double_sided, blended: dr.key.blended, coverage: dr.key.coverage, additive: dr.key.additive, zflip: dr.key.zflip, first_index: dr.first_index, index_count: dr.index_count, base_vertex: dr.base_vertex })
-                        .collect()
-                })
-                .collect();
-            let first = instances.len() as u32;
-            let chunks = crate::vegetation::chunk_layers(vs, first, &mut |i| instances.push(Instance { model: i.matrix, info: [0, i.chunk, 0, i.band] }));
-            (vs, draws, chunks)
-        });
-        // 4x4 Evolution's trees (forest.rs): each model's mesh with the world's, its instances by chunk (`info.y` the
-        // chunk, `info.x` 1 for a card turned to the camera); the models cast into the kept copies as the placed objects.
-        let forest_parts = scene.forest.as_ref().map(|fs| {
-            let draws: Vec<Vec<Draw>> = fs.models.iter().map(|m| geo.add(&m.mesh)).collect();
-            let runs = crate::forest::chunk_runs(fs, instances.len() as u32, &mut |m, facing, chunk| instances.push(Instance { model: m, info: [facing as u32, chunk, 0, 0] }));
-            for r in runs.iter().filter(|r| r.lod != crate::forest::ForestLod::Card) {
-                for &dr in &draws[r.model] {
-                    casters.push((dr, r.first_instance, r.count));
-                }
-            }
-            let draws: Vec<Vec<crate::forest::ForestDraw>> = draws
-                .iter()
-                .map(|ds| ds.iter().map(|dr| crate::forest::ForestDraw { array: dr.array, double_sided: dr.key.double_sided, blended: dr.key.blended, coverage: dr.key.coverage, additive: dr.key.additive, zflip: dr.key.zflip, first_index: dr.first_index, index_count: dr.index_count, base_vertex: dr.base_vertex }).collect())
-                .collect();
-            (fs, draws, runs)
-        });
-        geo.coverage = false;
-        // AI life's bird (evo_life.rs), its mesh with the world's.
-        let life_draws: Vec<crate::evo_life::LifeDraw> = scene
-            .evo_life
-            .as_ref()
-            .map(|l| geo.add(&l.mesh).into_iter().map(|dr| crate::evo_life::LifeDraw { array: dr.array, double_sided: dr.key.double_sided, blended: dr.key.blended, additive: dr.key.additive, zflip: dr.key.zflip, first_index: dr.first_index, index_count: dr.index_count, base_vertex: dr.base_vertex }).collect())
-            .unwrap_or_default();
-        // The recovery helicopter, its rotors and the pterodactyl (heli.rs), their meshes with the world's.
-        // MTM2's blimp, its mesh with the world's.
-        let blimp = scene.blimp.as_ref().map(|m| geo.add(m)).unwrap_or_default();
-        let heli_parts = scene.heli.as_ref().map(|h| {
-            let life = |dr: Draw| crate::evo_life::LifeDraw { array: dr.array, double_sided: dr.key.double_sided, blended: dr.key.blended, additive: dr.key.additive, zflip: dr.key.zflip, first_index: dr.first_index, index_count: dr.index_count, base_vertex: dr.base_vertex };
-            let airframe = h.airframe.as_ref().map(|m| geo.add(m)).unwrap_or_default();
-            let rotors = if airframe.is_empty() { (Vec::new(), Vec::new()) } else { (geo.add(&crate::heli::blade_mesh()), geo.add(&crate::heli::disc_mesh())) };
-            let teryl: Vec<crate::evo_life::LifeDraw> = h.teryl.as_ref().map(|t| geo.add(&t.mesh).into_iter().map(life).collect()).unwrap_or_default();
-            (airframe, rotors, teryl)
-        });
-        let backdrops: Vec<Draw> = scene.backdrops.iter().flat_map(|m| geo.add(m)).collect();
-        let mut pending_body: Vec<Draw> = Vec::new();
-        self.truck_parts.dented.clear();
-        let loaded: Vec<LoadedTruck> = trucks
-            .iter()
-            .map(|t| {
-                let ribbon_pbr = t.suspension.map_or([None, None], |r| {
-                    let mut reg = |mat: &Material| {
-                        mat.pbr.map(|p| {
-                            let idx = geo.register_pbr(&p);
-                            geo.rare.insert(PipeKey { double_sided: true, pbr: true, ..Default::default() });
-                            idx
-                        })
-                    };
-                    [reg(&r.bar), reg(&r.shock)]
-                });
-                LoadedTruck {
-                    body_template: {
-                        let from = geo.vertices.len();
-                        let draws = geo.add(&t.body);
-                        let template = geo.vertices[from..].to_vec();
-                        pending_body = draws;
-                        template
-                    },
-                    body: std::mem::take(&mut pending_body),
-                    shaft: if t.suspension.is_some() { geo.add(&t.driveshaft) } else { Vec::new() },
-                    ribbons: t.suspension,
-                    ribbon_pbr,
-                    wheels: std::array::from_fn(|i| geo.add(&t.wheels[i])),
-                    axles: std::array::from_fn(|i| geo.add(&t.axles[i])),
-                    hubs: t.hubs,
-                    tire_lift: t.tire_lift,
-                    radius: truck_reach(t),
-                    lamps: t.lamps.clone(),
-                    glows: t.glows.iter().map(|g| geo.add(g)).collect(),
-                }
-            })
-            .collect();
-        // The 3D cockpits, each part in the body frame (render/cockpit3d.js `createCockpit3d`).
-        let cockpits: Vec<LoadedCockpit> = scene
-            .cockpits
-            .iter()
-            .map(|c| LoadedCockpit {
-                cab: geo.add(&c.cab),
-                lit_cab: geo.add(&c.lit_cab),
-                lit_needles: std::array::from_fn(|i| c.lit_needles[i].as_ref().map(|m| geo.add(m))),
-                parts: std::array::from_fn(|i| c.parts[i].as_ref().map(|(m, p)| (geo.add(m), Vec3::new(p[0] as f32, p[1] as f32, -p[2] as f32)))),
-                gear_lamps: std::array::from_fn(|i| geo.add(&c.gear_lamps[i])),
-                shift_light: geo.add(&c.shift_light),
-            })
-            .collect();
-        // Their triangles for the lens flare's cover (cockpit3d.js `covers`), only where the flare is drawn.
-        let cab_covers: Vec<crate::sun_flare::CabCover> = if scene.weather.flare.is_some() {
-            scene
-                .cockpits
-                .iter()
-                .map(|c| {
-                    let parts = c.parts.iter().flatten().map(|(m, p)| (m, Vec3::new(p[0] as f32, p[1] as f32, -p[2] as f32)));
-                    crate::sun_flare::CabCover::new(&std::iter::once((&c.cab, Vec3::ZERO)).chain(parts).collect::<Vec<_>>())
-                })
-                .collect()
-        } else {
-            Vec::new()
-        };
-        let drag_beams: Vec<Draw> = scene.drag_beams.as_ref().map(|m| geo.add(m)).unwrap_or_default();
-        // The keyframed models' poses are written into the vertices (keyframed.rs); the rays read the vertices and the
-        // indices as their models' and for their texels (rt.rs).
-        let rays_read = if rt_on { wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::BLAS_INPUT } else { wgpu::BufferUsages::empty() };
-        let vertex_usage = if keyframed_meshes.is_empty() { wgpu::BufferUsages::VERTEX } else { wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::STORAGE };
-        let vertices = buffer(d, "vertices", bytemuck::cast_slice(&geo.vertices), vertex_usage | rays_read, &mut bytes);
-        let keyframed = crate::keyframed::Keyframed::new(d, &mut self.shaders, &vertices, &keyframed_meshes).unwrap_or_else(|e| {
-            eprintln!("keyframed models: {e}");
-            None
-        });
-        bytes += keyframed.as_ref().map(|k| k.bytes).unwrap_or(0);
-        let indices = buffer(d, "indices", bytemuck::cast_slice(&geo.indices), wgpu::BufferUsages::INDEX | rays_read, &mut bytes);
-        let instance_buf = buffer(d, "instances", bytemuck::cast_slice(&instances), wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST, &mut bytes);
-        // Room for every truck's slots twice over (the loose wheels, the ghost, the helicopters), and its lens groups'
-        // glows.
-        let glows = trucks.iter().map(|t| t.glows.len()).max().unwrap_or(0);
-        // One more for MTM2's blimp.
-        let truck_capacity = trucks.len().max(8) * (TRUCK_SLOTS * 2 + glows) + 1;
-        let truck_instances = d.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("truck instances"),
-            size: (truck_capacity * std::mem::size_of::<Instance>()) as u64,
-            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
-        bytes += truck_instances.size();
-        // The race's scenes as the rays see them (rt.rs), each model built now.
-        let rt = match (&self.rt_empty, rt_on) {
-            (Some(_), true) => {
-                let mut b = crate::rt::RtBuilder::new(&geo.vertices, &geo.indices);
-                b.terrain(&rt_terrain);
-                for (draws, placed, facing, keyframed) in &rt_objects {
-                    b.object(draws, placed, *facing, *keyframed, &|slot| rt_movable.contains(&slot));
-                }
-                let at = |slot: u32| instances.get(slot as usize).map(|i| Mat4::from_cols_array(&i.model)).unwrap_or(Mat4::IDENTITY);
-                // Community Patch 4's plants that cast (vegetation.rs `casts`), chunk by chunk.
-                if let Some((vs, draws, chunks)) = &veg_parts {
-                    let models: Vec<Option<usize>> = vs
-                        .layers
-                        .iter()
-                        .zip(draws)
-                        .map(|(l, ds)| {
-                            let rd: Vec<crate::rt::RtDraw> = ds.iter().filter(|dr| !dr.blended && !dr.additive).map(|dr| crate::rt::RtDraw { first_index: dr.first_index, index_count: dr.index_count, base_vertex: dr.base_vertex, array: dr.array, ground: false }).collect();
-                            if l.casts { b.model(&rd, false) } else { None }
-                        })
-                        .collect();
-                    for (k, c) in chunks.iter().enumerate() {
-                        b.veg_chunk(models.get(c.layer).copied().flatten(), k, (c.first_instance..c.first_instance + c.count).map(at).collect());
-                    }
-                }
-                // 4x4 Evolution's trees as their models (the cards' runs left out: forest.rs `ForestLod`).
-                if let Some((fs, draws, runs)) = &forest_parts {
-                    let models: Vec<Option<usize>> = draws
-                        .iter()
-                        .map(|ds| {
-                            let rd: Vec<crate::rt::RtDraw> = ds.iter().filter(|dr| !dr.blended && !dr.additive).map(|dr| crate::rt::RtDraw { first_index: dr.first_index, index_count: dr.index_count, base_vertex: dr.base_vertex, array: dr.array, ground: false }).collect();
-                            b.model(&rd, false)
-                        })
-                        .collect();
-                    for (k, r) in runs.iter().enumerate().filter(|(_, r)| r.lod != crate::forest::ForestLod::Card) {
-                        let card = fs.models.get(r.model).is_some_and(|m| m.card);
-                        b.forest_run(models.get(r.model).copied().flatten(), k, card, (r.first_instance..r.first_instance + r.count).map(at).collect());
-                    }
-                }
-                for t in &loaded {
-                    let models = crate::rt::TruckModels {
-                        body: b.model(&rt_draws(&t.body), false),
-                        wheels: std::array::from_fn(|k| b.model(&rt_draws(&t.wheels[k]), false)),
-                        axles: std::array::from_fn(|k| b.model(&rt_draws(&t.axles[k]), false)),
-                        body_first_vertex: t.body.first().map_or(0, |dr| dr.base_vertex.max(0) as u32),
-                    };
-                    b.truck(models);
-                }
-                if let Some((airframe, _, _)) = &heli_parts {
-                    b.heli(&rt_draws(airframe));
-                }
-                b.moving_room(truck_capacity);
-                // The art as the rays read it (rt.rs `Texels`).
-                match crate::rt::Texels::new(d, &self.queue, &mut self.shaders, &array_textures) {
-                    Ok(texels) => {
-                        let mut r = b.finish(d, &self.queue, &vertices, &indices, texels);
-                        if switches.lamp_shadows && self.visuals.pools {
-                            r.make_beams(d, &mut self.shaders);
-                        }
-                        bytes += r.bytes;
-                        eprintln!("ray tracing: {}, {} MB", r.summary, r.bytes >> 20);
-                        Some(r)
-                    }
-                    Err(e) => {
-                        eprintln!("ray tracing: {e}");
-                        None
-                    }
-                }
-            }
-            _ => None,
-        };
-        let shadow_tex = |label: &str, size: u32, usage: wgpu::TextureUsages, bytes: &mut u64| {
-            *bytes += (size * size * 4) as u64 * CASCADES as u64;
-            d.create_texture(&wgpu::TextureDescriptor {
-                label: Some(label),
-                size: wgpu::Extent3d { width: size, height: size, depth_or_array_layers: CASCADES as u32 },
-                mip_level_count: 1,
-                sample_count: 1,
-                dimension: wgpu::TextureDimension::D2,
-                format: DEPTH,
-                usage,
-                view_formats: &[],
-            })
-        };
-        // The cascades are drawn only where the sun's shadows are not traced (rt.rs).
-        let shadows_on = scene.sun_shadows && !rt_shadows;
-        let map_size = if shadows_on { MAP_SIZE } else { 1 };
-        let copy = wgpu::TextureUsages::COPY_SRC | wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::TEXTURE_BINDING;
-        let shadow_map = shadow_tex("sun shadow cascades", map_size, copy | wgpu::TextureUsages::RENDER_ATTACHMENT, &mut bytes);
-        let kept = shadow_tex("sun shadow kept copies", map_size, copy, &mut bytes);
-        let array_view = |t: &wgpu::Texture| t.create_view(&wgpu::TextureViewDescriptor { dimension: Some(wgpu::TextureViewDimension::D2Array), ..Default::default() });
-        let (map_array, kept_array) = (array_view(&shadow_map), array_view(&kept));
-        let map_layers: Vec<wgpu::TextureView> = (0..CASCADES as u32)
-            .map(|i| {
-                shadow_map.create_view(&wgpu::TextureViewDescriptor {
-                    dimension: Some(wgpu::TextureViewDimension::D2),
-                    base_array_layer: i,
-                    array_layer_count: Some(1),
-                    ..Default::default()
-                })
-            })
-            .collect();
-        // The weather (Volumetric weather, docs/VISUALS.md "Weather"): the fog's state and noises in the view's group
-        // (bindings 8 to 14), the rain and snow, the sun's disc and flare in the enhanced look.
-        // The weather's and the water's parts, built beside the world's pipelines; a race that fell back to the game's
-        // own picture (a switch whose shaders cannot be built) takes them again for it.
-        let parts = parts();
-        let parts = if self.visuals != *visuals { build_parts(&parts_in(self, self.pipelines.set.key.clone(), self.visuals)) } else { parts };
-        let Parts { atmosphere, precipitation, mut flare, water, truck_reflection } = parts;
-        let d = &self.device;
-        // The flare dims as the realistic sky's clouds hide the sun.
-        if let Some(fl) = flare.as_mut() {
-            fl.see_sun_through(d, self.real_sky.as_ref().map(|r| r.sun_seen_view()));
-        }
-        bytes += atmosphere.bytes;
-        // The rays' bindings: the race's scene, or an empty one where the device traces and the race does not.
-        let rt_entries = || match (&rt, &self.rt_empty) {
-            (Some(r), _) => r.view_entries(),
-            (None, Some(e)) => e.view_entries(),
-            _ => Vec::new(),
-        };
-        // The ray-traced post passes' group (post.rs: RTAO and RTGI), where the race traces either.
-        let rt_post = match (&rt, &self.rt_post_layout) {
-            (Some(r), Some(layout)) if self.visuals.rt.ambient_occlusion || self.visuals.rt.gi => Some(d.create_bind_group(&wgpu::BindGroupDescriptor { label: Some("rays: post"), layout, entries: &r.entries() })),
-            _ => None,
-        };
-        let view_group = |inst: &wgpu::Buffer| {
-            d.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("view"),
-                layout: &self.pipelines.view_layout,
-                entries: &[
-                    wgpu::BindGroupEntry { binding: 0, resource: self.view_buffer.as_entire_binding() },
-                    wgpu::BindGroupEntry { binding: 1, resource: inst.as_entire_binding() },
-                    wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(&map_array) },
-                    wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::Sampler(&self.shadow_sampler) },
-                ]
-                .into_iter()
-                .chain(atmosphere.entries())
-                .chain(rt_entries())
-                .collect::<Vec<_>>(),
-            })
-        };
-        let static_group = view_group(&instance_buf);
-        let truck_group = view_group(&truck_instances);
-        let caster_buf = d.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("shadow casters"),
-            size: CASTER_SLOTS as u64 * CASTER_STRIDE,
-            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
-        let caster_binding = wgpu::BufferBinding { buffer: &caster_buf, offset: 0, size: std::num::NonZeroU64::new(std::mem::size_of::<CasterUniform>() as u64) };
-        let caster_group = |inst: &wgpu::Buffer| {
-            d.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("shadow casters"),
-                layout: &self.pipelines.caster_layout,
-                entries: &[
-                    wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::Buffer(caster_binding.clone()) },
-                    wgpu::BindGroupEntry { binding: 1, resource: inst.as_entire_binding() },
-                ],
-            })
-        };
-        let (shadow_static_group, shadow_truck_group) = (caster_group(&instance_buf), caster_group(&truck_instances));
-        let restore_group = d.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("shadow restore"),
-            layout: &self.pipelines.restore_layout,
-            entries: &[
-                wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::Buffer(caster_binding.clone()) },
-                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&kept_array) },
-            ],
-        });
-        // A cascade's kept copy: one bundle, its caster uniform at the cascade's slot.
-        casters.sort_by_key(|(dr, _, _)| (dr.key.double_sided, dr.array));
-        let shadow_bundles: Vec<(wgpu::RenderBundle, u32)> = if !shadows_on {
-            Vec::new()
-        } else {
-            (0..CASCADES)
-                .map(|i| {
-                    let mut enc = d.create_render_bundle_encoder(&wgpu::RenderBundleEncoderDescriptor {
-                        label: Some("shadow kept copy"),
-                        color_formats: &[],
-                        depth_stencil: Some(wgpu::RenderBundleDepthStencil { format: DEPTH, depth_read_only: false, stencil_read_only: true }),
-                        sample_count: 1,
-                        multiview: None,
-                    });
-                    enc.set_bind_group(0, &shadow_static_group, &[((SLOT_STATIC + i) as u64 * CASTER_STRIDE) as u32]);
-                    enc.set_vertex_buffer(0, vertices.slice(..));
-                    enc.set_index_buffer(indices.slice(..), wgpu::IndexFormat::Uint32);
-                    let mut last: Option<(bool, usize)> = None;
-                    for (dr, base, count) in &casters {
-                        if last != Some((dr.key.double_sided, dr.array)) {
-                            enc.set_pipeline(&self.pipelines.shadow_casters[dr.key.double_sided as usize]);
-                            enc.set_bind_group(1, &arrays[dr.array], &[]);
-                            last = Some((dr.key.double_sided, dr.array));
-                        }
-                        enc.draw_indexed(dr.first_index..dr.first_index + dr.index_count, dr.base_vertex, *base..*base + count);
-                    }
-                    // The ground in each copy of the world (instance k its copy k), from behind.
-                    if !ground_casters.is_empty() {
-                        enc.set_bind_group(0, &shadow_static_group, &[((SLOT_GROUND + i) as u64 * CASTER_STRIDE) as u32]);
-                        enc.set_pipeline(&self.pipelines.ground_caster);
-                        let n_copies = if scene.single_copy { 1 } else { 9 };
-                        // The camera's copy (instance 0) by the fine level where there is one, the rest by the facets.
-                        let first_coarse = if ground_fine_casters.is_empty() { 0 } else { 1 };
-                        for dr in &ground_fine_casters {
-                            enc.set_bind_group(1, &arrays[dr.array], &[]);
-                            enc.draw_indexed(dr.first_index..dr.first_index + dr.index_count, dr.base_vertex, 0..1);
-                        }
-                        for dr in ground_casters.iter().filter(|_| first_coarse < n_copies) {
-                            enc.set_bind_group(1, &arrays[dr.array], &[]);
-                            enc.draw_indexed(dr.first_index..dr.first_index + dr.index_count, dr.base_vertex, first_coarse..n_copies);
-                        }
-                    }
-                    (enc.finish(&wgpu::RenderBundleDescriptor { label: None }), (casters.len() + ground_casters.len() + ground_fine_casters.len()) as u32)
-                })
-                .collect()
-        };
-        let track_shadows = TrackShadows {
-            enabled: shadows_on,
-            map: shadow_map,
-            map_layers,
-            kept,
-            caster_buf,
-            static_group: shadow_static_group,
-            truck_group: shadow_truck_group,
-            restore_group,
-            bundles: shadow_bundles,
-        };
-
-        // Lines: a line list.
-        let mut line_verts: Vec<LineVertex> = Vec::new();
-        for l in &scene.lines {
-            let n = l.points.len();
-            let segs = if l.closed { n } else { n.saturating_sub(1) };
-            for i in 0..segs {
-                line_verts.push(LineVertex { pos: l.points[i], color: l.color });
-                line_verts.push(LineVertex { pos: l.points[(i + 1) % n], color: l.color });
-            }
-        }
-        let line_buf = (!line_verts.is_empty()).then(|| buffer(d, "lines", bytemuck::cast_slice(&line_verts), wgpu::BufferUsages::VERTEX, &mut bytes));
-
-        // Two bundles: the solid world (terrain, objects, the lines) and, after the sky, what is blended over it.
-        statics.sort_by_key(|(dr, _, _)| (dr.key, dr.array));
-        let copies = !scene.single_copy;
-        let instance_count = instances.len() as u32;
-        // With the volume and the backdrop drawn, the far fade dissolves the world into the backdrop
-        // (`mtmFogDissolve`): the solid scenery's copies are recorded a second time drawn blended, and each frame a copy
-        // reaching the fade is drawn so (`solidWhenNear`, by copy).
-        let dissolve = atmosphere.on && scene.weather.backdrops && !scene.backdrops.is_empty();
-        self.pipelines.need(d, &mut self.shaders, std::mem::take(&mut geo.rare));
-        let fade = if dissolve {
-            let key = self.pipelines.set.key.clone();
-            let layouts = self.pipelines.world_layouts();
-            fade_pipelines(d, &mut self.shaders, &layouts, &key, copies, &self.pipelines.needed).map_err(|e| eprintln!("shader: {e}")).ok()
-        } else {
-            None
-        };
-        // Community Patch 3's group (the sky its reflective materials mirror: track-scene.js `setReflectionSky`), where a
-        // part has its shading; a white texel stands in where there is no sky (no material then mirrors one).
-        let cp3_group = self.pipelines.needed.iter().any(|(_, k)| k.cp3).then(|| {
-            let white;
-            let view = match sky.as_ref() {
-                Some(s) => &s.2,
-                None => {
-                    white = upload_array(d, &self.queue, &TextureArray { width: 1, height: 1, layers: vec![vec![255; 4]] }).0;
-                    &white
-                }
-            };
-            let sampler = d.create_sampler(&wgpu::SamplerDescriptor {
-                label: Some("cp3 sky"),
-                address_mode_u: wgpu::AddressMode::Repeat,
-                address_mode_v: wgpu::AddressMode::Repeat,
-                mag_filter: wgpu::FilterMode::Linear,
-                min_filter: wgpu::FilterMode::Linear,
-                ..Default::default()
-            });
-            d.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("cp3"),
-                layout: &self.pipelines.cp3_layout,
-                entries: &[wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(view) }, wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(&sampler) }],
-            })
-        });
-        // Physically based material layers' group (sky IBL with mipmapped sampler + material storage table).
-        let pbr_group = self.pipelines.needed.iter().any(|(_, k)| k.pbr).then(|| {
-            let white;
-            let view = match sky.as_ref() {
-                Some(s) => &s.2,
-                None => {
-                    white = upload_array(d, &self.queue, &TextureArray { width: 1, height: 1, layers: vec![vec![255; 4]] }).0;
-                    &white
-                }
-            };
-            let sampler = d.create_sampler(&wgpu::SamplerDescriptor {
-                label: Some("pbr sky"),
-                address_mode_u: wgpu::AddressMode::Repeat,
-                address_mode_v: wgpu::AddressMode::ClampToEdge,
-                mag_filter: wgpu::FilterMode::Linear,
-                min_filter: wgpu::FilterMode::Linear,
-                mipmap_filter: wgpu::MipmapFilterMode::Linear,
-                ..Default::default()
-            });
-            if geo.pbr_materials.is_empty() {
-                geo.pbr_materials.push(pbr_mat_gpu(&crate::scene::PbrMaterial::default()));
-            }
-            let mat_buf = buffer(d, "pbr materials", bytemuck::cast_slice(&geo.pbr_materials), wgpu::BufferUsages::STORAGE, &mut bytes);
-            d.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("pbr"),
-                layout: &self.pipelines.pbr_layout,
-                entries: &[
-                    wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(view) },
-                    wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(&sampler) },
-                    wgpu::BindGroupEntry { binding: 2, resource: mat_buf.as_entire_binding() },
-                ],
-            })
-        });
-        let scenery = Scenery { statics, lines: line_buf.map(|b| (b, line_verts.len() as u32)), instance_count, copies, dissolve: fade.is_some(), cp3_group: cp3_group.clone(), pbr_group: pbr_group.clone() };
-        let (solid, blend, fading) = scenery.record(d, &self.pipelines.set, &static_group, (&vertices, &indices), &arrays, fade.as_ref());
-        let mut atmosphere = atmosphere;
-        atmosphere.dissolve = !fading.is_empty();
-
-        let sky_view = sky.as_ref().map(|s| s.2.clone());
-        let sky = sky.map(|(bg, ub, _)| (bg, ub));
-        let sun = Vec3::from(scene.sun_dir).normalize_or(Vec3::new(-1.0, 1.0, 0.0).normalize());
-
-        bytes += precipitation.as_ref().map(|p| p.bytes).unwrap_or(0) + flare.as_ref().map(|f| f.bytes).unwrap_or(0);
-        bytes += water.as_ref().map(|w| w.bytes).unwrap_or(0);
-        let key = self.pipelines.set.key.clone();
-        // Community Patch 4's fog volumes (track-scene.js `createFogVolumes`), in both looks and at every preset.
-        let fog_volumes = match scene.fog_volumes.as_ref().map(|fv| crate::fog_volumes::FogVolumes::new(&self.device, &self.queue, &mut self.shaders, fv, &self.pipelines.view_layout, crate::water::Target { format: key.format, samples: key.samples }, &key.defines.clone())) {
-            Some(Ok(v)) => v,
-            Some(Err(e)) => {
-                eprintln!("fog volumes: {e}");
-                None
-            }
-            None => None,
-        };
-        bytes += fog_volumes.as_ref().map(|v| v.bytes).unwrap_or(0);
-        // Community Patch 4's trees and grass (track-scene.js `createVegetation`), in both looks.
-        let vegetation = veg_parts.filter(|(_, _, c)| !c.is_empty()).and_then(|(vs, draws, chunks)| {
-            let target = crate::water::Target { format: key.format, samples: key.samples };
-            crate::vegetation::Vegetation::new(&self.device, &mut self.shaders, &self.pipelines.view_layout, &self.pipelines.art_layout, shadows_on.then_some(&self.pipelines.caster_layout), world_vertex_layout(), target, &key.defines.clone(), vs, draws, chunks)
-                .map_err(|e| eprintln!("vegetation: {e}"))
-                .ok()
-        });
-        bytes += vegetation.as_ref().map(|v| v.bytes).unwrap_or(0);
-        // 4x4 Evolution's trees, grass and birds (track-scene.js `createForest`, render/evo-grass.js, render/evo-life.js).
-        let evo_target = || crate::water::Target { format: key.format, samples: key.samples };
-        let forest = forest_parts.filter(|(_, _, r)| !r.is_empty()).and_then(|(fs, draws, runs)| {
-            crate::forest::Forest::new(&self.device, &mut self.shaders, &self.pipelines.view_layout, &self.pipelines.art_layout, world_vertex_layout(), evo_target(), &key.defines, fs, draws, runs).map_err(|e| eprintln!("forest: {e}")).ok()
-        });
-        let evo_grass = scene.evo_grass.as_ref().and_then(|g| {
-            crate::evo_grass::EvoGrass::new(&self.device, &self.queue, &mut self.shaders, &self.pipelines.view_layout, evo_target(), &key.defines, g).map_err(|e| eprintln!("evo grass: {e}")).ok()
-        });
-        let evo_life = scene.evo_life.as_ref().filter(|_| !life_draws.is_empty()).and_then(|l| {
-            crate::evo_life::EvoLife::new(&self.device, &mut self.shaders, &self.pipelines.view_layout, &self.pipelines.art_layout, world_vertex_layout(), evo_target(), &key.defines, l, life_draws).map_err(|e| eprintln!("evo life: {e}")).ok()
-        });
-        let heli = scene.heli.as_ref().zip(heli_parts).map(|(h, (airframe, (blades, disc), teryl_draws))| {
-            let teryl = h.teryl.as_ref().filter(|_| !teryl_draws.is_empty()).and_then(|ts| {
-                crate::evo_life::EvoLife::new(&self.device, &mut self.shaders, &self.pipelines.view_layout, &self.pipelines.art_layout, world_vertex_layout(), evo_target(), &key.defines, ts, teryl_draws).map_err(|e| eprintln!("pterodactyl: {e}")).ok().map(|l| (l, ts.frames.len(), h.teryl_frame_seconds))
-            });
-            LoadedHeli { airframe, blades, disc, teryl, clock: 0.0, flights: Vec::new() }
-        });
-        bytes += heli.as_ref().and_then(|h| h.teryl.as_ref()).map(|t| t.0.bytes).unwrap_or(0);
-        bytes += forest.as_ref().map(|v| v.bytes).unwrap_or(0) + evo_grass.as_ref().map(|v| v.bytes).unwrap_or(0) + evo_life.as_ref().map(|v| v.bytes).unwrap_or(0);
-        // The ground's water group: its bed under "Reflective water", the ripples' field for "Rain puddles".
-        let water_bed = (self.visuals.on.water || self.visuals.on.puddles).then(|| crate::water::Bed::new(&self.device, &self.queue, water.as_ref().and_then(|w| w.ripple_view()), self.visuals.water_real));
-        // The ground (ground.rs), drawn after the rest of what is opaque.
-        if ground_pipelines.as_ref().is_some_and(|p| p.key.detail || p.key.puddles || p.key.snow) && self.shared_noise.is_none() {
-            let n = crate::ground::SharedNoise::new(d, &self.queue);
-            bytes += n.bytes;
-            self.shared_noise = Some(n);
-        }
-        let ground = ground_pipelines.filter(|_| ground_runs.plain.is_some() || !ground_runs.chunks.is_empty()).map(|pipelines| {
-            let atlas_texture = scene.ground_art.filter(|_| ground_stack.is_none()).and_then(|a| array_textures.get(a.array as usize + 1)).map(|t| &t.0);
-            let g = crate::ground::Ground::new(
-                d,
-                &self.queue,
-                pipelines,
-                crate::ground::GroundInput { scene, runs: ground_runs, classic: !self.filtered, sky: sky_view.as_ref(), atlas_texture, stacks: ground_stack, noise: self.shared_noise.as_ref() },
-            );
-            bytes += g.bytes;
-            g
-        });
-        self.track = Some(Track {
-            gantry: if self.visuals.on.lamps { crate::start_lamps::bars_of(&scene.objects) } else { Vec::new() },
-            track_lights: scene.track_lights.clone(),
-            ground,
-            world_ft: if scene.world_ft > 0.0 { scene.world_ft as f64 } else { 8192.0 },
-            copies,
-            vertices,
-            indices,
-            instances: instance_buf,
-            static_group,
-            identity_slot,
-            arrays,
-            solid,
-            fading,
-            blend,
-            instance_count,
-            scenery,
-            backdrops,
-            moving,
-            trucks: loaded,
-            truck_instances,
-            truck_group,
-            truck_capacity,
-            sky,
-            sky_plane: scene.sky.as_ref().and_then(|s| s.flat).map(|_| sky_plane_mesh(&self.device)),
-            lamp_colours: scene.lamp_colours,
-            light_scene: (self.visuals.light || self.visuals.on.gloss || self.visuals.pbr).then(|| crate::light_rig::LightScene::new(scene)),
-            light_tint: scene.light_tint.unwrap_or([1.0; 3]),
-            ground_casts: !ground_casters.is_empty(),
-            ground_tone: scene.ground_weather.ground_tone,
-            sun: [sun.x, sun.y, sun.z],
-            object_draws,
-            shadows: track_shadows,
-            bytes,
-            array_textures,
-            cockpits,
-            drag_beams,
-            water,
-            water_bed,
-            fog_volumes,
-            vegetation,
-            forest,
-            evo_grass,
-            evo_life,
-            heli,
-            blimp,
-            blimp_at: None,
-            keyframed,
-            collision: None,
-            object_boxes,
-            occlusion: None,
-            // Each shell model's placements (copy 0's: the kept copies draw those) by their instances.
-            shells: shadows_on
-                .then(|| crate::shells::Shells::new(&scene.shadow_shells, &|o| scene.objects.get(o).map(|obj| (0..obj.placements.len() as u32).map(|k| (object_bases[o] + k, obj.facing as u32)).collect()).unwrap_or_default(), !scene.single_copy, scene.world_ft as f64))
-                .flatten(),
-            truck_reflection,
-            rt_post,
-            rt: rt.map(std::cell::RefCell::new),
-            rt_shadows,
-            weather: TrackWeather { atmosphere, precipitation, flare, last_time: None, cab_covers },
-        });
-        let cascades = if self.visuals.light { Cascades::new(scene.world_ft).natural() } else { Cascades::new(scene.world_ft) };
-        self.shadow_frames = ShadowFrames { cascades, ..Default::default() };
-        // The keyframed placements cast with what moves from the start (their instances' `info.y` 1).
-        for (slot, m, object, reach) in keyframed_loose {
-            self.shadow_frames.loose.insert(slot, (m, object, reach));
         }
     }
 
@@ -3038,12 +1971,13 @@ impl Renderer {
     /// A frame not drawn: the uploads the frame's parts queued before it are sent now, so they do not pile up in the
     /// queue while the window is hidden and go all at once when it shows again.
     fn skip_frame(&mut self) {
-        self.queue.submit(std::iter::empty());
+        crate::queue_gate::submit(&self.queue, std::iter::empty());
     }
 
     /// Draws a frame and presents it.
     pub fn render(&mut self, f: &FrameInput) -> FrameStats {
         let started = Instant::now();
+        self.drop_track_for_other_picture();
         // The ray-traced lamps' beams read the scene's depth (glow.wgsl `scene_reach`): it is made readable.
         if self.visuals.rt.lamp_shadows && self.visuals.pools && self.track.as_ref().is_some_and(|t| t.rt.is_some()) {
             if let Some(p) = self.post.as_mut() {
@@ -4674,7 +3608,7 @@ impl Renderer {
             stats.draw_calls += prims.len() as u32;
         }
         let slot = self.timer.as_mut().and_then(|t| t.resolve(&mut encoder));
-        let submitted = self.queue.submit(std::iter::once(encoder.finish()));
+        let submitted = crate::queue_gate::submit(&self.queue, std::iter::once(encoder.finish()));
         if let (Some(t), Some(k)) = (self.timer.as_mut(), slot) {
             t.map(k);
         }
@@ -4719,7 +3653,7 @@ impl Renderer {
             wgpu::TexelCopyBufferInfo { buffer: &buf, layout: wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(row), rows_per_image: Some(*h) } },
             wgpu::Extent3d { width: *w, height: *h, depth_or_array_layers: 1 },
         );
-        self.queue.submit(std::iter::once(enc.finish()));
+        crate::queue_gate::submit(&self.queue, std::iter::once(enc.finish()));
         buf.map_async(wgpu::MapMode::Read, .., |_| {});
         self.wait_idle();
         let view = buf.get_mapped_range(..).ok()?;
@@ -4750,7 +3684,7 @@ impl Renderer {
         let target = frame.texture.create_view(&wgpu::TextureViewDescriptor::default());
         let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("video") });
         video.draw(&self.queue, &mut encoder, &target, (self.config.width, self.config.height));
-        self.queue.submit(std::iter::once(encoder.finish()));
+        crate::queue_gate::submit(&self.queue, std::iter::once(encoder.finish()));
         self.queue.present(frame);
         true
     }
@@ -5270,6 +4204,13 @@ fn present_mode(modes: &[wgpu::PresentMode], vsync: bool) -> wgpu::PresentMode {
     [wgpu::PresentMode::Immediate, wgpu::PresentMode::Mailbox].into_iter().find(|m| modes.contains(m)).unwrap_or(wgpu::PresentMode::AutoNoVsync)
 }
 
+/// The present mode of a window that mirrors a headset (`Renderer::present_as_asked`): one that never waits for the
+/// display, Mailbox first (a mirror has no use for Immediate's lower latency, and Mailbox does not tear), then
+/// Immediate, else `AutoNoVsync`.
+fn mirror_present_mode(modes: &[wgpu::PresentMode]) -> wgpu::PresentMode {
+    [wgpu::PresentMode::Mailbox, wgpu::PresentMode::Immediate].into_iter().find(|m| modes.contains(m)).unwrap_or(wgpu::PresentMode::AutoNoVsync)
+}
+
 fn depth_view(device: &wgpu::Device, w: u32, h: u32) -> wgpu::TextureView {
     device
         .create_texture(&wgpu::TextureDescriptor {
@@ -5531,6 +4472,23 @@ impl Geometry {
         }
         out
     }
+}
+
+/// The chain of passes and the world's pipelines `visuals` ask for: at the window's size (`config`, its formats'
+/// `sample_counts`), or at a headset's `eyes`.
+fn chain_of(eyes: Option<Eyes>, config: &wgpu::SurfaceConfiguration, sample_counts: &[(wgpu::TextureFormat, wgpu::TextureFormatFeatureFlags); 2], visuals: &RenderVisuals) -> ([u32; 2], crate::post::Chain, SetKey) {
+    if let Some(xr) = eyes {
+        let mut vr_vis = visuals.traced(false);
+        vr_vis.on.lens = false;
+        vr_vis.gtao = false;
+        vr_vis.ssr = false;
+        vr_vis.taau = false;
+        let key = SetKey { format: xr.eye_format(), samples: xr.eye_samples(), defines: vr_vis.defines() };
+        let chain = crate::post::Chain { lens: false, samples: 1, taa: false, taau: false, gtao: false, rtao: false, rtgi: false, ssr: false, rcas: false, spatial: None, scaled: false };
+        return (xr.eye_size(), chain, key);
+    }
+    let (chain, key) = set_key(config, sample_counts, visuals);
+    (crate::post::scene_size([config.width, config.height], visuals.render_scale), chain, key)
 }
 
 /// The chain of passes and the world's pipelines `visuals` ask for in a window configured so.
@@ -6278,6 +5236,13 @@ mod present_mode_tests {
         assert_eq!(present_mode(&[Fifo, Immediate], false), Immediate);
         assert_eq!(present_mode(&[Fifo, Mailbox], false), Mailbox);
         assert_eq!(present_mode(&[Fifo], false), AutoNoVsync);
+    }
+
+    #[test]
+    fn a_headsets_mirror_never_waits_for_the_display() {
+        assert_eq!(mirror_present_mode(&[Fifo, Immediate, Mailbox]), Mailbox);
+        assert_eq!(mirror_present_mode(&[Fifo, Immediate]), Immediate);
+        assert_eq!(mirror_present_mode(&[Fifo]), AutoNoVsync);
     }
 
     #[test]

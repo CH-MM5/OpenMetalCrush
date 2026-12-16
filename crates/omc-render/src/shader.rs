@@ -120,6 +120,12 @@ impl Shaders {
         Ok(Shaders { composer })
     }
 
+    /// A composer with no modules, held while the renderer's own is lent (renderer_load.rs `Renderer::loader`): it
+    /// composes nothing, and is never asked to.
+    pub(crate) fn none() -> Shaders {
+        Shaders { composer: Composer::default() }
+    }
+
     /// A shader module from `(file, source)` with the given defines.
     pub fn module(&mut self, device: &wgpu::Device, (file, source): (&str, &str), defs: &[&str]) -> Result<wgpu::ShaderModule, String> {
         let shader_defs: HashMap<String, ShaderDefValue> = defs.iter().map(|d| (d.to_string(), ShaderDefValue::Bool(true))).collect();

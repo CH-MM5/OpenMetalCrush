@@ -30,6 +30,8 @@ pub struct MockXrHost {
     head_pos_m: [f32; 3],
     head_yaw: f32,
     head_pitch: f32,
+    /// The simulated right hand's trigger (the right mouse button in `--vr-mock`).
+    trigger: bool,
     started: Instant,
 }
 
@@ -89,6 +91,7 @@ impl MockXrHost {
             head_pos_m: [0.0, 0.0, 0.0],
             head_yaw: 0.0,
             head_pitch: 0.0,
+            trigger: false,
             started: Instant::now(),
         }
     }
@@ -111,6 +114,10 @@ impl MockXrHost {
         self.head_pitch = pitch;
     }
 
+    pub fn set_trigger(&mut self, pressed: bool) {
+        self.trigger = pressed;
+    }
+
     pub fn begin_frame(&mut self, _cal: Calibration) -> XrFrameState {
         let q = Quat::from_rotation_y(self.head_yaw) * Quat::from_rotation_x(self.head_pitch);
         let right = q * Vec3::X;
@@ -128,6 +135,8 @@ impl MockXrHost {
             right: Some(XrHand {
                 aim_origin: Some([0.22, -0.18, -0.35]),
                 aim_dir: Some([aim_dir.x as f64, aim_dir.y as f64, aim_dir.z as f64]),
+                trigger: if self.trigger { 1.0 } else { 0.0 },
+                trigger_pressed: self.trigger,
                 ..Default::default()
             }),
         };
@@ -137,6 +146,7 @@ impl MockXrHost {
             eyes,
             hands,
             should_render: true,
+            tracked: true,
             recentered: false,
             session_running: true,
             session_exited: false,

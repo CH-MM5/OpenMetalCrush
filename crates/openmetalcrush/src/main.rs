@@ -54,6 +54,7 @@ mod truck_damage;
 mod user_data;
 mod video;
 mod vr;
+mod vr_pane;
 mod weather_art;
 
 use omc_rules::cameras::Straight;

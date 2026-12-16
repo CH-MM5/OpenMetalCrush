@@ -5,11 +5,14 @@
 //! exact OpenXR asymmetric projections and scale-stripped poses (view space stays in feet,
 //! docs/VR.md "View space stays in feet"), overlays the VR cab, HUD boards, menu board and beams,
 //! submits to OpenXR, and blits a companion view to the desktop window.
+//!
+//! OMC's own: between races the game's menus hang on a pane (`XrPane`), and its truck previews are windows onto the
+//! world, which each eye sees through them with its depth (`window_eyes`, docs/VR.md "The menus' pane").
 
 use super::*;
-use crate::xr::overlay::VrOverlayPass;
+use crate::xr::overlay::{VrOverlayPass, SLOT_CAB};
 use crate::xr::vr_cab::{build_modelled_cab, build_stock_panel_quads, STOCK_PANEL_IDS};
-use crate::xr::{asymmetric_perspective_rh, StockPanelsArt, XrBoard, XrFrameState, XrHaptic, XrRenderInput, XrSession};
+use crate::xr::{asymmetric_perspective_rh, StockPanelsArt, XrBoard, XrEyePose, XrFrameState, XrHaptic, XrPane, XrPaneWindow, XrRenderInput, XrSession};
 use glam::{Mat4, Quat, Vec3};
 use omc_rules::vr::pose::{tracking_pose_to_scene_feet, Calibration};
 use omc_rules::vr::settings::CabStyle;
@@ -17,6 +20,82 @@ use omc_rules::vr::FEET_PER_METRE;
 
 /// Near plane in feet for headset views (~10 cm, docs/VR.md "View space stays in feet").
 const XR_NEAR_FT: f32 = 0.33;
+
+/// One eye's view of the scene: where it is, the way it looks, its view and its projection (scene feet).
+type EyeView = (Vec3, Vec3, Mat4, Mat4);
+
+/// The eyes' views of the world through `window`, a truck preview's window in the menus' pane (OMC's own, docs/VR.md
+/// "The menus' pane"), and the eyes' projections uncut. The window stands where the preview's camera stands and faces
+/// the way it looks; the world beyond is made small round it, so the camera's subject `focus_ft` ahead fills the window
+/// as it fills the preview on the desktop (never larger than life), and what lies before the window is cut away (an
+/// oblique near plane, as the water's mirror is cut: `renderer.rs`). None when an eye is at or past the window.
+fn window_eyes(pane: &XrPane, window: &XrPaneWindow, cal: Calibration, eyes: &[XrEyePose; 2], far: f32) -> Option<([EyeView; 2], [Mat4; 2])> {
+    let [_, _, _, rect_h] = window.rect;
+    let [tl, tr, br, bl] = pane.corners(window.rect);
+    let centre = (tl + tr + br + bl) * 0.25;
+    let dist = centre.length();
+    let half_h = rect_h * pane.size_m[1] * 0.5;
+    if dist < 0.05 || half_h <= 0.0 {
+        return None;
+    }
+    let c = &window.camera;
+    let at = to_scene(c.position).as_vec3();
+    let fwd = to_scene(c.forward).as_vec3().normalize_or(Vec3::NEG_Z);
+    let up = to_scene(c.up).as_vec3().normalize_or(Vec3::Y);
+    // How far behind the window the seat stands in the scene, feet: the preview's frustum and the window's meet at the
+    // subject.
+    let half_fov = ((c.fov_deg as f32).to_radians() * 0.5).tan();
+    let back = (window.focus_ft as f32 * (half_fov * dist / half_h - 1.0)).max(dist * FEET_PER_METRE as f32);
+    let scale = back / dist;
+    // Seat space turned so the way to the window is the camera's.
+    let look = |f: Vec3, u: Vec3| {
+        let r = f.cross(u).normalize_or(Vec3::X);
+        Quat::from_mat3(&glam::Mat3::from_cols(r, r.cross(f), -f))
+    };
+    let turn = (look(fwd, up) * look(centre / dist, Vec3::Y).inverse()).normalize();
+    let seat = at - fwd * back;
+    let ahead = turn * Vec3::NEG_Z;
+    let mut views = [(Vec3::ZERO, Vec3::NEG_Z, Mat4::IDENTITY, Mat4::IDENTITY); 2];
+    let mut uncut = [Mat4::IDENTITY; 2];
+    for i in 0..2 {
+        let ep = &eyes[i];
+        let (pos, quat) = tracking_pose_to_scene_feet(
+            seat.as_dvec3().to_array(),
+            [turn.x as f64, turn.y as f64, turn.z as f64, turn.w as f64],
+            cal,
+            scale as f64,
+            [ep.pos_m[0] as f64, ep.pos_m[1] as f64, ep.pos_m[2] as f64],
+            [ep.quat[0] as f64, ep.quat[1] as f64, ep.quat[2] as f64, ep.quat[3] as f64],
+        );
+        let p = Vec3::new(pos[0] as f32, pos[1] as f32, pos[2] as f32);
+        if (p - at).dot(ahead) > -1e-3 {
+            return None;
+        }
+        let eq = Quat::from_xyzw(quat[0] as f32, quat[1] as f32, quat[2] as f32, quat[3] as f32).normalize();
+        let f = (eq * Vec3::NEG_Z).normalize_or(Vec3::NEG_Z);
+        let view = look_to_rh(p, f, (eq * Vec3::Y).normalize_or(Vec3::Y));
+        let proj = asymmetric_perspective_rh(ep.fov, XR_NEAR_FT * scale / FEET_PER_METRE as f32, far.max(back * 4.0));
+        views[i] = (p, f, view, cut_at(proj, view, at, ahead));
+        uncut[i] = proj;
+    }
+    Some((views, uncut))
+}
+
+/// `proj` with its near plane moved onto the plane through `point` facing `normal` (scene), seen by `view`: what lies
+/// before the plane is not drawn (Lengyel's oblique near plane, depth 0 to 1).
+fn cut_at(proj: Mat4, view: Mat4, point: Vec3, normal: Vec3) -> Mat4 {
+    let n = view.transform_vector3(normal);
+    let p = view.transform_point3(point);
+    let clip = glam::Vec4::new(n.x, n.y, n.z, -n.dot(p));
+    let q = proj.inverse() * glam::Vec4::new(clip.x.signum(), clip.y.signum(), 1.0, 1.0);
+    let c = clip * (1.0 / clip.dot(q));
+    let mut out = proj;
+    out.x_axis.z = c.x;
+    out.y_axis.z = c.y;
+    out.z_axis.z = c.z;
+    out.w_axis.z = c.w;
+    out
+}
 
 impl Renderer {
     /// Whether an XR session (OpenXR or Mock) is currently active.
@@ -41,6 +120,12 @@ impl Renderer {
         self.xr.as_ref().is_some_and(XrSession::is_mock)
     }
 
+    /// Whether a headset's runtime paces the frames (`xrWaitFrame`), not the window's display: an OpenXR session. The
+    /// mock headset has no clock of its own and keeps the window's.
+    pub fn headset_paced(&self) -> bool {
+        self.xr.as_ref().is_some_and(|x| !x.is_mock())
+    }
+
     /// Active XR eye texture resolution `[w, h]`.
     pub fn xr_eye_size(&self) -> Option<[u32; 2]> {
         self.xr.as_ref().map(XrSession::eye_size)
@@ -60,8 +145,8 @@ impl Renderer {
             let smp = host.samples();
             self.xr_overlay = Some(VrOverlayPass::new(&self.device, fmt, smp, self.config.format));
             self.xr = Some(XrSession::OpenXr(Box::new(host)));
-            // Disable desktop V-sync while XR is presenting so xrWaitFrame paces the loop cleanly.
-            self.set_vsync(false);
+            // `xrWaitFrame` paces the loop from here: the window stops waiting for its display.
+            self.present_as_asked();
             Ok(())
         }
         #[cfg(not(any(target_os = "windows", target_os = "linux", target_os = "android")))]
@@ -85,6 +170,8 @@ impl Renderer {
         self.wait_idle();
         self.xr = None;
         self.xr_overlay = None;
+        // The window's display paces the frames again, with V-sync as asked.
+        self.present_as_asked();
     }
 
     /// Begins an XR frame (polls OpenXR events, waits for frame timing, locates eyes & hands).
@@ -104,6 +191,86 @@ impl Renderer {
         if let Some(xr) = self.xr.as_mut() {
             xr.set_mock_pose(pos_m, yaw, pitch);
         }
+    }
+
+    /// Holds the simulated right hand's trigger in `--vr-mock` (the right mouse button).
+    pub fn xr_set_mock_trigger(&mut self, pressed: bool) {
+        if let Some(xr) = self.xr.as_mut() {
+            xr.set_mock_trigger(pressed);
+        }
+    }
+
+    /// The menus' picture for the headset's pane (OMC's own, docs/VR.md "The menus' pane"), drawn as `render` draws it on
+    /// the window but into the pane's two pictures: `layer`'s sprites under the world (the screen) into the one, those
+    /// over it and the HUD with the panels' egui pass (`run_ui`) into the other, which `render_xr` hangs round the
+    /// previews it sees through the pane. Nothing outside a headset.
+    pub fn draw_menu_pane(&mut self, layer: &crate::sprites::Layer2d, hud: &Hud) {
+        self.draw_pane_pictures(Some(layer), hud);
+    }
+
+    /// The panels alone for the headset's pane in a race (the pause menu, Options: OMC's own, docs/VR.md "The menus'
+    /// pane"): the HUD with the panels' egui pass, over nothing, which `render_xr` hangs over the race.
+    pub fn draw_panels_pane(&mut self, hud: &Hud) {
+        self.draw_pane_pictures(None, hud);
+    }
+
+    fn draw_pane_pictures(&mut self, layer: Option<&crate::sprites::Layer2d>, hud: &Hud) {
+        let size = [self.config.width.max(1), self.config.height.max(1)];
+        let (format, gamma) = (self.config.format, gamma_format(self.config.format));
+        let Some(ov) = self.xr_overlay.as_mut() else { return };
+        let t = ov.pane_targets(&self.device, size, format, gamma);
+        let (under_view, over_view, over_gamma) = (t.under.clone(), t.over.clone(), t.over_gamma.clone());
+        let sprites = layer.map(|l| (l.clear, self.sprites.prepare(&self.device, &self.queue, l, size)));
+        let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("vr pane") });
+        let pass = |encoder: &mut wgpu::CommandEncoder, view: &wgpu::TextureView, clear: wgpu::Color| {
+            encoder
+                .begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("vr pane"),
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        view,
+                        depth_slice: None,
+                        resolve_target: None,
+                        ops: wgpu::Operations { load: wgpu::LoadOp::Clear(clear), store: wgpu::StoreOp::Store },
+                    })],
+                    depth_stencil_attachment: None,
+                    timestamp_writes: None,
+                    occlusion_query_set: None,
+                    multiview_mask: None,
+                })
+                .forget_lifetime()
+        };
+        match &sprites {
+            Some((clear, (under, over))) => {
+                let [r, g, b] = clear.map(|v| srgb_to_linear(v as f32 / 255.0) as f64);
+                {
+                    let mut p = pass(&mut encoder, &under_view, wgpu::Color { r, g, b, a: 1.0 });
+                    self.sprites.draw(&mut p, under, size);
+                }
+                let mut p = pass(&mut encoder, &over_view, wgpu::Color::TRANSPARENT);
+                self.sprites.draw(&mut p, over, size);
+            }
+            None => drop(pass(&mut encoder, &over_view, wgpu::Color::TRANSPARENT)),
+        }
+        let (prims, screen) = self.hud.prepare(&self.device, &self.queue, &mut encoder, hud, size, self.scale);
+        {
+            let mut p = encoder
+                .begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("vr pane hud"),
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        view: &over_gamma,
+                        depth_slice: None,
+                        resolve_target: None,
+                        ops: wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store },
+                    })],
+                    depth_stencil_attachment: None,
+                    timestamp_writes: None,
+                    occlusion_query_set: None,
+                    multiview_mask: None,
+                })
+                .forget_lifetime();
+            self.hud.draw(&mut p, &prims, &screen);
+        }
+        crate::queue_gate::submit(&self.queue, std::iter::once(encoder.finish()));
     }
 
     /// Uploads the 4 stock 2D cockpit pictures (`front, right, back, left`) for the stock-panels VR cab.
@@ -139,6 +306,7 @@ impl Renderer {
     /// Renders one stereo VR frame into both headset eyes and blits a companion view to the desktop window.
     pub fn render_xr(&mut self, f: &FrameInput, xr_in: &XrRenderInput) -> FrameStats {
         let started = Instant::now();
+        self.drop_track_for_other_picture();
         let mut stats = FrameStats::default();
         if self.xr.is_none() {
             stats.skipped = true;
@@ -148,6 +316,18 @@ impl Renderer {
         let eye_samples = self.xr.as_ref().unwrap().eye_samples();
         let eye_size = self.xr.as_ref().unwrap().eye_size();
         let is_mock = self.xr.as_ref().unwrap().is_mock();
+
+        // The headset's images for this frame, before any of the frame's work is recorded: a frame the runtime has not
+        // begun, or does not ask to be drawn, is ended with nothing in it, and none of the frame's state moves on (the
+        // shadows' kept patches, the sky's pictures).
+        #[cfg(any(target_os = "windows", target_os = "linux", target_os = "android"))]
+        if let Some(XrSession::OpenXr(oxr)) = self.xr.as_mut() {
+            if !oxr.acquire() {
+                oxr.end_frame(false);
+                stats.skipped = true;
+                return stats;
+            }
+        }
 
         // Ensure overlay pass matches active XR eye format & samples.
         if self.xr_overlay.as_ref().is_none_or(|o| !o.matches(eye_format, eye_samples)) {
@@ -159,7 +339,7 @@ impl Renderer {
 
         // Compute both eyes' rigid scene-feet poses and asymmetric projections.
         let far = (f.draw_distance_ft * 1.5).max(1000.0);
-        let mut eye_mats = [(Vec3::ZERO, Vec3::NEG_Z, Mat4::IDENTITY, Mat4::IDENTITY); 2];
+        let mut stage_mats = [(Vec3::ZERO, Vec3::NEG_Z, Mat4::IDENTITY, Mat4::IDENTITY); 2];
         for i in 0..2 {
             let ep = &xr_in.eyes[i];
             let (pos_ft, quat) = tracking_pose_to_scene_feet(
@@ -176,18 +356,27 @@ impl Renderer {
             let up = (q * Vec3::Y).normalize_or(Vec3::Y);
             let view = look_to_rh(p, fwd, up);
             let proj = asymmetric_perspective_rh(ep.fov, XR_NEAR_FT, far);
-            eye_mats[i] = (p, fwd, view, proj);
+            stage_mats[i] = (p, fwd, view, proj);
         }
+        // The menus' pane's truck previews: the world through each window (`window_eyes`), the first window's eyes the
+        // frame's.
+        let windows: Vec<([EyeView; 2], [Mat4; 2], [Vec3; 4])> = match (xr_in.pane, self.track.is_some()) {
+            (Some(pane), true) => pane.windows.iter().filter_map(|w| window_eyes(pane, w, xr_in.calibration, &xr_in.eyes, far).map(|(v, u)| (v, u, pane.corners(w.rect)))).collect(),
+            _ => Vec::new(),
+        };
+        let eye_mats = windows.first().map_or(stage_mats, |w| w.0);
 
         // Cyclops mid-eye for shared per-frame work (shadows, atmosphere fog slices, water, lods, lamps).
         let c = &f.camera;
         let eye = (eye_mats[0].0 + eye_mats[1].0) * 0.5;
         let fwd = (eye_mats[0].1 + eye_mats[1].1).normalize_or(Vec3::NEG_Z);
         let cyclops_view = eye_mats[0].2;
-        let cyclops_proj = eye_mats[0].3;
+        let cyclops_proj = windows.first().map_or(eye_mats[0].3, |w| w.1[0]);
 
-        // Shared per-frame updates when a track is loaded and not in idle stage.
-        let draw_track = self.track.is_some() && !xr_in.idle_stage;
+        // Shared per-frame updates when a track is loaded and not in idle stage, or seen through the pane's windows.
+        let draw_track = self.track.is_some() && (!xr_in.idle_stage || !windows.is_empty());
+        // What only a race has: its lamps, effects, particles and weather.
+        let racing = draw_track && !xr_in.idle_stage;
         let under_fog = if draw_track {
             match self.track.as_mut().and_then(|t| t.water.as_mut()) {
                 Some(w) => {
@@ -259,13 +448,23 @@ impl Renderer {
         let mut level_sun = Vec3::from(sun);
         let mut light_scene = self.track.as_ref().and_then(|t| t.light_scene);
         // The realistic sky (real_sky.rs) as the desktop's frame works it out (renderer.rs `render`), for the eyes'
-        // middle: its clouds are the round picture's, the eyes' own being marched for one picture only.
+        // middle: its clouds marched once for both eyes, through a lens as wide as the two together (`both_eyes_fov`),
+        // at the eyes' sharpness. The menus' preview windows draw no realistic sky.
         let sky_weather = !omc_rules::weather::weather_look(f.light.weather).no_sky || self.track.as_ref().is_some_and(|t| t.weather.atmosphere.on);
         if let (Some(r), true) = (self.real_sky.as_mut(), draw_track) {
             let way = omc_rules::lighting::sun_direction(f.light.weather, level_sun.as_dvec3().to_array(), false);
             level_sun = Vec3::new(way[0] as f32, way[1] as f32, way[2] as f32);
-            let frame = crate::real_sky::SkyFrame { weather: f.light.weather, to_sun: level_sun, eye, forward: fwd, view: cyclops_view, proj: cyclops_proj, size: eye_size, time_s: f.time_s, dome_radius: 6000f32.min(far * 0.95), shown: sky_weather };
-            r.frame(&self.device, &self.queue, &frame, false);
+            let both = windows.is_empty();
+            let (view, proj, size) = if both {
+                let up_of = |m: &Mat4| Vec3::new(m.x_axis.y, m.y_axis.y, m.z_axis.y);
+                let (fov, share) = crate::xr::both_eyes_fov([0, 1].map(|i| (eye_mats[i].1, up_of(&eye_mats[i].2), xr_in.eyes[i].fov)));
+                let size = [0, 1].map(|k| (eye_size[k] as f32 * share[k]).ceil() as u32);
+                (look_to_rh(eye, eye_mats[0].1, up_of(&eye_mats[0].2)), asymmetric_perspective_rh(fov, XR_NEAR_FT, far), size)
+            } else {
+                (cyclops_view, cyclops_proj, eye_size)
+            };
+            let frame = crate::real_sky::SkyFrame { weather: f.light.weather, to_sun: level_sun, eye, forward: fwd, view, proj, size, time_s: f.time_s, dome_radius: 6000f32.min(far * 0.95), shown: sky_weather };
+            r.frame(&self.device, &self.queue, &frame, both);
             if let (Some(ls), Some(tones)) = (light_scene.as_mut(), r.tones()) {
                 ls.tones = tones;
             }
@@ -848,6 +1047,17 @@ impl Renderer {
                 usage: wgpu::BufferUsages::COPY_SRC,
             })
         });
+        // Each pane window's eyes (`window_eyes`).
+        let window_staging: Vec<[wgpu::Buffer; 2]> = windows
+            .iter()
+            .map(|(views, _, _)| {
+                std::array::from_fn(|i| {
+                    let (ep, ef, ev, eproj) = views[i];
+                    let u = ViewUniform { view_proj: (eproj * ev).to_cols_array(), eye: [ep.x, ep.y, ep.z, 0.0], forward: [ef.x, ef.y, ef.z, 0.0], ..base_u };
+                    self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some("xr pane window view"), contents: bytemuck::bytes_of(&u), usage: wgpu::BufferUsages::COPY_SRC })
+                })
+            })
+            .collect();
 
         // Precompute modelled cab geometry once for both eyes if active.
         let modelled_cab = xr_in.cab.filter(|c| c.style == CabStyle::Model).map(|c| (build_modelled_cab(&c), c.light));
@@ -863,40 +1073,37 @@ impl Renderer {
             }
         }
 
-        // Acquire XR eye targets.
-        let acquired = match self.xr.as_mut().unwrap() {
+        // The eyes' targets (the headset's images were acquired above).
+        let eye_targets = match self.xr.as_ref().unwrap() {
             #[cfg(any(target_os = "windows", target_os = "linux", target_os = "android"))]
-            XrSession::OpenXr(oxr) => oxr.acquire_eyes(),
-            XrSession::Mock(m) => Some(m.eye_targets()),
+            XrSession::OpenXr(oxr) => oxr.eye_targets(),
+            XrSession::Mock(m) => m.eye_targets(),
         };
 
-        let Some(eye_targets) = acquired else {
-            #[cfg(any(target_os = "windows", target_os = "linux", target_os = "android"))]
-            if let Some(XrSession::OpenXr(oxr)) = self.xr.as_mut() {
-                oxr.end_frame(false);
-            }
-            stats.skipped = true;
-            return stats;
-        };
-
-        let lamps_lit = draw_track && ((!main_glow.is_empty() && self.glow.is_some()) || shaft_count > 0);
-        let classic_on = draw_track && self.classic.as_ref().is_some_and(|c| c.any());
-        let water_sprites = draw_track && self.track.as_ref().and_then(|t| t.water.as_ref()).is_some_and(|w| w.sprites_any());
-        let rich_particles = draw_track && self.particles.as_ref().is_some_and(|p| p.any());
-        let precip_after = draw_track && self.track.as_ref().is_some_and(|t| t.weather.precipitation.as_ref().is_some_and(|p| p.falls()));
+        let lamps_lit = racing && ((!main_glow.is_empty() && self.glow.is_some()) || shaft_count > 0);
+        let classic_on = racing && self.classic.as_ref().is_some_and(|c| c.any());
+        let water_sprites = racing && self.track.as_ref().and_then(|t| t.water.as_ref()).is_some_and(|w| w.sprites_any());
+        let rich_particles = racing && self.particles.as_ref().is_some_and(|p| p.any());
+        let precip_after = racing && self.track.as_ref().is_some_and(|t| t.weather.precipitation.as_ref().is_some_and(|p| p.falls()));
         let has_cab = modelled_cab.is_some() || stock_panels.is_some();
-        let has_overlays = !xr_in.boards.is_empty() || !xr_in.beams.is_empty() || xr_in.hit_dot_m.is_some();
+        let has_overlays = !xr_in.boards.is_empty() || !xr_in.beams.is_empty() || xr_in.hit_dot_m.is_some() || xr_in.pane.is_some();
+        // The world drawn round the eyes (a race), not only through the pane's windows.
+        let world_round = draw_track && windows.is_empty();
         let extra_after_world = lamps_lit || classic_on || water_sprites || rich_particles || precip_after || has_cab || has_overlays;
 
         // Render Left Eye (0) and Right Eye (1).
         for i in 0..2 {
             let et = &eye_targets[i];
             let (ep, _, ev, eproj) = eye_mats[i];
-            let vp = eproj * ev;
+            // The seat's view, for the stage, the cab and the boards (the eyes' own but through the pane's windows).
+            let vp = stage_mats[i].3 * stage_mats[i].2;
             encoder.copy_buffer_to_buffer(&eye_staging[i], 0, &self.view_buffer, 0, u_size);
+            if let Some(ov) = &self.xr_overlay {
+                ov.write_boards_uniform(&self.queue, i, xr_in.seat_pos_scene, xr_in.seat_quat, vp);
+            }
 
             // 1. World pass (or idle stage dark clear + floor grid).
-            let bg = if draw_track {
+            let bg = if world_round {
                 wgpu::Color { r: fog_c[0] as f64, g: fog_c[1] as f64, b: fog_c[2] as f64, a: 1.0 }
             } else {
                 wgpu::Color { r: 0.012, g: 0.016, b: 0.025, a: 1.0 }
@@ -922,7 +1129,7 @@ impl Renderer {
                     occlusion_query_set: None,
                     multiview_mask: None,
                 });
-                if draw_track {
+                if world_round {
                     if let Some(t) = &self.track {
                         let w = WorldDraw {
                             pipelines: &self.pipelines,
@@ -947,7 +1154,7 @@ impl Renderer {
                             ground_seen: None,
                             occlusion: None,
                             ssr: self.ssr.as_ref().map(|s| s.disabled_group()),
-                            real_sky: self.real_sky.as_ref().map(|r| (r, false)),
+                            real_sky: self.real_sky.as_ref().map(|r| (r, true)),
                         };
                         draw_world(&w, &mut pass, &mut stats);
                         if let Some(r) = self.ruts.as_ref() {
@@ -963,16 +1170,71 @@ impl Renderer {
                         }
                     }
                 } else if let Some(ov) = &self.xr_overlay {
-                    ov.draw_idle_grid(&mut pass, seat_to_scene, vp, &self.queue);
+                    ov.draw_idle_grid(&mut pass, i, seat_to_scene, vp, &self.queue);
+                    if let Some(pane) = xr_in.pane {
+                        ov.draw_pane(&self.device, &mut pass, i, pane, false);
+                    }
                 }
+            }
+
+            // 1b. The world through each of the pane's windows: the depth nearest but in the window, then the world seen
+            // through it.
+            for (k, (views, _, corners)) in windows.iter().enumerate() {
+                let (Some(t), Some(ov)) = (&self.track, &self.xr_overlay) else { break };
+                encoder.copy_buffer_to_buffer(&window_staging[k][i], 0, &self.view_buffer, 0, u_size);
+                let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("xr pane window"),
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        view: et.color,
+                        depth_slice: None,
+                        resolve_target: None,
+                        ops: wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store },
+                    })],
+                    depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                        view: et.depth,
+                        depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Clear(0.0), store: wgpu::StoreOp::Store }),
+                        stencil_ops: None,
+                    }),
+                    timestamp_writes: None,
+                    occlusion_query_set: None,
+                    multiview_mask: None,
+                });
+                ov.draw_window_mask(&self.device, &mut pass, i, *corners);
+                let w = WorldDraw {
+                    pipelines: &self.pipelines,
+                    t,
+                    parts: &self.truck_parts,
+                    sky_mesh: &self.sky_mesh,
+                    truck_draws: &truck_draws,
+                    dented_bodies: &dented_bodies,
+                    ribbon_draws: &ribbon_draws,
+                    cockpit_draws: &cockpit_draws,
+                    copies: &copies,
+                    backdrops: f.backdrops,
+                    drag_beams: f.race.drag_beams,
+                    water: t.water.as_ref(),
+                    weather: f.light.weather,
+                    precipitation: None,
+                    fields_in_world: false,
+                    fade_from: (t.weather.atmosphere.uniform.s[7][3] > 0.5).then(|| (views[i].0, t.weather.atmosphere.uniform.s[1][0], t.world_ft as f32)),
+                    sky_weather: !omc_rules::weather::weather_look(f.light.weather).no_sky || t.weather.atmosphere.on,
+                    flare: None,
+                    truck_reflections: true,
+                    ground_seen: None,
+                    occlusion: None,
+                    ssr: self.ssr.as_ref().map(|s| s.disabled_group()),
+                    real_sky: None,
+                };
+                draw_world(&w, &mut pass, &mut stats);
             }
 
             // 2. VR cab (modelled roll cage or stock 4-panel box), depth-tested against the scene.
             if has_cab {
                 let more_after_cab = lamps_lit || classic_on || water_sprites || rich_particles || precip_after || has_overlays;
                 if let Some(ov) = &self.xr_overlay {
+                    let cab_slot = crate::xr::overlay::slot(i, SLOT_CAB);
                     if let Some(((cab_model, ref cab_verts), _)) = modelled_cab {
-                        ov.write_uniform(&self.queue, vp * cab_model, [1.0; 4]);
+                        ov.write_uniform(&self.queue, cab_slot, vp * cab_model, [1.0; 4]);
                         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                             label: Some("xr cab"),
                             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -990,10 +1252,10 @@ impl Renderer {
                             occlusion_query_set: None,
                             multiview_mask: None,
                         });
-                        ov.draw_solid_depth(&self.device, &mut pass, cab_verts);
+                        ov.draw_solid_depth(&self.device, &mut pass, cab_slot, cab_verts);
                     } else if let Some((ref quads, dim)) = stock_panels {
                         let d = dim.clamp(0.15, 1.0);
-                        ov.write_uniform(&self.queue, vp * seat_to_scene, [d, d, d, 1.0]);
+                        ov.write_uniform(&self.queue, cab_slot, vp * seat_to_scene, [d, d, d, 1.0]);
                         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                             label: Some("xr stock panels"),
                             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -1012,7 +1274,7 @@ impl Renderer {
                             multiview_mask: None,
                         });
                         for (id, verts) in quads {
-                            ov.draw_quad_depth(&self.device, &mut pass, *id, verts);
+                            ov.draw_quad_depth(&self.device, &mut pass, cab_slot, *id, verts);
                         }
                     }
                 }
@@ -1055,7 +1317,7 @@ impl Renderer {
             }
             let more_after_particles = precip_after || has_overlays;
             if let (Some(pp), Some(t), true) = (self.particles.as_mut(), self.track.as_ref(), rich_particles) {
-                stats.draw_calls += pp.draw(
+                stats.draw_calls += pp.draw_eye(
                     &self.device,
                     &self.queue,
                     &mut encoder,
@@ -1065,7 +1327,7 @@ impl Renderer {
                     if more_after_particles { None } else { et.resolve_gamma },
                     et.depth,
                     &t.static_group,
-                    None,
+                    i,
                 );
             }
             if let (Some(t), true) = (self.track.as_ref(), precip_after) {
@@ -1107,9 +1369,16 @@ impl Renderer {
                         occlusion_query_set: None,
                         multiview_mask: None,
                     });
-                    ov.draw_overlays(&self.device, &self.queue, &mut pass, xr_in.seat_pos_scene, xr_in.seat_quat, vp, xr_in.boards, xr_in.beams, xr_in.hit_dot_m);
+                    if let Some(pane) = xr_in.pane {
+                        ov.draw_pane(&self.device, &mut pass, i, pane, true);
+                    }
+                    ov.draw_overlays(&self.device, &self.queue, &mut pass, i, xr_in.seat_pos_scene, xr_in.seat_quat, vp, xr_in.boards, xr_in.beams, xr_in.hit_dot_m);
                 }
             }
+        }
+        // Both eyes drew the frame's particles: the next frame draws what is uploaded for it.
+        if let Some(pp) = self.particles.as_mut() {
+            pp.drawn();
         }
 
         // Copy resolved eye textures to OpenXR swapchain images.
@@ -1131,7 +1400,9 @@ impl Renderer {
                     dimension: wgpu::TextureDimension::D2,
                     format: self.config.format,
                     usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
-                    view_formats: &[],
+                    // The desktop's frame takes this picture over after the headset (`render`): its panels draw
+                    // through the gamma view.
+                    view_formats: &[gamma_format(self.config.format)],
                 });
                 let view = tex.create_view(&Default::default());
                 self.offscreen = Some((w, h, view, tex));
@@ -1163,7 +1434,7 @@ impl Renderer {
         }
 
         let slot = self.timer.as_mut().and_then(|t| t.resolve(&mut encoder));
-        let submitted = self.queue.submit(std::iter::once(encoder.finish()));
+        let submitted = crate::queue_gate::submit(&self.queue, std::iter::once(encoder.finish()));
         if let (Some(t), Some(k)) = (self.timer.as_mut(), slot) {
             t.map(k);
         }

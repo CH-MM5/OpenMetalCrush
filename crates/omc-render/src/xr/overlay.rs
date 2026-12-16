@@ -1,7 +1,10 @@
 //! 3D VR overlays (HUD boards, menu boards, laser beams, idle-stage grid) and the desktop
 //! companion mirror blit (`vr_overlay.wgsl`).
+//!
+//! OMC's own: the game's menus on a pane (`XrPane`, docs/VR.md "The menus' pane"), from two pictures the renderer draws
+//! (`PaneTargets`), and the depth that keeps the world inside the pane's preview windows (`draw_window_mask`).
 
-use crate::xr::{XrBeam, XrBoard};
+use crate::xr::{XrBeam, XrBoard, XrPane};
 use bytemuck::{Pod, Zeroable};
 use glam::{Mat4, Quat, Vec3};
 use omc_rules::vr::FEET_PER_METRE;
@@ -10,6 +13,25 @@ use wgpu::util::DeviceExt;
 
 const SHADER: &str = include_str!("../shaders/vr_overlay.wgsl");
 const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
+
+/// The uniform's slots, one per eye and per draw, each at a dynamic offset: the queue writes every slot before the
+/// frame's commands run, so one slot written again for the next draw would leave every draw of the frame with the last
+/// eye's matrix (the left eye drawn with the right one's projection, the floor grid at the boards' scale).
+pub const SLOT_GRID: u32 = 0;
+pub const SLOT_CAB: u32 = 1;
+pub const SLOT_BOARDS: u32 = 2;
+const SLOTS_PER_EYE: u32 = 3;
+/// WebGPU's largest `min_uniform_buffer_offset_alignment`, so any device takes it.
+const SLOT_STRIDE: u64 = 256;
+
+/// The uniform slot of `draw` (`SLOT_GRID`, `SLOT_CAB`, `SLOT_BOARDS`) for `eye` (0 left, 1 right).
+pub fn slot(eye: usize, draw: u32) -> u32 {
+    eye as u32 * SLOTS_PER_EYE + draw
+}
+
+fn offset(slot: u32) -> u32 {
+    (slot as u64 * SLOT_STRIDE) as u32
+}
 
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
@@ -38,6 +60,20 @@ struct MirrorUniform {
     params: [f32; 4],
 }
 
+/// The menus' pane's two pictures, at the window's size and in its format (`Renderer::draw_menu_pane`): the screen under
+/// the previews, opaque, and what lies over them, its colour already times its cover (the panels' and the widgets').
+pub struct PaneTargets {
+    size: [u32; 2],
+    format: wgpu::TextureFormat,
+    pub under: wgpu::TextureView,
+    pub over: wgpu::TextureView,
+    /// `over` without the sRGB encoding, for the egui pass (`gamma_format`).
+    pub over_gamma: wgpu::TextureView,
+    under_group: wgpu::BindGroup,
+    over_group: wgpu::BindGroup,
+    _textures: [wgpu::Texture; 2],
+}
+
 struct CachedBoard {
     width: u32,
     height: u32,
@@ -63,6 +99,12 @@ pub struct VrOverlayPass {
     quad_depth_pipe: wgpu::RenderPipeline,
     /// Overlay textured quad pipeline (no depth test: VR HUD and VR menus).
     quad_over_pipe: wgpu::RenderPipeline,
+    /// The pane's picture over the previews, its colour already times its cover (no depth test).
+    quad_premul_pipe: wgpu::RenderPipeline,
+    /// The farthest depth over a preview window in the pane, colour untouched (`draw_window_mask`).
+    mask_pipe: wgpu::RenderPipeline,
+    /// The menus' pane's pictures, made as the renderer first draws them.
+    pane: Option<PaneTargets>,
     /// Desktop companion window mirror pipeline.
     mirror_layout: wgpu::BindGroupLayout,
     mirror_pipe: wgpu::RenderPipeline,
@@ -85,7 +127,7 @@ impl VrOverlayPass {
             entries: &[wgpu::BindGroupLayoutEntry {
                 binding: 0,
                 visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
-                ty: wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Uniform, has_dynamic_offset: false, min_binding_size: None },
+                ty: wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Uniform, has_dynamic_offset: true, min_binding_size: wgpu::BufferSize::new(std::mem::size_of::<OverlayUniform>() as u64) },
                 count: None,
             }],
         });
@@ -115,14 +157,17 @@ impl VrOverlayPass {
         });
         let uniform_buf = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("vr overlay uniform"),
-            size: std::mem::size_of::<OverlayUniform>() as u64,
+            size: SLOT_STRIDE * (2 * SLOTS_PER_EYE) as u64,
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
         let uniform_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("vr overlay uniform"),
             layout: &uniform_layout,
-            entries: &[wgpu::BindGroupEntry { binding: 0, resource: uniform_buf.as_entire_binding() }],
+            entries: &[wgpu::BindGroupEntry {
+                binding: 0,
+                resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding { buffer: &uniform_buf, offset: 0, size: wgpu::BufferSize::new(std::mem::size_of::<OverlayUniform>() as u64) }),
+            }],
         });
 
         let solid_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -166,15 +211,16 @@ impl VrOverlayPass {
             })
         };
 
-        let make_quad = |label: &str, depth_test: bool| {
+        let make_quad = |label: &str, depth_test: bool, premultiplied: bool| {
+            let (entry, blend) = if premultiplied { ("fs_quad_premul", wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING) } else { ("fs_quad", wgpu::BlendState::ALPHA_BLENDING) };
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some(label),
                 layout: Some(&quad_layout),
                 vertex: wgpu::VertexState { module: &module, entry_point: Some("vs_quad"), buffers: &[Some(quad_vb.clone())], compilation_options: Default::default() },
                 fragment: Some(wgpu::FragmentState {
                     module: &module,
-                    entry_point: Some("fs_quad"),
-                    targets: &[Some(wgpu::ColorTargetState { format: eye_format, blend: Some(wgpu::BlendState::ALPHA_BLENDING), write_mask: wgpu::ColorWrites::ALL })],
+                    entry_point: Some(entry),
+                    targets: &[Some(wgpu::ColorTargetState { format: eye_format, blend: Some(blend), write_mask: wgpu::ColorWrites::ALL })],
                     compilation_options: Default::default(),
                 }),
                 primitive: wgpu::PrimitiveState { topology: wgpu::PrimitiveTopology::TriangleList, cull_mode: None, ..Default::default() },
@@ -193,8 +239,31 @@ impl VrOverlayPass {
 
         let solid_depth_pipe = make_solid("vr solid depth", true);
         let solid_over_pipe = make_solid("vr solid overlay", false);
-        let quad_depth_pipe = make_quad("vr quad depth", true);
-        let quad_over_pipe = make_quad("vr quad overlay", false);
+        let quad_depth_pipe = make_quad("vr quad depth", true, false);
+        let quad_over_pipe = make_quad("vr quad overlay", false, false);
+        let quad_premul_pipe = make_quad("vr pane over", false, true);
+        let mask_pipe = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("vr pane window"),
+            layout: Some(&solid_layout),
+            vertex: wgpu::VertexState { module: &module, entry_point: Some("vs_mask"), buffers: &[Some(solid_vb.clone())], compilation_options: Default::default() },
+            fragment: Some(wgpu::FragmentState {
+                module: &module,
+                entry_point: Some("fs_mask"),
+                targets: &[Some(wgpu::ColorTargetState { format: eye_format, blend: None, write_mask: wgpu::ColorWrites::empty() })],
+                compilation_options: Default::default(),
+            }),
+            primitive: wgpu::PrimitiveState { topology: wgpu::PrimitiveTopology::TriangleList, cull_mode: None, ..Default::default() },
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: DEPTH_FORMAT,
+                depth_write_enabled: Some(true),
+                depth_compare: Some(wgpu::CompareFunction::Always),
+                stencil: Default::default(),
+                bias: Default::default(),
+            }),
+            multisample: wgpu::MultisampleState { count: eye_samples, ..Default::default() },
+            multiview_mask: None,
+            cache: None,
+        });
 
         let mirror_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("vr mirror"),
@@ -273,6 +342,9 @@ impl VrOverlayPass {
             solid_over_pipe,
             quad_depth_pipe,
             quad_over_pipe,
+            quad_premul_pipe,
+            mask_pipe,
+            pane: None,
             mirror_layout,
             mirror_pipe,
             mirror_buf,
@@ -333,22 +405,94 @@ impl VrOverlayPass {
         }
     }
 
-    pub fn write_uniform(&self, queue: &wgpu::Queue, view_proj: Mat4, tint: [f32; 4]) {
+    /// Writes uniform `slot` (`slot(eye, draw)`): the draws that read it pass the same slot.
+    pub fn write_uniform(&self, queue: &wgpu::Queue, slot: u32, view_proj: Mat4, tint: [f32; 4]) {
         let u = OverlayUniform { view_proj: view_proj.to_cols_array(), tint };
-        queue.write_buffer(&self.uniform_buf, 0, bytemuck::bytes_of(&u));
+        queue.write_buffer(&self.uniform_buf, offset(slot) as u64, bytemuck::bytes_of(&u));
     }
 
-    /// Draws the dark floor grid (idle stage between races) in seat space.
-    pub fn draw_idle_grid(&self, pass: &mut wgpu::RenderPass, seat_to_scene: Mat4, view_proj: Mat4, queue: &wgpu::Queue) {
-        self.write_uniform(queue, view_proj * seat_to_scene, [1.0; 4]);
+    /// Writes `eye`'s boards uniform (`SLOT_BOARDS`): seat metres to the eye's clip space, for the boards, the pane and
+    /// its windows, and the beams.
+    pub fn write_boards_uniform(&self, queue: &wgpu::Queue, eye: usize, seat_pos_scene: [f64; 3], seat_quat: [f64; 4], view_proj: Mat4) {
+        self.write_uniform(queue, slot(eye, SLOT_BOARDS), view_proj * seat_metres_to_scene(seat_pos_scene, seat_quat), [1.0; 4]);
+    }
+
+    /// The menus' pane's pictures at `size` in `format` (`gamma`: its view without the sRGB encoding), made again when
+    /// either changed.
+    pub fn pane_targets(&mut self, device: &wgpu::Device, size: [u32; 2], format: wgpu::TextureFormat, gamma: wgpu::TextureFormat) -> &PaneTargets {
+        if self.pane.as_ref().is_none_or(|p| p.size != size || p.format != format) {
+            let texture = |label| {
+                device.create_texture(&wgpu::TextureDescriptor {
+                    label: Some(label),
+                    size: wgpu::Extent3d { width: size[0].max(1), height: size[1].max(1), depth_or_array_layers: 1 },
+                    mip_level_count: 1,
+                    sample_count: 1,
+                    dimension: wgpu::TextureDimension::D2,
+                    format,
+                    usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+                    view_formats: if gamma == format { &[] } else { std::slice::from_ref(&gamma) },
+                })
+            };
+            let (under_tex, over_tex) = (texture("vr pane under"), texture("vr pane over"));
+            let under = under_tex.create_view(&Default::default());
+            let over = over_tex.create_view(&Default::default());
+            let over_gamma = over_tex.create_view(&wgpu::TextureViewDescriptor { format: Some(gamma), ..Default::default() });
+            let group = |view: &wgpu::TextureView| {
+                device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some("vr pane"),
+                    layout: &self.tex_layout,
+                    entries: &[
+                        wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(view) },
+                        wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(&self.sampler) },
+                    ],
+                })
+            };
+            let (under_group, over_group) = (group(&under), group(&over));
+            self.pane = Some(PaneTargets { size, format, under, over, over_gamma, under_group, over_group, _textures: [under_tex, over_tex] });
+        }
+        self.pane.as_ref().expect("the pane's pictures")
+    }
+
+    /// Draws the pane's picture under the previews (`over` false) or over them, with `eye`'s boards uniform
+    /// (`write_boards_uniform`). Nothing before the renderer has drawn the pictures.
+    pub fn draw_pane(&self, device: &wgpu::Device, pass: &mut wgpu::RenderPass, eye: usize, pane: &XrPane, over: bool) {
+        let Some(p) = self.pane.as_ref() else { return };
+        let [tl, tr, br, bl] = pane.corners([0.0, 0.0, 1.0, 1.0]);
+        let q = |p: Vec3, uv: [f32; 2]| QuadVertex { pos: p.to_array(), uv };
+        let verts = [q(tl, [0.0, 0.0]), q(bl, [0.0, 1.0]), q(tr, [1.0, 0.0]), q(tr, [1.0, 0.0]), q(bl, [0.0, 1.0]), q(br, [1.0, 1.0])];
+        let buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some("vr pane quad"), contents: bytemuck::cast_slice(&verts), usage: wgpu::BufferUsages::VERTEX });
+        pass.set_pipeline(if over { &self.quad_premul_pipe } else { &self.quad_over_pipe });
+        pass.set_bind_group(0, &self.uniform_bg, &[offset(slot(eye, SLOT_BOARDS))]);
+        pass.set_bind_group(1, if over { &p.over_group } else { &p.under_group }, &[]);
+        pass.set_vertex_buffer(0, buf.slice(..));
+        pass.draw(0..6, 0..1);
+    }
+
+    /// Writes the farthest depth over a preview window of the pane (`corners`, seat metres, round its edge), with `eye`'s
+    /// boards uniform, in a pass that cleared the depth to the nearest: the world drawn next shows in the window alone.
+    pub fn draw_window_mask(&self, device: &wgpu::Device, pass: &mut wgpu::RenderPass, eye: usize, corners: [Vec3; 4]) {
+        let v = |p: Vec3| SolidVertex { pos: p.to_array(), color: [0.0; 4] };
+        let [a, b, c, d] = corners;
+        let verts = [v(a), v(d), v(b), v(b), v(d), v(c)];
+        let buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some("vr pane window"), contents: bytemuck::cast_slice(&verts), usage: wgpu::BufferUsages::VERTEX });
+        pass.set_pipeline(&self.mask_pipe);
+        pass.set_bind_group(0, &self.uniform_bg, &[offset(slot(eye, SLOT_BOARDS))]);
+        pass.set_vertex_buffer(0, buf.slice(..));
+        pass.draw(0..6, 0..1);
+    }
+
+    /// Draws the dark floor grid (idle stage between races) in seat space, for `eye`.
+    pub fn draw_idle_grid(&self, pass: &mut wgpu::RenderPass, eye: usize, seat_to_scene: Mat4, view_proj: Mat4, queue: &wgpu::Queue) {
+        let at = slot(eye, SLOT_GRID);
+        self.write_uniform(queue, at, view_proj * seat_to_scene, [1.0; 4]);
         pass.set_pipeline(&self.solid_depth_pipe);
-        pass.set_bind_group(0, &self.uniform_bg, &[]);
+        pass.set_bind_group(0, &self.uniform_bg, &[offset(at)]);
         pass.set_vertex_buffer(0, self.grid_verts.slice(..));
         pass.draw(0..self.grid_count, 0..1);
     }
 
-    /// Draws depth-tested solid vertices (e.g. modelled VR roll cage).
-    pub fn draw_solid_depth(&self, device: &wgpu::Device, pass: &mut wgpu::RenderPass, verts: &[SolidVertex]) {
+    /// Draws depth-tested solid vertices (e.g. modelled VR roll cage) with uniform `slot`.
+    pub fn draw_solid_depth(&self, device: &wgpu::Device, pass: &mut wgpu::RenderPass, slot: u32, verts: &[SolidVertex]) {
         if verts.is_empty() {
             return;
         }
@@ -358,13 +502,13 @@ impl VrOverlayPass {
             usage: wgpu::BufferUsages::VERTEX,
         });
         pass.set_pipeline(&self.solid_depth_pipe);
-        pass.set_bind_group(0, &self.uniform_bg, &[]);
+        pass.set_bind_group(0, &self.uniform_bg, &[offset(slot)]);
         pass.set_vertex_buffer(0, buf.slice(..));
         pass.draw(0..verts.len() as u32, 0..1);
     }
 
-    /// Draws depth-tested textured quads (e.g. stock 4-panel cab sides).
-    pub fn draw_quad_depth(&self, device: &wgpu::Device, pass: &mut wgpu::RenderPass, board_id: u32, verts: &[QuadVertex]) {
+    /// Draws depth-tested textured quads (e.g. stock 4-panel cab sides) with uniform `slot`.
+    pub fn draw_quad_depth(&self, device: &wgpu::Device, pass: &mut wgpu::RenderPass, slot: u32, board_id: u32, verts: &[QuadVertex]) {
         let Some(cached) = self.boards.get(&board_id) else { return };
         if verts.is_empty() {
             return;
@@ -375,18 +519,19 @@ impl VrOverlayPass {
             usage: wgpu::BufferUsages::VERTEX,
         });
         pass.set_pipeline(&self.quad_depth_pipe);
-        pass.set_bind_group(0, &self.uniform_bg, &[]);
+        pass.set_bind_group(0, &self.uniform_bg, &[offset(slot)]);
         pass.set_bind_group(1, &cached.bind_group, &[]);
         pass.set_vertex_buffer(0, buf.slice(..));
         pass.draw(0..verts.len() as u32, 0..1);
     }
 
-    /// Draws all seat-space overlay boards (HUD + menu), controller laser beams, and hit dot over the scene.
+    /// Draws all seat-space overlay boards (HUD + menu), controller laser beams, and hit dot over the scene, for `eye`.
     pub fn draw_overlays(
         &self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         pass: &mut wgpu::RenderPass,
+        eye: usize,
         seat_pos_scene: [f64; 3],
         seat_quat: [f64; 4],
         view_proj: Mat4,
@@ -394,14 +539,10 @@ impl VrOverlayPass {
         beams: &[XrBeam],
         hit_dot_m: Option<[f32; 3]>,
     ) {
-        let seat_rot = Quat::from_xyzw(seat_quat[0] as f32, seat_quat[1] as f32, seat_quat[2] as f32, seat_quat[3] as f32);
-        let seat_pos = Vec3::new(seat_pos_scene[0] as f32, seat_pos_scene[1] as f32, seat_pos_scene[2] as f32);
-        let scale = FEET_PER_METRE as f32;
-        let seat_m_to_scene = Mat4::from_scale_rotation_translation(Vec3::splat(scale), seat_rot, seat_pos);
-
-        self.write_uniform(queue, view_proj * seat_m_to_scene, [1.0; 4]);
+        let at = slot(eye, SLOT_BOARDS);
+        self.write_boards_uniform(queue, eye, seat_pos_scene, seat_quat, view_proj);
         pass.set_pipeline(&self.quad_over_pipe);
-        pass.set_bind_group(0, &self.uniform_bg, &[]);
+        pass.set_bind_group(0, &self.uniform_bg, &[offset(at)]);
 
         for b in boards {
             let Some(cached) = self.boards.get(&b.id) else { continue };
@@ -479,7 +620,7 @@ impl VrOverlayPass {
                 usage: wgpu::BufferUsages::VERTEX,
             });
             pass.set_pipeline(&self.solid_over_pipe);
-            pass.set_bind_group(0, &self.uniform_bg, &[]);
+            pass.set_bind_group(0, &self.uniform_bg, &[offset(at)]);
             pass.set_vertex_buffer(0, buf.slice(..));
             pass.draw(0..solid.len() as u32, 0..1);
         }
@@ -528,6 +669,13 @@ impl VrOverlayPass {
 }
 
 /// Builds the idle-stage dark floor grid in feet (`idle-stage.js`), 4.5 ft below the eyes.
+/// Seat metres to the scene (feet) for a seat at `seat_pos_scene` turned by `seat_quat`.
+fn seat_metres_to_scene(seat_pos_scene: [f64; 3], seat_quat: [f64; 4]) -> Mat4 {
+    let seat_rot = Quat::from_xyzw(seat_quat[0] as f32, seat_quat[1] as f32, seat_quat[2] as f32, seat_quat[3] as f32);
+    let seat_pos = Vec3::new(seat_pos_scene[0] as f32, seat_pos_scene[1] as f32, seat_pos_scene[2] as f32);
+    Mat4::from_scale_rotation_translation(Vec3::splat(FEET_PER_METRE as f32), seat_rot, seat_pos)
+}
+
 fn build_idle_grid() -> Vec<SolidVertex> {
     let mut out = Vec::new();
     let y = -4.5f32;

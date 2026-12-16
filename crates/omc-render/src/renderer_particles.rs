@@ -6,84 +6,9 @@
 
 use super::*;
 use crate::particle_pool::ParticlePool;
-use crate::particles::{ParticleTarget, Particles};
-use crate::tire_tracks::{RutFrame, RutInputs, RutRing, Ruts};
+use crate::tire_tracks::{RutFrame, RutRing};
 
 impl Renderer {
-    /// Makes the particles' and the ruts' pipelines for the loaded track while "Rich particles" is on (and `wanted`: not
-    /// for a fly-by), and the scene's depth readable for them; otherwise lets them go (the picture as it was). Called as
-    /// the race loads, after `load_track`. `tread` is the game's `TREAD` art (RGBA, its side), or none.
-    pub fn load_particles(&mut self, wanted: bool, tread: Option<(&[u8], u32)>) {
-        self.particles = None;
-        self.ruts = None;
-        // The ground lets go of the soft ground's map the ruts drew (PBR material layers).
-        if let Some(g) = self.track.as_mut().and_then(|t| t.ground.as_mut()) {
-            g.set_ruts(&self.device, None, [0.0; 4]);
-        }
-        let on = wanted && self.visuals.on.particles && self.track.is_some();
-        if self.depth_read != on {
-            self.depth_read = on;
-            self.depth = depth_view_read(&self.device, self.config.width, self.config.height, on);
-        }
-        if !on {
-            return;
-        }
-        if let Some(p) = self.post.as_mut() {
-            p.read_depth();
-        }
-        let surface = self.config.format;
-        let target = match &self.post {
-            Some(p) => ParticleTarget { format: if p.chain.lens { crate::post::HDR } else { gamma_format(surface) }, samples: p.chain.samples, lens: p.chain.lens },
-            None => ParticleTarget { format: gamma_format(surface), samples: 1, lens: false },
-        };
-        let defines = self.visuals.defines();
-        match Particles::new(&self.device, &self.queue, &mut self.shaders, &self.pipelines.view_layout, &defines, target) {
-            Ok(p) => self.particles = Some(p),
-            Err(e) => eprintln!("rich particles: {e}"),
-        }
-        let key = &self.pipelines.set.key;
-        // The snow's grain and line read the noises the scenery shares (ground.rs `SharedNoise`), made here if nothing
-        // else has asked for them.
-        if self.shared_noise.is_none() {
-            self.shared_noise = Some(crate::ground::SharedNoise::new(&self.device, &self.queue));
-        }
-        let noise = self.shared_noise.as_ref().expect("made");
-        let track = self.track.as_ref();
-        let ground = track.and_then(|t| t.ground.as_ref());
-        let inputs = RutInputs {
-            cloud: &noise.cloud,
-            detail: &noise.detail,
-            // A rut goes under the puddles where the ground draws them (tire-tracks.js `pools`), and ploughed snow goes by
-            // where it draws the snow (`snowLine`).
-            puddles: ground.and_then(|g| g.pools()).map(|(puddles, _)| puddles),
-            snow_line: ground.is_some_and(|g| g.key().snow),
-            ground_tone: track.map_or([0.0; 3], |t| t.ground_tone),
-            // With PBR material layers on the ground, ruts in soft ground are its own, pressed down, and ploughed snow
-            // reflects its sky (docs/PBR_MATERIALS.md, "Ruts in soft ground").
-            pbr_sky: ground.filter(|g| g.key().pbr).map(|g| g.sky_view()),
-        };
-        match Ruts::new(&self.device, &self.queue, &mut self.shaders, &self.pipelines.view_layout, &defines, key.format, key.samples, tread, inputs) {
-            Ok(r) => self.ruts = Some(r),
-            Err(e) => eprintln!("rich particles' tracks: {e}"),
-        }
-    }
-
-    /// Makes the game's own dust, tracks, sparks and drops' pipelines for the loaded track while "Rich particles" is
-    /// off (`wanted`: not for a fly-by), from the game's art (tire-effects.js with `rich` null); else lets them go.
-    pub fn load_classic_effects(&mut self, wanted: bool, art: Option<&crate::classic_effects::ClassicArt>) {
-        self.classic = None;
-        let (true, false, true, Some(art)) = (wanted, self.visuals.on.particles, self.track.is_some(), art) else { return };
-        // The lamps' picture: without the sRGB encoding, or the lens's half floats.
-        let (format, samples, linear) = match &self.post {
-            Some(p) => (if p.chain.lens { crate::post::HDR } else { gamma_format(self.config.format) }, p.chain.samples, p.chain.lens),
-            None => (gamma_format(self.config.format), 1, false),
-        };
-        match crate::classic_effects::ClassicEffects::new(&self.device, &self.queue, &mut self.shaders, &self.pipelines.view_layout, format, samples, linear, art) {
-            Ok(c) => self.classic = Some(c),
-            Err(e) => eprintln!("the game's dust: {e}"),
-        }
-    }
-
     /// The layers of the puffs' frames (`classic_effects::ClassicEffects::layers`), where the classic effects are made.
     pub fn classic_layers(&self) -> Option<[[Option<u32>; crate::classic_effects::PUFF_FRAMES]; crate::classic_effects::PUFF_KINDS]> {
         self.classic.as_ref().map(|c| c.layers())
@@ -152,25 +77,6 @@ impl Renderer {
         }
         if let Some(c) = self.classic.as_mut() {
             c.film(&self.device, open);
-        }
-    }
-
-    /// Makes 4x4 Evolution's particles' pipeline (`evo`: "Evo particles" on its tracks) and MTM1's particles' and marks'
-    /// (`mtm1`: "MTM1 particles") for the loaded track (race.js `createEvoParticles`, `createMtm1Particles`); with
-    /// neither, nothing. Called as the race loads, after `load_track`.
-    pub fn load_tire_debris(&mut self, evo: bool, mtm1: bool) {
-        self.debris = None;
-        if !(evo || mtm1) || self.track.is_none() {
-            return;
-        }
-        let key = &self.pipelines.set.key;
-        let defines = self.visuals.defines();
-        match crate::tire_debris::TireDebris::new(&self.device, &mut self.shaders, &self.pipelines.view_layout, &defines, key.format, key.samples, evo, mtm1) {
-            Ok(d) => {
-                d.write_indices(&self.queue);
-                self.debris = Some(d);
-            }
-            Err(e) => eprintln!("tire debris: {e}"),
         }
     }
 

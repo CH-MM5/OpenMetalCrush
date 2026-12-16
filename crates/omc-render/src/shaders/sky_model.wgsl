@@ -31,9 +31,12 @@ struct SkyParams {
     disc: vec4<f32>,
     // The eye (scene feet); w the dome's radius, feet.
     eye: vec4<f32>,
-    // The eye's turn and lens for the clouds' picture (unshifted), inverted; and last frame's, not inverted.
+    // The eye's turn and lens for the clouds' picture (unshifted), from the eye (not where it stands: real_sky.rs
+    // `frame`), inverted; last frame's, for a point from this frame's eye, not inverted; and this frame's, not inverted
+    // (the headset's eyes find their ways in the picture by it: sky_dome.wgsl `fs_both`).
     inv_view_proj: mat4x4<f32>,
     last_view_proj: mat4x4<f32>,
+    view_proj: mat4x4<f32>,
     // x, y the clouds' picture, pixels; z, w the scene's.
     size: vec4<f32>,
     // The march: x its steps, y the steps toward the sun, z 1 with the fine noise, w how far it looks, feet.

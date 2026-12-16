@@ -65,7 +65,7 @@ fn fs_halve(in: FullOut) -> @location(0) vec4<f32> {
     return textureSampleLevel(before, clamp_sampler, in.uv, 0.0);
 }
 
-// The way through a pixel of the clouds' picture.
+// The way through a pixel of the clouds' picture (its lens is from the eye: the points are the eye's own).
 fn pixel_dir(uv: vec2<f32>) -> vec3<f32> {
     let ndc = vec2<f32>(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0);
     let far = sky.inv_view_proj * vec4<f32>(ndc, 1.0, 1.0);
@@ -109,7 +109,7 @@ fn fs_gather(in: FullOut) -> @location(0) vec4<f32> {
     if t <= 0.0 {
         t = 20000.0;
     }
-    let was = sky.last_view_proj * vec4<f32>(sky.eye.xyz + dir * t, 1.0);
+    let was = sky.last_view_proj * vec4<f32>(dir * t, 1.0);
     if was.w <= 0.0 {
         return now;
     }

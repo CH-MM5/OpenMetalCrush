@@ -29,6 +29,15 @@ use winit::event_loop::{ActiveEventLoop, ControlFlow};
 use winit::keyboard::{KeyCode, ModifiersState, PhysicalKey};
 use winit::window::{Fullscreen, Window, WindowId};
 
+/// What a race's load decided for the race's own side (`App::begin_load`), kept until `App::attach` takes the load.
+struct GpuLoad {
+    /// When the load began (the load's times: "GPU upload").
+    clock: Instant,
+    /// "Rich particles", and 4x4 Evolution's and MTM1's tire debris.
+    fx_on: bool,
+    evo_on: bool,
+    mtm1_on: bool,
+}
 
 /// What a race needs before the window opens: the session (started on its thread once the window is up), the picture
 /// and the cameras' world.
@@ -199,6 +208,8 @@ pub struct App {
     ground_clock: omc_render::ground::GroundClock,
     checkpoints: usize,
     weather: i32,
+    /// The weather the race's GPU side was loaded in (`race_follows_headset`).
+    load_weather: i32,
     world_ft: f64,
     name: String,
     truck_count: usize,
@@ -242,6 +253,16 @@ pub struct App {
     debris: Option<crate::tire_debris::TireDebris>,
     /// What the extension mode draws (`race_scene`: render/extensions/loader.js), for a mode that draws.
     race_scene: Option<crate::race_scene::RaceScene>,
+    /// The race's GPU side loading (`begin_load`), until `attach` takes it.
+    gpu_load: Option<GpuLoad>,
+    /// The race's track and what it loaded besides, its trucks lent to `truck_models`: kept while a headset can be
+    /// entered or left mid-race, to load the race again for the other picture (`race_follows_headset`). None where it
+    /// cannot (no headset to switch to), and the scene is let go once uploaded.
+    kept_load: Option<omc_render::RaceLoad>,
+    /// In the headset, the controllers' lasers on the race's pane while it is up: paused, or a panel open (`pane_up`).
+    pane_lasers: crate::vr_pane::PaneLasers,
+    /// Whether the race's pane was up last frame: the lasers are armed when it comes up (`PaneLasers::arm`).
+    pane_was_up: bool,
     /// The settings the race reads (`race_settings`), fixed at its start as race.js reads them at mount.
     pad_settings: crate::race_settings::PadSettings,
     /// The pause menu, the console's desk, GOLD, the free camera and the GOLD prompt.
@@ -373,6 +394,7 @@ impl App {
             checkpoints: race.checkpoints,
             race_hud: race_hud::RaceHud::new(race.hud.clone()),
             weather: race.weather,
+            load_weather: race.weather,
             lightning: omc_rules::lightning::Lightning::new(0.5),
             weather_random: Box::new(xorshift(0x5851_f42d_4c95_7f2d)),
             enhanced: race.filtered,
@@ -407,6 +429,10 @@ impl App {
             classic: None,
             debris: None,
             race_scene: None,
+            gpu_load: None,
+            kept_load: None,
+            pane_lasers: crate::vr_pane::PaneLasers::default(),
+            pane_was_up: false,
             pad_settings: crate::race_settings::PadSettings::of(&omc_rules::settings::Settings::default()),
             pause_menu: Default::default(),
             pause_pad: Default::default(),
@@ -724,34 +750,20 @@ impl App {
         if self.replay_key(key, event_loop) {
             return;
         }
-        // VR headset controls on the desktop keyboard: Recenter, VR menu navigation, View cycle, Pause.
+        // VR headset controls on the desktop keyboard: Recenter, the View cycle. The pause menu on the pane takes the keys
+        // as it does on the window.
         if self.run.as_ref().is_some_and(|r| r.renderer.xr_active()) {
             if !repeat && !combination && b.is("recenter", &name) {
                 self.vr.calibrated = false;
                 self.caption_show(self.t("View recentred"), 2.0);
                 return;
             }
-            if self.vr.menu_kind != crate::vr::VrMenuKind::None {
-                if !repeat {
-                    if b.is("pause", &name) && self.vr.menu_kind == crate::vr::VrMenuKind::Pause {
-                        self.vr.close_menu();
-                        self.set_paused(false);
-                    } else if let Some(ev) = self.vr.menu_key(&name) {
-                        self.vr_handle_menu_event(ev);
-                    }
-                }
-                return;
-            }
-            if !repeat && !combination && b.is("camera", &name) {
+            if !self.paused && !repeat && !combination && b.is("camera", &name) {
                 let next = crate::vr::VrSession::cycle_view(self.shell.settings.vr.view, if shift { -1 } else { 1 });
                 self.shell.settings.vr.view = next;
                 self.vr.chase.reset();
                 self.save_settings();
                 self.caption_show(self.t(next.name()), 2.0);
-                return;
-            }
-            if !repeat && !combination && b.is("pause", &name) {
-                self.vr_open_pause();
                 return;
             }
         }
@@ -1054,19 +1066,21 @@ impl App {
         (settings, visuals)
     }
 
-    /// The race in a window that is already open (the menus', `screens`): its track loaded, its session started.
-    pub(crate) fn attach(&mut self, window: Arc<Window>, mut renderer: Renderer) -> Result<(), String> {
+    /// The race's track and what it draws besides onto the GPU, on a thread of the renderer's (`Renderer::begin_race_load`)
+    /// while the window that is already open (the menus', `screens`) goes on drawing its loading board; `attach` starts
+    /// the race once it is in. The settings are the race's: the graphics Auto picks and a stored preset's switches are
+    /// written into them here.
+    pub(crate) fn begin_load(&mut self, window: &Window, renderer: &mut Renderer) -> Result<(), String> {
         let mut race = self.race.take().ok_or("the race has started")?;
-        self.apply_settings();
-        let inner = window.inner_size();
         let clock = Instant::now();
         // Auto picks again for this machine as the race or the replay starts, and a stored preset writes its own
         // switches (race.js, replay.js, fly-by.js `applyGraphics`), before the track is drawn with them.
         let taken = std::mem::take(&mut self.shell.settings);
-        let (settings, visuals) = self.race_visuals(taken, &window, renderer.adapter_name(), race.filtered);
+        let (settings, visuals) = self.race_visuals(taken, window, renderer.adapter_name(), race.filtered);
         self.shell.settings = settings;
         // The ground's weather from the race's start: in Snow part of the snow is down already (ground-surface.js `set`).
         self.ground_clock = omc_render::ground::GroundClock::new(visuals.on.puddles, visuals.on.snow);
+        self.load_weather = self.weather;
         self.ground_clock.set(self.weather, true);
         // Where the fog lies (render/scenery.js `buildFogFloor`), with "Volumetric weather": over the drawn ground.
         if visuals.weather_level > 0 {
@@ -1087,35 +1101,67 @@ impl App {
         let dressing = omc_render::extensions::party_scene::dress_extension(dress);
         omc_render::extensions::party_scene::tint_objects(&mut race.scene, &dressing.tints);
         race.scene.objects.extend(omc_render::extensions::party_scene::board_models(&dressing));
-        renderer.load_track(&race.scene, &race.trucks, &visuals);
-        // What is wholly behind something else is left out of the race camera's picture (race.js `createOcclusion`,
-        // Options' "Skip hidden scenery").
-        renderer.load_occlusion(self.shell.settings.occlusion_culling);
         // "Rich particles" (race_effects, render/scenery.js `particles`): made as the race loads, while the switch is on.
         let fx_on = visuals.on.particles && !self.fly_by();
-        renderer.load_particles(fx_on, race.effects.tread.as_ref().map(|(t, side)| (t.as_slice(), *side)));
         // Without it, the game's own puffs, tracks, sparks and drops (render/tire-effects.js without `rich`).
         let classic_on = !visuals.on.particles && !self.fly_by();
-        // The puddle map is the rich effects' alone (a wheel in a puddle), kept once.
-        let puddles = race.effects.puddles.take().filter(|_| fx_on);
-        renderer.load_classic_effects(classic_on, Some(&crate::classic_effects::art_of(&race.effects, self.shell.settings.grey_dust)));
-        self.classic = renderer.classic_layers().map(|layers| crate::classic_effects::ClassicEffects::new(race.effects.clone(), layers, self.truck_count, self.weather, 0x6a09_e667_f3bc_c909));
         // 4x4 Evolution's tire debris or MTM1's particles (race.js `createEvoParticles`, `createMtm1Particles`), not in a
-        // fly-by. Their colour is the ground's texel: the atlas is taken from the scene once uploaded, not copied.
+        // fly-by.
         let (evo_on, mtm1_on) = crate::tire_debris::wanted(&self.shell.settings, race.effects.evo_track);
         let (evo_on, mtm1_on) = (evo_on && !self.fly_by(), mtm1_on && !self.fly_by());
-        renderer.load_tire_debris(evo_on, mtm1_on);
         // The extension scene (race.js `createExtensionScene`), its pipelines only for what the mode draws.
-        {
+        let extension = {
             let dress = self.mode.as_ref().and_then(|m| m.dress.clone()).or(race.mode_dress.clone());
             let time_attack = self.mode.as_ref().is_some_and(|m| m.manifest.id == "time-attack");
             // Wheels damage draws its loose wheels and stubs as Combat does (`{ looseWheels: !!looseWheels }`).
             let loose_wheels = race.session.mutator().is_some();
-            self.race_scene = crate::race_scene::RaceScene::load(&mut renderer, dress.as_ref(), loose_wheels, time_attack);
+            let (scene, needs) = crate::race_scene::RaceScene::new(dress.as_ref(), loose_wheels, time_attack);
+            self.race_scene = scene;
+            needs
+        };
+        renderer.begin_race_load(omc_render::RaceLoad {
+            scene: std::mem::take(&mut race.scene),
+            trucks: std::mem::take(&mut race.trucks),
+            visuals,
+            // What is wholly behind something else is left out of the race camera's picture (race.js `createOcclusion`,
+            // Options' "Skip hidden scenery").
+            occlusion: self.shell.settings.occlusion_culling,
+            particles: fx_on,
+            tread: race.effects.tread.clone(),
+            classic: classic_on.then(|| crate::classic_effects::art_of(&race.effects, self.shell.settings.grey_dust).to_owned_art()),
+            evo_debris: evo_on,
+            mtm1_debris: mtm1_on,
+            extension,
+        });
+        self.race = Some(race);
+        self.gpu_load = Some(GpuLoad { clock, fx_on, evo_on, mtm1_on });
+        Ok(())
+    }
+
+    /// The race in a window that is already open (the menus', `screens`): its GPU side loaded (`begin_load`, begun here
+    /// where it was not: the `--track` path), its session started.
+    pub(crate) fn attach(&mut self, window: Arc<Window>, mut renderer: Renderer) -> Result<(), String> {
+        if self.gpu_load.is_none() {
+            self.begin_load(&window, &mut renderer)?;
         }
+        let GpuLoad { clock, fx_on, evo_on, mtm1_on } = self.gpu_load.take().ok_or("the race was not loaded")?;
+        let mut race = self.race.take().ok_or("the race has started")?;
+        let mut loaded = renderer.finish_race_load().ok_or("the race's load was lost")?;
+        race.scene = std::mem::take(&mut loaded.scene);
+        race.trucks = std::mem::take(&mut loaded.trucks);
+        // A headset can be entered or left in this race: what it loaded is kept, to load it again then.
+        let switchable = renderer.xr_active() || renderer.has_openxr_bridge() || self.args.vr_mock;
+        self.apply_settings();
+        let inner = window.inner_size();
+        // The puddle map is the rich effects' alone (a wheel in a puddle), kept once.
+        let puddles = race.effects.puddles.take().filter(|_| fx_on);
+        self.classic = renderer.classic_layers().map(|layers| crate::classic_effects::ClassicEffects::new(race.effects.clone(), layers, self.truck_count, self.weather, 0x6a09_e667_f3bc_c909));
+        // The tire debris' colour is the ground's texel: the atlas is taken from the scene once uploaded, not copied
+        // (copied where the scene is kept to load again).
         self.debris = (evo_on || mtm1_on).then(|| {
             let tiles = race.scene.ground_tiles.as_ref();
-            let rgba = race.scene.ground_art.and_then(|a| race.scene.textures.arrays.get_mut(a.array as usize).and_then(|arr| arr.layers.get_mut(a.layer as usize))).map(std::mem::take);
+            let layer = race.scene.ground_art.and_then(|a| race.scene.textures.arrays.get_mut(a.array as usize).and_then(|arr| arr.layers.get_mut(a.layer as usize)));
+            let rgba = layer.map(|l| if switchable { l.clone() } else { std::mem::take(l) });
             let art = match (rgba, tiles) {
                 (Some(rgba), Some(t)) => Some(crate::tire_debris::GroundArt { rgba, layout: omc_rules::mtm1_particles::AtlasLayout { width: t.width, tile_side: t.tile_side, padding: t.padding, slots: t.slots }, clr: race.effects.clr.clone() }),
                 _ => None,
@@ -1139,6 +1185,7 @@ impl App {
         self.sight_boxes = std::mem::take(&mut race.sight_boxes);
         renderer.wait_idle();
         self.load_times.stages.push(("GPU upload", clock.elapsed().as_secs_f64() * 1e3));
+        self.kept_load = switchable.then(|| omc_render::RaceLoad { scene: std::mem::take(&mut race.scene), ..loaded });
         drop(race.scene);
         eprintln!("{}: {} on {}, {} present, {}x{} px", crate::product::NAME, self.name, renderer.adapter(), renderer.present_mode(), inner.width, inner.height);
         // The hitch log (`hitch_log`), not for the test runs and the benchmarks.
@@ -1307,88 +1354,6 @@ impl App {
         }
     }
 
-    /// Opens the in-race VR Pause menu board and pauses the simulation.
-    fn vr_open_pause(&mut self) {
-        self.set_paused(true);
-        let strings = self.shell.strings();
-        let tr = |s: &str| strings.tr(s);
-        let menu = crate::vr::VrSession::build_pause_menu(&self.shell.settings, &tr, None);
-        self.vr.open_menu(crate::vr::VrMenuKind::Pause, menu);
-    }
-
-    /// Handles a VR menu event during a race (Pause or VR Options).
-    fn vr_handle_menu_event(&mut self, ev: omc_rules::vr::menu::VrMenuEvent) {
-        use crate::vr::VrMenuKind;
-        use omc_rules::vr::menu::VrMenuEvent;
-        match self.vr.menu_kind {
-            VrMenuKind::Pause => match ev {
-                VrMenuEvent::Back => {
-                    self.vr.close_menu();
-                    self.set_paused(false);
-                }
-                VrMenuEvent::Action(id) => match id.as_str() {
-                    "resume" => {
-                        self.vr.close_menu();
-                        self.set_paused(false);
-                    }
-                    "recenter" => {
-                        self.vr.calibrated = false;
-                        self.vr.close_menu();
-                        self.set_paused(false);
-                        self.caption_show(self.t("View recentred"), 2.0);
-                    }
-                    "vr_options" => {
-                        let strings = self.shell.strings();
-                        let tr = |s: &str| strings.tr(s);
-                        let menu = self.vr.build_vr_options_menu(&self.shell.settings, &tr, None);
-                        self.vr.open_menu(VrMenuKind::VrOptions, menu);
-                    }
-                    "end_race" => {
-                        self.vr.close_menu();
-                        self.end_race();
-                    }
-                    "leave" => {
-                        self.vr.close_menu();
-                        self.set_paused(false);
-                        if let Some(r) = self.run.as_mut() {
-                            r.renderer.leave_xr();
-                        }
-                    }
-                    _ => {}
-                },
-                VrMenuEvent::Change(id, dir) if id == "view" => {
-                    self.shell.settings.vr.view = crate::vr::VrSession::cycle_view(self.shell.settings.vr.view, dir);
-                    self.vr.chase.reset();
-                    self.save_settings();
-                    let keep = self.vr.menu.as_ref().and_then(|m| m.index);
-                    let strings = self.shell.strings();
-                    let tr = |s: &str| strings.tr(s);
-                    let menu = crate::vr::VrSession::build_pause_menu(&self.shell.settings, &tr, keep);
-                    self.vr.menu = Some(menu);
-                }
-                _ => {}
-            },
-            VrMenuKind::VrOptions => {
-                if let Some(changed) = self.vr.apply_vr_option(&ev, &mut self.shell.settings) {
-                    if changed {
-                        self.save_settings();
-                        let keep = self.vr.menu.as_ref().and_then(|m| m.index);
-                        let strings = self.shell.strings();
-                        let tr = |s: &str| strings.tr(s);
-                        let menu = self.vr.build_vr_options_menu(&self.shell.settings, &tr, keep);
-                        self.vr.menu = Some(menu);
-                    } else {
-                        let strings = self.shell.strings();
-                        let tr = |s: &str| strings.tr(s);
-                        let menu = crate::vr::VrSession::build_pause_menu(&self.shell.settings, &tr, None);
-                        self.vr.open_menu(VrMenuKind::Pause, menu);
-                    }
-                }
-            }
-            _ => {}
-        }
-    }
-
     /// End the race now: the results so far (the pause menu's End race).
     fn end_race(&mut self) {
         if self.finish_sent {
@@ -1406,7 +1371,9 @@ impl App {
     /// is drawn for (`refresh_time`, the display's interval asked of the monitor once a second); else the moment it began.
     fn frame_time(&mut self, began: Instant) -> (f64, Option<f64>) {
         let now_ms = (began - self.launched).as_secs_f64() * 1e3;
-        let vsync = wanted_vsync(self.args.vsync, self.args.bench.is_some(), self.shell.settings.vsync);
+        // In a headset the runtime paces the frames, not the monitor (`Renderer::headset_paced`): no refresh to keep to.
+        let headset = self.run.as_ref().is_some_and(|r| r.renderer.headset_paced());
+        let vsync = !headset && wanted_vsync(self.args.vsync, self.args.bench.is_some(), self.shell.settings.vsync);
         if vsync && self.refresh_ms.1.is_none_or(|t| began.duration_since(t).as_secs_f64() >= 1.0) {
             self.refresh_ms = (self.run.as_ref().and_then(|r| refresh_hz(&r.window)).filter(|hz| *hz > 0.0).map(|hz| 1000.0 / hz), Some(began));
         }
@@ -1494,24 +1461,37 @@ impl App {
         self.update_desk();
 
         // Input: the keys, the pad, VR controllers, into the session.
+        let xr_waited = Instant::now();
         let mut xr_frame = self.run.as_mut().and_then(|r| r.renderer.xr_begin_frame(self.vr.calibration));
+        // How long the headset's runtime held the frame (`xrWaitFrame`), for the hitch log.
+        let headset_wait_ms = xr_frame.as_ref().map(|_| xr_waited.elapsed().as_secs_f64() * 1e3);
         if let Some(xf) = xr_frame.as_ref() {
             if xf.session_exited {
                 if let Some(r) = self.run.as_mut() {
                     r.renderer.leave_xr();
                 }
-                self.vr.close_menu();
+                self.vr.drop_lasers();
+                self.race_follows_headset();
                 xr_frame = None;
-            } else if !self.vr.calibrated || xf.recentered {
+            } else if (!self.vr.calibrated || xf.recentered) && xf.tracked {
+                // Only from a located head: before the session runs the pose is the default (vr.rs `recenter`).
                 self.vr.recenter(xf.head_pos_m, xf.head_quat);
             }
         }
         let mut xr_drive = omc_rules::vr::controls::XrDriveOut::default();
+        let pane_was_up = std::mem::replace(&mut self.pane_was_up, false);
         if let Some(xf) = xr_frame.as_ref() {
-            if self.vr.menu_kind != crate::vr::VrMenuKind::None {
-                if let Some(ev) = self.vr.step_menu(xf) {
-                    self.vr_handle_menu_event(ev);
+            if self.pane_up() {
+                // The pause menu or a panel on the pane: the controllers point at it and nothing drives.
+                if !pane_was_up {
+                    self.pane_lasers.arm(xf);
                 }
+                self.pane_was_up = true;
+                self.race_pane_input(xf, &buttons);
+                // The drive controls keep up with the buttons held, so the press that takes the pane down (B, or A on
+                // Resume) is no horn or helicopter once it is down.
+                let wheel = self.shell.settings.vr.steering == omc_rules::vr::settings::VrSteering::Wheel;
+                omc_rules::vr::controls::xr_drive_input(&xf.hands, &mut self.vr.drive_mem, wheel);
             } else {
                 let wheel = self.shell.settings.vr.steering == omc_rules::vr::settings::VrSteering::Wheel;
                 xr_drive = omc_rules::vr::controls::xr_drive_input(&xf.hands, &mut self.vr.drive_mem, wheel);
@@ -1529,7 +1509,7 @@ impl App {
                     self.caption_show(self.t(next.name()), 2.0);
                 }
                 if xr_drive.actions.pause {
-                    self.vr_open_pause();
+                    self.set_paused(true);
                 }
                 if xr_drive.actions.horn {
                     self.audio.horn(player_pos);
@@ -1545,7 +1525,14 @@ impl App {
                 }
             }
         }
+        // Leave VR pressed on the pane (A on the pause menu's button): this frame is the window's.
+        if xr_frame.is_some() && !self.run.as_ref().is_some_and(|r| r.renderer.xr_active()) {
+            xr_frame = None;
+        }
         let vr_active = xr_frame.is_some();
+        // In the headset the race's own egui (the pause menu, GOLD's prompt) and the panels hang on the pane, as the
+        // window shows them, the race's HUD on its boards instead.
+        let pane_up = vr_active && self.pane_up();
 
         self.pads.update();
         self.pause_pad_frame(&buttons);
@@ -1577,7 +1564,7 @@ impl App {
         };
         let held = self.keyboard.sample();
         let mut drive = drive_input(held, pad_sample, ps.steering);
-        if vr_active && self.vr.menu_kind == crate::vr::VrMenuKind::None {
+        if vr_active && !pane_up {
             if xr_drive.actions.helicopter {
                 drive.helicopter = true;
             }
@@ -2305,7 +2292,7 @@ impl App {
         run.renderer.draw_offscreen = self.args.hidden() || (self.args.shot.is_some() && self.args.bench.is_some_and(|secs| since_first >= settle + secs));
         // The panels' egui pass, drawn over the HUD; their actions are the screen flow's.
         let (pause_menu, prompt, strings) = (&mut self.pause_menu, &mut self.prompt, self.shell.strings());
-        let show_pause = !vr_active && self.paused && self.replay.is_none() && !self.shell.console.is_open();
+        let show_pause = self.paused && self.replay.is_none() && !self.shell.console.is_open();
         let mut picked = None;
         let mut load_sit = None;
         // race.js `loop`: the FPS counter follows the Options at once and takes every drawn frame's time.
@@ -2316,12 +2303,18 @@ impl App {
             // The process clock, as performance.now(): it never goes back between races.
             ui.fps.update(self.counted_dt, (began - self.launched).as_secs_f64() * 1000.0);
             ui.race_frame = true;
+            // In the headset, Options' Headset tab moves the seat of the truck driven.
+            let seat_truck = vr_active.then_some(&self.vr.truck_file);
+            if ui.vr_seat_truck.as_ref() != seat_truck {
+                ui.vr_seat_truck = seat_truck.cloned();
+            }
         }
         let (chat, net) = (&mut self.chat, self.net.as_ref().map(|n| n.net.clone()));
         let mut chat_settings = self.shell.settings.clone();
         let chat_strings = self.shell.strings();
         let chat_t = |tag: &str, args: &[String]| chat_strings.t(tag, &args.iter().map(String::as_str).collect::<Vec<_>>());
-        let actions = self.shell.frame_with(&run.window, &mut run.renderer, &mut self.pads, &hud, |ctx| {
+        let no_hud = omc_render::hud::Hud::default();
+        let actions = self.shell.frame_with(&run.window, &mut run.renderer, &mut self.pads, if vr_active { &no_hud } else { &hud }, |ctx| {
             if let Some(c) = chat.as_mut() {
                 c.ui(ctx, net.as_ref().map(|n| n.borrow()).as_deref(), &mut chat_settings, &chat_t);
             }
@@ -2522,17 +2515,17 @@ impl App {
                 let units_kph = self.shell.settings.units == omc_rules::settings::Units::Kph;
                 self.vr.hud.update_gauges(speed_mph, units_kph, wt.map_or(0.0, |t| t.rpm), wt.map_or(3, |t| t.gear));
             }
-            let menu_open = self.vr.menu.is_some();
-            let mut boards = self.vr.hud.boards(
-                self.shell.settings.vr.hud && !menu_open,
-                !menu_open,
-                self.shell.settings.vr.hud && show_flat_gauges && !menu_open,
+            self.vr.hud.collect();
+            // The pane over the race hides the HUD's boards, as the pause menu dims the window's HUD.
+            let boards = self.vr.hud.boards(
+                self.shell.settings.vr.hud && !pane_up,
+                !pane_up,
+                self.shell.settings.vr.hud && show_flat_gauges && !pane_up,
             );
-            if menu_open {
-                if let Some(mb) = self.vr.menu_board.board() {
-                    boards.push(mb);
-                }
-            }
+            let pane = pane_up.then(|| {
+                run.renderer.draw_panels_pane(&no_hud);
+                crate::vr_pane::pane([size.0, size.1], &[])
+            });
             let xr_in = omc_render::xr::XrRenderInput {
                 seat_pos_scene: seat.seat_pos_scene,
                 seat_quat: seat.seat_quat,
@@ -2541,8 +2534,9 @@ impl App {
                 idle_stage: false,
                 cab: vr_cab,
                 boards: &boards,
-                beams: if menu_open { &self.vr.beams } else { &[] },
-                hit_dot_m: if menu_open { self.vr.hit_dot_m } else { None },
+                beams: if pane_up { &self.vr.beams } else { &[] },
+                hit_dot_m: if pane_up { self.vr.hit_dot_m } else { None },
+                pane: pane.as_ref(),
             };
             run.renderer.render_xr(&input, &xr_in)
         } else {
@@ -2578,6 +2572,7 @@ impl App {
                 steps: r.frame.steps,
                 tick_ms: r.frame.tick_ms,
                 draw_calls: stats.draw_calls,
+                headset_wait_ms,
                 idle: self.paused || self.frozen || stats.skipped || stats.offscreen,
             });
         }
@@ -3486,6 +3481,7 @@ impl App {
             results: self.watched_over,
             leave: self.can_leave() && !self.leave_used,
             fly_by: self.fly_by(),
+            vr: self.run.as_ref().is_some_and(|r| r.renderer.xr_active()),
         }
     }
 
@@ -3563,6 +3559,13 @@ impl App {
                 if self.left_race && !self.watching {
                     self.start_watching();
                 }
+            }
+            // The race stays paused, now on the window (`race_follows_headset`).
+            P::LeaveVr => {
+                if let Some(r) = self.run.as_mut() {
+                    r.renderer.leave_xr();
+                }
+                self.race_follows_headset();
             }
             P::EndRace => self.exit(RaceExit::Leave),
         }
@@ -3765,6 +3768,80 @@ impl App {
         d.checkpoint = me.map(|(t, _, _)| (t.checkpoint + 1, self.checkpoints));
     }
 
+    /// In the headset, whether the race's pane is up: the pause menu, a panel (Options, the console), GOLD's prompt or the
+    /// chat box over the race, where the window shows them. OMC's own, where OpenMTM2 shows boards of its own
+    /// (`src/game/vr/vr-menus.js`): docs/PARITY.md.
+    fn pane_up(&self) -> bool {
+        self.replay.is_none() && (self.paused || self.shell.blocks_game_input() || self.prompt.is_some() || self.chat.as_ref().is_some_and(|c| c.typing))
+    }
+
+    /// The controllers on the race's pane (`crate::vr_pane`): a laser is the mouse on the panels and the pause menu, A
+    /// presses the pause menu's button with the focus and B resumes (as the pad's do: `pause_pad_frame`), a thumbstick
+    /// click recenters.
+    fn race_pane_input(&mut self, xf: &omc_render::xr::XrFrameState, buttons: &crate::pause_menu::PauseButtons) {
+        let Some(run) = self.run.as_ref() else { return };
+        let (w, h) = run.renderer.size();
+        let p = self.pane_lasers.step(xf, &crate::vr_pane::pane([w, h], &[]), [w, h]);
+        let button = if p.pressed { Some(true) } else if p.released { Some(false) } else { None };
+        self.shell.laser(&run.window, p.pointer, button, p.wheel);
+        self.vr.beams = p.beams;
+        self.vr.hit_dot_m = p.dot;
+        if p.recenter {
+            self.vr.calibrated = false;
+            self.caption_show(self.t("View recentred"), 2.0);
+        }
+        let menu = self.paused && !self.shell.blocks_game_input() && self.prompt.is_none();
+        if menu && p.accept {
+            if let Some(a) = self.pause_menu.key("Enter", buttons) {
+                self.pause_action(a);
+            }
+        } else if menu && p.back {
+            self.set_paused(false);
+        }
+    }
+
+    /// A headset entered or left mid-race (OMC only: OpenMTM2's WebGPU materials follow whatever they draw into, and the
+    /// browser switches at once). The race's GPU side is built for one picture, the window's or the eyes', so it is
+    /// loaded again for the one drawn now from what `attach` kept, the race held meanwhile (a network race is not held).
+    /// Its tire tracks start afresh; the dents are sent again.
+    fn race_follows_headset(&mut self) {
+        if !self.run.as_ref().is_some_and(|r| r.renderer.drawn_for_other_picture()) {
+            return;
+        }
+        let hold = !self.paused && self.net.is_none() && !self.fly_by();
+        // Nothing kept (no headset could be switched to as the race began): the renderer lets the world go instead.
+        let (Some(run), Some(mut load)) = (self.run.as_mut(), self.kept_load.take()) else { return };
+        if hold {
+            run.sim.send(SimCommand::Pause(true));
+        }
+        load.trucks = std::mem::take(&mut self.truck_models);
+        run.renderer.begin_race_load(load);
+        if let Some(mut back) = run.renderer.finish_race_load() {
+            self.truck_models = std::mem::take(&mut back.trucks);
+            self.kept_load = Some(back);
+        }
+        // The race's look since it loaded: the weather's sky art and lit lamps (`set_weather`), the dented bodies, the
+        // headset's stock cockpit panels.
+        if self.weather != self.load_weather {
+            if let Some((vfs, source)) = self.sky_source.as_ref() {
+                if let Some(t) = omc_assets::track::weather_sky(vfs, source, self.weather) {
+                    let sky = omc_render::Sky { width: t.width, height: t.height, cap_color: crate::track_scene::sky_cap(t.width, t.height, &t.rgba), rgba: t.rgba, flat: None };
+                    run.renderer.set_sky(&sky);
+                }
+            }
+        }
+        run.renderer.light_weather(self.weather);
+        self.bodies_lent = true;
+        if run.renderer.xr_active() {
+            if let Some(art) = self.race_hud.race.art.cockpit.as_ref() {
+                run.renderer.xr_set_stock_panels(&crate::vr::build_stock_panels(art));
+            }
+        }
+        if hold {
+            run.sim.send(SimCommand::Pause(false));
+        }
+    }
+
     /// After the panels' pass: their actions, the pause menu's pick, the prompt's answer and the console's requests.
     fn after_panels(&mut self, actions: Vec<omc_ui::panels::PanelAction>, picked: Option<crate::pause_menu::PauseAction>, load_sit: Option<Option<String>>) {
         // The jukebox dialog's buttons, and what it shows next frame (`menu_sound`).
@@ -3783,7 +3860,7 @@ impl App {
                     if let Some(r) = self.run.as_mut() {
                         if r.renderer.xr_active() {
                             r.renderer.leave_xr();
-                            self.vr.close_menu();
+                            self.vr.drop_lasers();
                         } else if self.args.vr_mock {
                             r.renderer.enter_mock_xr(scale);
                             if let Some(art) = self.race_hud.race.art.cockpit.as_ref() {
@@ -3802,6 +3879,7 @@ impl App {
                             self.flash(self.t("Enter VR from the menus before starting a race."));
                         }
                     }
+                    self.race_follows_headset();
                 }
                 _ => {}
             }

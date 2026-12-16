@@ -23,6 +23,7 @@ use omc_rules::settings::*;
 use omc_rules::sky::CLOUD_QUALITY_NAMES;
 use omc_rules::strings::{loc_name, Strings};
 use omc_rules::visuals::VISUAL_OPTIONS;
+use omc_rules::vr::seat::{SEAT_LIMIT_FT, SEAT_STEP_FT};
 use omc_rules::vr::settings::{CabStyle, ViewDistance, VrSteering, VrView, CAB_STYLES, FOVEATION_CHOICES, RENDER_SCALE_CHOICES, VIEW_DISTANCES, VR_VIEWS};
 use serde_json::Value;
 use std::collections::HashMap;
@@ -574,6 +575,23 @@ impl OptionsPanel {
         let dists: Vec<(ViewDistance, String)> = VIEW_DISTANCES.iter().map(|v| (v.id, t.s(v.name))).collect();
         choose(ui, "opt-vr-dist", &t.s("View distance"), &mut vr.view_distance, &dists, None);
         muted(ui, &scale_note);
+        // Racing in the headset: the seat of the truck being driven (the VR Options board's rows, `vr-menus.js`).
+        if let Some(truck) = host.vr_seat_truck() {
+            heading(ui, &t.s("Seat"));
+            let mut seat = vr.seat_offset_for(&truck);
+            let feet = |v: f64| format!("{v:+.2} ft");
+            let mut moved = false;
+            for (axis, label) in [(2, "Seat forward"), (1, "Seat height"), (0, "Seat sideways")] {
+                let limit = SEAT_LIMIT_FT[axis];
+                moved |= slider(ui, &t.s(label), &mut seat[axis], -limit, limit, SEAT_STEP_FT, &feet, None);
+            }
+            if moved {
+                vr.set_seat_offset(&truck, seat);
+            }
+            if button(ui, &t.s("Reset seat"), None).clicked() {
+                vr.set_seat_offset(&truck, [0.0; 3]);
+            }
+        }
         if host.vr_available() {
             ui.add_space(6.0);
             let label = if host.vr_active() { t.s("Leave VR") } else { t.s("Enter VR") };

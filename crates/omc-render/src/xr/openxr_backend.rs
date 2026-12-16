@@ -369,7 +369,9 @@ fn wrap_vk_image(device: &wgpu::Device, raw_img: openxr::sys::platform::VkImage,
             .expect("OpenXR requires Vulkan wgpu device")
             .texture_from_raw(vk_img, &hal_desc, Some(Box::new(|| {})), wgpu_hal::vulkan::TextureMemory::External)
     };
-    unsafe { device.create_texture_from_hal::<wgpu_hal::api::Vulkan>(hal_tex, &wgpu_desc, wgpu::TextureUses::COPY_DST) }
+    // SAFETY: a colour swapchain image is in VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL whenever the application holds it
+    // (XR_KHR_vulkan_enable), and `copy_to_swapchains` hands each back in that layout.
+    unsafe { device.create_texture_from_hal::<wgpu_hal::api::Vulkan>(hal_tex, &wgpu_desc, wgpu::TextureUses::COLOR_TARGET) }
 }
 
 fn make_eye_targets(
@@ -781,14 +783,20 @@ impl OpenXrHost {
                 };
             }
         };
-        let _ = self.frame_stream.begin();
+        // The runtime may use the game's queue here (`queue_gate`).
+        let _ = {
+            let _queue = crate::queue_gate::hold();
+            self.frame_stream.begin()
+        };
         self.last_frame_state = Some(fs);
 
         let mut eyes = [XrEyePose::default(); 2];
         let mut head_pos_m = [0.0f32; 3];
         let mut head_quat = [0.0f32, 0.0, 0.0, 1.0];
-        if let Ok((_, views)) = self.session.locate_views(VIEW_TYPE, fs.predicted_display_time, &self.stage) {
+        let mut tracked = false;
+        if let Ok((flags, views)) = self.session.locate_views(VIEW_TYPE, fs.predicted_display_time, &self.stage) {
             if views.len() >= 2 {
+                tracked = flags.contains(xr::ViewStateFlags::ORIENTATION_VALID);
                 for i in 0..2 {
                     let v = views[i];
                     eyes[i] = XrEyePose {
@@ -815,6 +823,7 @@ impl OpenXrHost {
             if loc.location_flags.contains(xr::SpaceLocationFlags::POSITION_VALID | xr::SpaceLocationFlags::ORIENTATION_VALID) {
                 head_pos_m = [loc.pose.position.x, loc.pose.position.y, loc.pose.position.z];
                 head_quat = [loc.pose.orientation.x, loc.pose.orientation.y, loc.pose.orientation.z, loc.pose.orientation.w];
+                tracked = true;
             }
         }
         let hands = self.read_hands(fs.predicted_display_time, cal);
@@ -825,6 +834,7 @@ impl OpenXrHost {
             eyes,
             hands,
             should_render: fs.should_render,
+            tracked,
             recentered,
             session_running: true,
             session_exited: self.session_exited,
@@ -832,14 +842,36 @@ impl OpenXrHost {
         }
     }
 
-    /// Acquires both eye swapchain images and returns the owned render target views for each eye:
-    /// `(color_view, resolve_view, gamma_view, resolve_gamma, depth_view, size)`.
-    pub(crate) fn acquire_eyes(&mut self) -> Option<[crate::xr::EyeViews<'_>; 2]> {
+    /// Acquires and waits for both eyes' swapchain images, only inside a frame the runtime began and asked to be drawn
+    /// (`xrBeginFrame`, `shouldRender`): `end_frame` releases them, and needs that frame. Acquired outside one (before
+    /// the session runs, or after `xrWaitFrame` failed) they were never released, and each eye's swapchain went on
+    /// handing the compositor images out of step with the ones drawn. False when there is nothing to draw, or an image
+    /// could not be had; `end_frame` then releases those acquired.
+    pub fn acquire(&mut self) -> bool {
+        if !self.last_frame_state.as_ref().is_some_and(|fs| fs.should_render) {
+            return false;
+        }
         for sc in &mut self.swapchains {
-            let idx = sc.handle.acquire_image().ok()?;
-            sc.handle.wait_image(xr::Duration::INFINITE).ok()?;
+            if sc.acquired.is_some() {
+                continue;
+            }
+            let Ok(idx) = ({
+                let _queue = crate::queue_gate::hold();
+                sc.handle.acquire_image()
+            }) else {
+                return false;
+            };
+            // An image is released only once waited for: one that cannot be is a lost session, which ends the headset.
+            if sc.handle.wait_image(xr::Duration::INFINITE).is_err() {
+                return false;
+            }
             sc.acquired = Some(idx);
         }
+        true
+    }
+
+    /// The eyes' render targets, drawn and then copied into the images `acquire` acquired.
+    pub(crate) fn eye_targets(&self) -> [crate::xr::EyeViews<'_>; 2] {
         let [left, right] = &self.swapchains;
         fn eye_ref(sc: &EyeSwapchain) -> crate::xr::EyeViews<'_> {
             match &sc.msaa_view {
@@ -861,10 +893,11 @@ impl OpenXrHost {
                 },
             }
         }
-        Some([eye_ref(left), eye_ref(right)])
+        [eye_ref(left), eye_ref(right)]
     }
 
-    /// Copies both resolved eye textures into the acquired OpenXR swapchain images.
+    /// Copies both resolved eye textures into the acquired OpenXR swapchain images, and leaves those in the layout
+    /// OpenXR takes a released image in (colour attachment, XR_KHR_vulkan_enable).
     pub fn copy_to_swapchains(&self, encoder: &mut wgpu::CommandEncoder) {
         for sc in &self.swapchains {
             let Some(idx) = sc.acquired else { continue };
@@ -874,6 +907,7 @@ impl OpenXrHost {
                 wgpu::TexelCopyTextureInfo { texture: dst, mip_level: 0, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All },
                 wgpu::Extent3d { width: sc.size[0], height: sc.size[1], depth_or_array_layers: 1 },
             );
+            encoder.transition_resources(std::iter::empty(), std::iter::once(wgpu::TextureTransition { texture: dst, selector: None, state: wgpu::TextureUses::COLOR_TARGET }));
         }
     }
 
@@ -884,12 +918,13 @@ impl OpenXrHost {
 
     /// Releases acquired swapchain images and submits the stereo projection layer to the OpenXR runtime.
     pub fn end_frame(&mut self, submitted_eyes: bool) {
-        let Some(fs) = self.last_frame_state.take() else { return };
         for sc in &mut self.swapchains {
             if sc.acquired.take().is_some() {
+                let _queue = crate::queue_gate::hold();
                 let _ = sc.handle.release_image();
             }
         }
+        let Some(fs) = self.last_frame_state.take() else { return };
         if submitted_eyes && fs.should_render && self.last_views.len() >= 2 {
             let proj_views: Vec<xr::CompositionLayerProjectionView<xr::Vulkan>> = (0..2)
                 .map(|i| {
@@ -909,8 +944,10 @@ impl OpenXrHost {
                 })
                 .collect();
             let layer = xr::CompositionLayerProjection::new().space(&self.stage).views(&proj_views);
+            let _queue = crate::queue_gate::hold();
             let _ = self.frame_stream.end(fs.predicted_display_time, xr::EnvironmentBlendMode::OPAQUE, &[&layer]);
         } else {
+            let _queue = crate::queue_gate::hold();
             let _ = self.frame_stream.end(fs.predicted_display_time, xr::EnvironmentBlendMode::OPAQUE, &[]);
         }
     }

@@ -114,6 +114,11 @@ pub trait PanelHost {
     fn vr_active(&self) -> bool {
         false
     }
+    /// Racing in the headset, the truck file whose seat the Headset tab moves (OpenMTM2's VR Options board,
+    /// `src/game/vr/vr-menus.js`, moves the seat of the truck being driven).
+    fn vr_seat_truck(&self) -> Option<String> {
+        None
+    }
     /// Whether the graphics card traces rays (OpenMetalCrush's ray tracing, docs/RAY_TRACING.md): its switches are greyed
     /// out without.
     fn ray_tracing_available(&self) -> bool {

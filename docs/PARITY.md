@@ -332,6 +332,57 @@ picture is OpenMTM2's. See `docs/WATER.md`.
 Code: `omc_rules::caustics`, `omc_render::water_surface` (`SurfaceInputs::realistic`), `shaders/water_real.wgsl`,
 `water_bed.wgsl` (`WATER_BED_REAL`); Options' Realistic water row in `omc_ui::panels::options`.
 
+## OMC's own: the menus on a pane in the headset
+
+Not in OpenMTM2 (user 2026-12-12, 2026-12-13). In OpenMTM2's headset the menus stay on the flat screen. Between races
+the player gets a VR Lobby board of its own (`src/game/vr/vr-lobby.js`, `lobby.js`), and after a race a Winner's
+Circle board (OpenMTM2 `docs/VR.md`, "Menus" and "Between races"). Loading, the pause and the VR options are boards of
+their own as well (`src/game/vr/vr-menus.js`). In OMC the game's own menus hang in the headset instead. The screens,
+the loading screen and the panels (Options, the POD manager, the dialogs) are on a pane 1 m high, 1.6 m ahead of the
+calibrated head, over the idle stage's grid. It is the picture the window shows on the desktop. See `docs/VR.md`, "The
+menus' pane".
+
+- Each truck preview is a window in the pane with the preview's world behind it, seen in depth with both eyes. That
+  covers Driver Check-in's and the Garage's truck, Race Select's track, and the Winner's Circle's crowned winner and
+  second place. The world is scaled down so the subject fills the window as on the desktop, and the head can look
+  around it. The Winner's Circle's second place, a still drawn once on the desktop, is live there as well.
+- Either controller's laser is the mouse: it points, and its trigger clicks and drags. The thumbstick scrolls as the
+  wheel, A or X is the menus' Accept and B or Y their Back. A thumbstick click recenters. The keyboard and a gamepad
+  work on the menus as on the desktop.
+- The race's pause menu, Options, the console, GOLD's prompt and the chat box are on the same pane over the race, in
+  front of the seat with the race behind them. While it is up nothing drives, the HUD's boards are hidden, and the
+  lasers point. A trigger or button still held from driving does nothing on it until let go. A presses the pause
+  menu's button with the focus and B resumes, as a gamepad's do. The pause menu there has Leave VR, which leaves the
+  headset with the race still paused, and no Instant replay, whose film is drawn for the window only.
+- Options' Headset tab, racing in the headset, has the VR Options board's seat rows for the truck being driven: Seat
+  forward, Seat height, Seat sideways (`SEAT_LIMIT_FT`, steps of `SEAT_STEP_FT`) and Reset seat. The board's other rows
+  were already the tab's.
+- egui is drawn larger in the headset (`vr_pane::pane_zoom`): the pane is at most 720 points tall, so the panels read
+  as well there as on a monitor.
+- Gone from the headset: the VR Lobby, the Winner's Circle, Loading, VR Pause and VR Options boards. The Recentre
+  view row is the thumbstick click and the Recenter key; the View row is Options' View and the camera key.
+- The start videos (and any other menu video) do not play in the headset: they end at once and the menu music
+  starts.
+- Leaving or entering the headset in the menus reloads the screen's preview for the new view. Doing it mid-race loads
+  the race's graphics again for the other picture (the eyes and the window take different pipelines and targets):
+  the race holds still for that moment, and the tire tracks laid so far are gone. The race keeps its track's scene
+  for this while a headset can be entered or left (`App::kept_load`, `race_follows_headset`).
+
+Code: `crates/openmetalcrush/src/vr_pane.rs` (the pane and the lasers), `menu_preview.rs` (the windows),
+`screens.rs` (`vr_pane_input`, `vr_pane_draw`), `app.rs` (`pane_up`, `race_pane_input`, `race_follows_headset`),
+`pause_menu.rs` (Leave VR); `omc_render::xr::XrPane`, `xr/overlay.rs` (the pane's pictures and the windows' depth
+mask), `renderer_xr.rs` (`draw_menu_pane`, `draw_panels_pane`, the windows' passes). OpenMTM2's lobby and board rules
+are still in `omc_rules::vr::lobby` and `omc_rules::vr::menu` (with `controls::xr_menu_input`), unused.
+
+## OMC's own: the headset's HUD boards painted on a thread
+
+OpenMTM2 draws its VR HUD boards from the flat race's canvases (`src/render/xr/vr-hud.js`). OMC paints them on the CPU
+(`vr::RgbaCanvas`), which took up to 7 ms a board in a debug build, on the frame: enough to miss a headset's frame
+(user 2026-12-13, "stutters really badly throughout VR"). A board is now painted on a thread of its own
+(`vr::HudPainter`), the newest text winning, and shown when done. The hitch log (`logs/hitches.txt`) records a headset
+frame that came twice as late as usual and at least 20 ms after the one before, and how long the runtime held it in
+`xrWaitFrame`.
+
 ## Gaps closed in the tracked release
 
 - **Ploughed snow and the hollows a crash leaves (render/tire-tracks.js, tire-effects.js `pressBody`):** done. A rut
