@@ -7,7 +7,9 @@
 //! - With automatic shifting, braking while stopped or rolling backwards selects Reverse and the brake key then
 //!   drives; accelerating in Reverse selects first gear again. In a drag race this waits until the truck has passed
 //!   more than 3 course segments.
-//! - Local fix: manual shifting also ramps throttle down when the accelerator is released.
+//! - Without automatic shifting the game leaves the throttle where it is when the accelerator is released (only braking
+//!   clears it). Not kept (OpenMetalCrush PR, och-dx, 2026-12-14): the throttle falls on release with manual shifting
+//!   too, as it does in automatic.
 //! - Steering keeps the shaped angle s. Each frame the linear angle 0.45 · (|s| / 0.45)^(1/e) is recovered with the
 //!   previous exponent, moved by dt′ while a turn key is held (and back towards 0 at 4 × dt′ when not), clamped to
 //!   ±0.45, and shaped again: s = sign · 0.45 · (|lin| / 0.45)^e, e = (1 + 0.25 · response) · clamp(|v_fwd| · 0.025,

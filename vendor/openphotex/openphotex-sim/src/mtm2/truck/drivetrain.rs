@@ -118,8 +118,9 @@ pub struct GearboxContext {
 }
 
 /// The gearbox step (0x477520). Automatic: up above 7000 rpm from first or second, down below 3500 rpm from second
-/// or third; requests are ignored. Manual: forward, Neutral and Reverse may be selected at any speed.
-/// Park requires a stopped truck. Park holds both brakes on. With `auto_override` (optional handling, not the
+/// or third; requests are ignored. Manual: up to third, and down to any gear at any speed but Park, which only a stopped
+/// truck (under 0.1 ft/s either way) takes (OpenMetalCrush PR, och-dx, 2026-12-14; the game's own takes Neutral and
+/// Reverse only when not rolling forward). Park holds both brakes on. With `auto_override` (optional handling, not the
 /// game's) a request in automatic is taken as the manual box would, then the gear holds (`shift_hold`) until the
 /// engine reaches its redline (up) or falls under the downshift rpm (down).
 pub fn step_gearbox(b: &mut ControlState, ctx: &GearboxContext) {
@@ -141,6 +142,7 @@ pub fn step_gearbox(b: &mut ControlState, ctx: &GearboxContext) {
         rpm < ENGINE.downshift_rpm && b.gear >= gear::SECOND
     } else {
         b.shift_request < 0 && if ctx.auto_shift {
+            // A request in automatic keeps the game's rule.
             b.gear > gear::FIRST || (b.gear > gear::PARK && ctx.forward_speed <= 0.0)
         } else {
             let next = if ctx.drag_staging && b.gear == gear::NEUTRAL { gear::PARK } else { b.gear - 1 };

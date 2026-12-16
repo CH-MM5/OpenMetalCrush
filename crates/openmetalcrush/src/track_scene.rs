@@ -1483,7 +1483,7 @@ mod collision_overlay_tests {
             let shape = create_level_box(&src, None).unwrap();
             let sim = TrackSim { boxes: vec![b], ..Default::default() };
             let m = collision_boxes(&sim)[0].matrix;
-            for (axis, col) in m[..12].chunks_exact(4).enumerate() {
+            for (axis, col) in m[..12].as_chunks::<4>().0.iter().enumerate() {
                 let span = col[0].hypot(col[1]).hypot(col[2]);
                 assert!((span - 2.0 * shape.half[axis] as f32).abs() < 1e-5, "{size:?} axis {axis} span {span}");
             }

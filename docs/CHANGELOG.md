@@ -16,6 +16,10 @@
   row under it), and the wheel over the list also zoomed the garage under it. The bar now works as the other drop-downs'
   do (pressed, held and dragged, a press off the thumb jumps there), and the wheel over any open drop-down's list
   scrolls that list alone (`UiState::popup_list`).
+- **Merged** Phomias's chase camera fix (#17: turns on the shortest arc after several revolutions) and GOLD mode fix
+  (#16: SIT boxes and ramps drawn and seen with the simulation's axes, so driver names stay shown beside a turned post).
+- **OpenPhotex d5358da**: och-dx's manual shifting (2377133) is now OpenPhotex's own, so the vendored copy has no
+  local change and OpenMTM2 shifts the same.
 - **Small fixes from the tester (2026-12-15):** the Winner's Circle's Hall of Fame note no longer lies over the buttons
   (the modern table is shortened to make room); the watermark is 30% smaller, so it clears the tachometer; the gear strip
   is 20% smaller with its gears 20% closer; the timing board's times are set from the left edge of an all-zero time
