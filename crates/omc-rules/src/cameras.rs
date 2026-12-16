@@ -338,9 +338,10 @@ pub fn truck_slope(matrix: &[f64; 9], yaw: f64, facing: f64) -> f64 {
 /// How far short of something solid the camera stops (game/mesh-ground.js `VIEW_MARGIN_FT`).
 pub const VIEW_MARGIN_FT: f64 = 1.5;
 
-/// The shortest signed turn from `from` to `to`, radians (JavaScript's `%` keeps the dividend's sign, as Rust's).
+/// The shortest signed turn in radians. Unlike cameras.js's signed remainder, Euclidean
+/// remainder keeps the turn in [-π, π) even after the camera accumulates several revolutions.
 fn turn_between(from: f64, to: f64) -> f64 {
-    ((to - from + PI * 3.0) % (PI * 2.0)) - PI
+    (to - from + PI).rem_euclid(2.0 * PI) - PI
 }
 
 /// A placed camera: where it is, the point it looks at, and the Inertia or special views' zoom factor.
@@ -845,6 +846,19 @@ mod tests {
         assert!(at(7)[0] > 20.0);
         assert!(at(5)[2] > 20.0, "front is ahead of it");
         assert!(at(8)[1] > at(1)[1], "Big Rear is tilted up more");
+    }
+
+    #[test]
+    fn chase_far_takes_the_short_turn_after_multiple_revolutions() {
+        for mode in [2, 14] {
+            for sign in [1.0, -1.0] {
+                let heading = sign * 716_f64.to_radians();
+                let mut cam = ChaseCamera { heading: Some(heading), ..ChaseCamera::new() };
+                cam.update(mode, [0.0; 3], sign * 1_f64.to_radians(), &flat, 1.0 / 60.0, &plain());
+                // At 4 per second the first frame closes 1/15 of the five-degree gap.
+                near((cam.heading.unwrap() - heading).to_degrees(), sign * 5.0 / 15.0, 1e-9);
+            }
+        }
     }
 
     #[test]

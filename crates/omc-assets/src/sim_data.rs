@@ -21,6 +21,12 @@ pub struct Straight {
     pub track_width_ft: f64,
 }
 
+/// Convert a SIT box or ramp from file order to the local axes used by create_level_box
+/// and create_ramp. Model bounds already use XYZ.
+pub fn sit_size_xyz([length, width, height]: [f64; 3]) -> [f64; 3] {
+    [width, height, length]
+}
+
 /// A solid level box (MTM2_PHYSICS.md 14.15), sized by its model's bounds when it has one.
 #[derive(Clone, Debug, PartialEq, Default)]
 pub struct CollisionBox {
