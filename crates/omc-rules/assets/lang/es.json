@@ -7092,6 +7092,22 @@
   "text": "OMTM2: los pilotos de la computadora de OpenMTM2, que zigzaguean menos, corrigen derrapes, esquivan objetos, retroceden cuando se atascan y toman otro recorrido cuando se les corta el paso. Igual que la física: los pilotos del modelo de física de la carrera, los de MTM2 con CART Precision Racing. MTM2 y MTM1: solo el piloto automático de cada juego, como conducían en 1998 y 1996. EVO: los pilotos de 4x4 Evolution sobre sus líneas de carrera. Desde la próxima carrera"
  },
  {
+  "tag": "Helicopter response",
+  "text": "Respuesta del helicóptero"
+ },
+ {
+  "tag": "Fast (7 s)",
+  "text": "Rápida (7 s)"
+ },
+ {
+  "tag": "Classic (15 s)",
+  "text": "Clásica (15 s)"
+ },
+ {
+  "tag": "Fast takes 1.5 seconds to arrive and 5.5 seconds to carry the truck. Classic takes 5 seconds to arrive and 10 seconds to carry it. Both follow the same route.",
+  "text": "En el modo rápido, el helicóptero tarda 1,5 segundos en llegar y 5,5 segundos en trasladar el camión. En el modo clásico tarda 5 segundos en llegar y 10 segundos en trasladarlo. Ambos siguen la misma ruta."
+ },
+ {
   "tag": "Helicopter to the last checkpoint",
   "text": "Helicóptero al último punto de control"
  },

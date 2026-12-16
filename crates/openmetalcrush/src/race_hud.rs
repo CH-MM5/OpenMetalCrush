@@ -1093,7 +1093,7 @@ fn camera_space(cam: &CameraInput) -> impl Fn([f64; 3]) -> [f64; 3] + '_ {
 }
 
 /// OMC-only diagnostic. Draw through scenery so a drop below a bridge stays visible.
-pub fn heli_line(hud: &mut Hud, size: [f64; 2], cam: &CameraInput, path: &[[f64; 3]]) {
+pub fn heli_path(hud: &mut Hud, size: [f64; 2], cam: &CameraInput, path: &[[f64; 3]]) {
     const NEAR: f64 = 0.5;
     let view = camera_space(cam);
     // Clip before dividing by depth, including when the camera sits inside the truck.
@@ -1380,13 +1380,13 @@ fn results(hud: &mut Hud, r: &RaceView, names: &[String]) {
 #[cfg(test)]
 mod tests {
     #[test]
-    fn heliline_projects_the_drop_and_clips_behind_the_camera() {
+    fn helipath_projects_the_drop_and_clips_behind_the_camera() {
         use super::*;
         use omc_render::HudShape;
         let cam = CameraInput { position: [0.0; 3], forward: [0.0, 0.0, 1.0], up: [0.0, 1.0, 0.0], fov_deg: 90.0 };
         let draw = |from, to| {
             let mut hud = Hud::default();
-            heli_line(&mut hud, [800.0, 600.0], &cam, &[from, to]);
+            heli_path(&mut hud, [800.0, 600.0], &cam, &[from, to]);
             hud.shapes
         };
         let truck = [0.0, 0.0, 10.0];
@@ -1400,7 +1400,7 @@ mod tests {
 
         let mut hud = Hud::default();
         let path = [truck, [0.0, 2.0, 10.0], [5.0, 2.0, 10.0], [5.0, -2.0, 10.0]];
-        heli_line(&mut hud, [800.0, 600.0], &cam, &path);
+        heli_path(&mut hud, [800.0, 600.0], &cam, &path);
         assert_eq!(hud.shapes.len(), 4);
         assert!(matches!(&hud.shapes[1], HudShape::Path { points, .. } if points.len() == 4));
         assert!(matches!(hud.shapes[3], HudShape::Ring { centre: [550.0, 360.0], .. }));

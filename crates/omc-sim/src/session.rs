@@ -36,7 +36,7 @@ use crate::drag_race::{
 };
 use crate::heli_flight::{
     course_look_ahead, course_window, create_flight, depart_visual, flight_visual, nearest_course_spot, spot_on_segment, step_flight,
-    timer_visual, Exit, Flight, HeliVisual, RescuePath,
+    terrain_clearance, timer_visual, Exit, Flight, HeliVisual, RescuePath, CLEARANCE_FT, CRUISE_FT,
 };
 use crate::init::{SessionInit, TruckInit};
 use crate::mesh_ground::{create_mesh_ground, mesh_obstacles, MeshGround};
@@ -1153,6 +1153,7 @@ pub struct World {
     steer_expo: f64,
     steer_speed_sens: f64,
     checkpoint_heli: bool,
+    heli_response: omc_rules::settings::HeliResponse,
     /// Community Patch 4 beta 0.55's race rules (docs/CP4_EXE_ANALYSIS.md 24 in OpenMTM2).
     cp4_rules_055: crate::init::Cp4Rules055,
     has_extension: bool,
@@ -1431,33 +1432,24 @@ impl RescueCorridor {
         Self { centre: [a[0] + dx * 0.5, a[2] + dz * 0.5], along, half: len * 0.5, pad, world }
     }
 
-    /// Keep the padded obstacle inside the part of the arc high enough to clear it.
-    fn clear(&self, flight: &mut Flight, lo: f64, hi: f64, top: f64) {
-        let required = top + self.pad;
-        let start = flight.from_pos[1];
-        let end = flight.to_pos[1];
-        // At one third of the arc the truck has gained 8/9 of the climb. Reserve the
-        // remaining ninth so even an obstacle at pickup leaves time to travel forward.
-        let rise = (required - start.min(end)).max(0.0);
-        flight.cruise_y = flight.cruise_y.max(required + rise / 8.0);
-        if self.half == 0.0 {
+    /// Both ends of a solid span must be cleared. Taper the margin near pickup
+    /// and release so padding alone never forces a vertical leg at either end.
+    fn clear(&self, points: &mut Vec<[f64; 2]>, lo: f64, hi: f64, top: f64) {
+        let length = 2.0 * self.half;
+        if length == 0.0 {
+            points.push([0.5, top + self.pad]);
             return;
         }
-        let delay = |base: f64, distance: f64| {
-            if required <= base || distance >= self.half {
-                return 0.0;
-            }
-            // Invert the parabolic height. At this time, horizontal travel must still be
-            // within the free space. smooth(t) <= 3t² and the other delay is at most 1/3.
-            let u = 0.5 * (1.0 - ((flight.cruise_y - required) / (flight.cruise_y - base)).sqrt());
-            let t = (distance.max(0.0) / (6.0 * self.half)).sqrt();
-            ((u - 2.0 * t / 3.0) / (1.0 - t)).clamp(0.0, 1.0 / 3.0)
+        let inset = |gap: f64| {
+            let gap = gap.clamp(0.0, length);
+            (gap - self.pad).max(length.min(8.0) * 0.25) / length
         };
-        flight.lift_delay = flight.lift_delay.max(delay(start, self.half + lo - self.pad));
-        flight.descent_lead = flight.descent_lead.max(delay(end, self.half - hi - self.pad));
+        let height = top + self.pad;
+        points.push([inset(self.half + lo), height]);
+        points.push([1.0 - inset(self.half - hi), height]);
     }
 
-    fn include(&self, b: &SimBox, flight: &mut Flight) {
+    fn include(&self, b: &SimBox, points: &mut Vec<[f64; 2]>) {
         let [x, z] = self.along;
         let dx = wrap_delta(b.pos[0] - self.centre[0], self.world);
         let dz = wrap_delta(b.pos[2] - self.centre[1], self.world);
@@ -1485,15 +1477,15 @@ impl RescueCorridor {
                 }
                 let (lo, hi) = span(along);
                 if u + lo <= reach && u + hi >= -reach {
-                    self.clear(flight, u + lo, u + hi, b.pos[1] + span(up).1);
+                    self.clear(points, u + lo, u + hi, b.pos[1] + span(up).1);
                 }
             }
         } else if u.abs() <= reach + extent(along) && v.abs() <= self.pad + extent(across) {
-            self.clear(flight, u - extent(along), u + extent(along), b.pos[1] + extent(up));
+            self.clear(points, u - extent(along), u + extent(along), b.pos[1] + extent(up));
         }
     }
 
-    fn ground_clearance(&self, w: &World, flight: &mut Flight) {
+    fn ground_clearance(&self, w: &World, points: &mut Vec<[f64; 2]>) {
         let [dx, dz] = self.along;
         // Sample the terrain every eight feet. Expand by half a step so no grid cell slips between samples.
         let count = (self.half / 4.0).ceil().max(1.0) as usize;
@@ -1503,8 +1495,8 @@ impl RescueCorridor {
             let d = self.half * (2.0 * i as f64 / count as f64 - 1.0);
             let (x, z) = (self.centre[0] + d * dx, self.centre[1] + d * dz);
             let terrain = w.ground.height(x, z);
-            if terrain > flight.from_pos[1].min(flight.to_pos[1]) {
-                self.clear(flight, d - 4.0, d + 4.0, terrain);
+            if i > 0 && i < count {
+                points.push([i as f64 / count as f64, terrain + terrain_clearance(d + self.half)]);
             }
             if let Some((lo, hi)) = &w.ra {
                 let cells = |p: f64| ((p - r) / 32.0).floor() as i64..=((p + r) / 32.0).floor() as i64;
@@ -1513,7 +1505,7 @@ impl RescueCorridor {
                         let k = (row.rem_euclid(n) * n + col.rem_euclid(n)) as usize;
                         if lo[k] != hi[k] {
                             let top = w.ground_box_base_ft + f64::from(hi[k]) * w.ground_box_step_ft;
-                            self.clear(flight, d - 4.0, d + 4.0, top);
+                            self.clear(points, d - 4.0, d + 4.0, top);
                         }
                     }
                 }
@@ -1947,6 +1939,7 @@ impl Session {
             steer_expo: num(init.steer_expo, 100.0, 0.0, 100.0),
             steer_speed_sens: num(init.steer_speed_sens, 35.0, 0.0, 100.0),
             checkpoint_heli: init.checkpoint_heli,
+            heli_response: init.heli_response,
             cp4_rules_055: init.cp4_rules_055,
             has_extension: extension_payload.is_some(),
             rink_ground: crate::extensions::extension_rink_ground(extension_payload.as_ref()),
@@ -4251,18 +4244,18 @@ impl Session {
     pub fn helicopter_drop(&self) -> Option<[f64; 3]> {
         let t = self.trucks.first()?;
         if let Some(flight) = &t.flight {
-            return Some(flight.to_pos);
+            return Some(flight.path.drop);
         }
-        self.can_call_helicopter(0).then(|| self.plan_drop(0).to_pos)
+        self.can_call_helicopter(0).then(|| self.plan_drop(0).path.drop)
     }
 
     /// OMC's full preview stays locked to the original route during a rescue.
     pub fn helicopter_path(&self) -> Option<RescuePath> {
         let t = self.trucks.first()?;
         if let Some(flight) = &t.flight {
-            return Some(flight.path());
+            return Some(flight.path.clone());
         }
-        self.can_call_helicopter(0).then(|| self.plan_helicopter(0).path())
+        self.can_call_helicopter(0).then(|| self.plan_helicopter(0).path)
     }
 
     fn plan_drop(&self, i: usize) -> Flight {
@@ -4284,7 +4277,7 @@ impl Session {
             target[k] = here[k] + w.wrap_delta(target[k] - here[k]);
         }
         let mut flight = create_flight(&t.state, target, spot.1, self.heli_calls == 2);
-        let drop = &mut flight.to_pos;
+        let drop = &mut flight.path.drop;
         if let Some((lo, hi)) = &w.ra {
             let mut boxes = Vec::new();
             ground_boxes_around(lo, hi, drop[0], drop[2], &mut boxes, w.ground_box_step_ft, w.world_cells, w.ground_box_base_ft)
@@ -4310,23 +4303,28 @@ impl Session {
 
     fn plan_helicopter(&self, i: usize) -> Flight {
         let mut flight = self.plan_drop(i);
+        flight.response = self.world.heli_response;
         let w = &self.world;
         let t = &self.trucks[i];
-        let here = flight.from_pos;
-        let drop = flight.to_pos;
+        let here = flight.path.start;
+        let drop = flight.path.drop;
         // Include the truck and the rotor disc in the horizontal sweep.
         let corridor = RescueCorridor::new(here, drop, t.radius.max(11.0), w.world_ft);
-        corridor.ground_clearance(w, &mut flight);
+        // Keep a diagonal descent on open ground without climbing 30 feet for a short hop.
+        let cruise = if corridor.half == 0.0 { CRUISE_FT } else { (CLEARANCE_FT + corridor.half * 0.5).min(CRUISE_FT) };
+        let mut points = vec![[0.5, drop[1] + cruise]];
+        corridor.ground_clearance(w, &mut points);
         for (b, tree) in w.walls.iter().zip(&w.wall_tree) {
             if tree.is_none() {
-                corridor.include(b, &mut flight);
+                corridor.include(b, &mut points);
             }
         }
         for (b, meta) in self.level_boxes.iter().zip(&self.box_meta) {
             if !meta.ghost {
-                corridor.include(b, &mut flight);
+                corridor.include(b, &mut points);
             }
         }
+        flight.path.fit(points);
         flight
     }
 
@@ -6976,13 +6974,13 @@ mod heli_drop_tests {
         assert_eq!(predicted, [540.0, 100.0, 500.0]);
         assert_eq!(s.heli_calls, 0);
         s.call_helicopter(0);
-        assert_eq!(s.trucks[0].flight.as_ref().unwrap().to_pos, predicted);
+        assert_eq!(s.trucks[0].flight.as_ref().unwrap().path.drop, predicted);
         s.trucks[0].state.pos[0] += 40.0;
         assert_eq!(s.helicopter_drop(), Some(predicted));
     }
 
     #[test]
-    fn rescue_arcs_over_a_thin_model_and_matches_the_preview() {
+    fn rescue_passes_over_a_thin_model_and_matches_the_preview() {
         let mut s = rescue_session();
         s.world.course = vec![CourseSegment::Straight(CourseStraight {
             ctype: 1, cspeed_type: 0, start: [700.0, 100.0, 400.0], end: [700.0, 100.0, 600.0],
@@ -6996,22 +6994,18 @@ mod heli_drop_tests {
         s.world.walls.push(model);
         s.world.wall_tree.push(None);
         let path = s.helicopter_path().unwrap();
-        assert_eq!(s.helicopter_drop(), Some(path.point(1.0)));
-        assert_eq!(path.point(0.0), [500.0, 110.0, 500.0]);
-        assert_eq!(path.point(1.0), [700.0, 100.0, 500.0]);
-        let peak = path.point(0.5)[1];
-        assert!((208.0..235.0).contains(&peak));
-        for u in [0.25, 0.75] {
-            let [x, y, _] = path.point(u);
-            assert!(x > 500.0 && x < 700.0 && y > 110.0 && y < peak);
-        }
+        assert_eq!(s.helicopter_drop(), Some(path.drop));
+        let vertices: Vec<_> = path.vertices().collect();
+        assert_eq!(vertices[0], [500.0, 110.0, 500.0]);
+        assert_eq!(vertices.last(), Some(&[700.0, 108.0, 500.0]));
+        assert!((208.0..235.0).contains(&vertices[1][1]));
         s.call_helicopter(0);
         let mut crossed = false;
         for _ in 0..2000 {
             if s.trucks[0].flight.is_none() {
                 break;
             }
-            assert_eq!(s.helicopter_path(), Some(path));
+            assert_eq!(s.helicopter_path().as_ref(), Some(&path));
             s.fly_truck(0);
             let [x, h, _] = s.trucks[0].state.pos;
             if (588.0..=618.0).contains(&x) {
@@ -7024,30 +7018,32 @@ mod heli_drop_tests {
     }
 
     #[test]
-    fn arc_clears_obstacles_close_to_either_end_without_a_corner_at_the_crest() {
+    fn hull_clears_nearby_obstacles_without_vertical_legs() {
         let s = rescue_session();
         let mut flight = create_flight(&s.trucks[0].state, [700.0, 100.0, 500.0], 0.0, false);
-        let corridor = RescueCorridor::new(flight.from_pos, flight.to_pos, 11.0, 8192.0);
+        let corridor = RescueCorridor::new(flight.path.start, flight.path.drop, 11.0, 8192.0);
+        let mut points = Vec::new();
         for x in [520.0, 680.0] {
             let wall = create_box(&[x, 150.0, 500.0], &[2.0, 100.0, 40.0], 0.0, &[0.0; 3]);
-            corridor.include(&wall, &mut flight);
+            corridor.include(&wall, &mut points);
         }
-        let path = flight.path();
-        let mut last = 500.0;
-        for i in 0..=1000 {
-            let [x, y, _] = path.point(i as f64 / 1000.0);
-            assert!(x >= last);
-            if (508.0..=692.0).contains(&x) {
-                assert!(y >= 211.0);
-            }
-            last = x;
-        }
-        let peak = path.point(0.5);
-        for u in [0.4999, 0.5001] {
-            let p = path.point(u);
-            assert!((peak[1] - p[1]).abs() < 0.00001);
-            assert!((peak[0] - p[0]).abs() > 0.01);
-        }
+        flight.path.fit(points);
+        let path = flight.path;
+        let vertices: Vec<_> = path.vertices().collect();
+        assert_eq!(vertices.len(), 4);
+        assert!(vertices.windows(2).all(|w| w[1][0] > w[0][0]));
+        assert_eq!(vertices[1], [508.0, 211.0, 500.0]);
+        assert_eq!(vertices[2], [692.0, 211.0, 500.0]);
+    }
+
+    #[test]
+    fn upper_hull_keeps_only_supporting_corners_in_route_order() {
+        let s = rescue_session();
+        let mut path = create_flight(&s.trucks[0].state, [700.0, 100.0, 500.0], 0.0, false).path;
+        path.fit(vec![[0.75, 150.0], [0.25, 125.0], [0.5, 130.0], [0.25, 170.0], [0.5, 160.0]]);
+        assert_eq!(path.vertices().collect::<Vec<_>>(), [
+            [500.0, 110.0, 500.0], [550.0, 170.0, 500.0], [650.0, 150.0, 500.0], [700.0, 108.0, 500.0],
+        ]);
     }
 
     #[test]
