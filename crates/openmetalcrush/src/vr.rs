@@ -36,7 +36,7 @@ const ACCENT: [u8; 4] = [0xf2, 0xa5, 0x16, 0xff];
 const TEXT: [u8; 4] = [0xf1, 0xed, 0xe2, 0xff];
 const WHITE: [u8; 4] = [0xff, 0xff, 0xff, 0xff];
 
-/// Lightweight RGBA8 software canvas for VR HUD and menu boards.
+/// Lightweight RGBA8 software canvas for the VR HUD's boards.
 pub struct RgbaCanvas {
     pub w: u32,
     pub h: u32,

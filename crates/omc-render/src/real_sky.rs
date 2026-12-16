@@ -483,7 +483,8 @@ impl RealSky {
     }
 
     /// This frame's sky: the weather's air and clouds lit by the sun where it stands, the wind's drift, the eye. The eye's
-    /// own clouds are marched only for the frame's own picture (`eye`), not the mirror's nor the headset's.
+    /// own clouds are marched only for the frame's own picture (`eye`: the window's, or the headset's two eyes at once),
+    /// not the mirror's nor the menus' preview windows in the headset.
     pub fn frame(&mut self, d: &wgpu::Device, q: &wgpu::Queue, f: &SkyFrame, eye: bool) {
         self.shown = f.shown;
         if !f.shown {
@@ -570,7 +571,8 @@ impl RealSky {
         if eye {
             self.last = Some((turn_lens, f.eye, f.forward));
         } else {
-            // Another eye's frame (the headset's): the eye's clouds wait, and start afresh when they are marched again.
+            // Another eye's frame (a preview window's in the headset): the eye's clouds wait, and start afresh when they
+            // are marched again.
             self.restart = true;
         }
         self.eye_clouds = eye && clouds_on;

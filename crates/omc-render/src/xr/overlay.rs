@@ -668,7 +668,6 @@ impl VrOverlayPass {
     }
 }
 
-/// Builds the idle-stage dark floor grid in feet (`idle-stage.js`), 4.5 ft below the eyes.
 /// Seat metres to the scene (feet) for a seat at `seat_pos_scene` turned by `seat_quat`.
 fn seat_metres_to_scene(seat_pos_scene: [f64; 3], seat_quat: [f64; 4]) -> Mat4 {
     let seat_rot = Quat::from_xyzw(seat_quat[0] as f32, seat_quat[1] as f32, seat_quat[2] as f32, seat_quat[3] as f32);
@@ -676,6 +675,7 @@ fn seat_metres_to_scene(seat_pos_scene: [f64; 3], seat_quat: [f64; 4]) -> Mat4 {
     Mat4::from_scale_rotation_translation(Vec3::splat(FEET_PER_METRE as f32), seat_rot, seat_pos)
 }
 
+/// Builds the idle-stage dark floor grid in feet (`idle-stage.js`), 4.5 ft below the eyes.
 fn build_idle_grid() -> Vec<SolidVertex> {
     let mut out = Vec::new();
     let y = -4.5f32;

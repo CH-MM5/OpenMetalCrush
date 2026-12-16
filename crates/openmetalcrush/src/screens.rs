@@ -1524,6 +1524,10 @@ impl Game {
         if let Some(ui) = shell.ui.as_mut() {
             ui.vr_seat_truck = None;
         }
+        // The race's laser leaves the panels, and the menus' lasers start over: a trigger or button still held from the
+        // race (the throttle at the finish, A on End race) does nothing on their pane until let go.
+        shell.laser_gone();
+        self.pane_lasers.reset();
         self.panels = Some(shell);
         self.window = Some(window);
         self.renderer = Some(renderer);
@@ -1681,6 +1685,9 @@ impl Game {
             r.unload_track();
         }
         self.pane_lasers.reset();
+        if let Some(p) = self.panels.as_mut() {
+            p.laser_gone();
+        }
         self.vr.drop_lasers();
         self.cursor = None;
         self.input = Input::default();

@@ -222,7 +222,8 @@ impl Renderer {
         self.truck_parts.dented.clear();
         self.came_loose.clear();
         let (size, _, _) = self.chain_for(visuals);
-        if !self.pending.as_ref().is_some_and(|p| p.visuals == *visuals && p.size == size) {
+        let drawn_for = (self.eyes(), self.config.format);
+        if !self.pending.as_ref().is_some_and(|p| p.visuals == *visuals && p.size == size && p.drawn_for == drawn_for) {
             self.prepare_visuals(visuals);
         }
     }
@@ -433,7 +434,8 @@ impl Loader {
         self.visuals = *visuals;
         let (size, chain, key) = self.chain_for(visuals);
         // The pipelines built ahead while the track loaded (`prepare_visuals`), or built now.
-        let ahead = self.pending.take().filter(|p| p.visuals == *visuals && p.size == size).map(|p| p.handle.join().unwrap_or_else(|_| Err("the pipelines' thread stopped".into())));
+        let drawn_for = (self.xr, self.config.format);
+        let ahead = self.pending.take().filter(|p| p.visuals == *visuals && p.size == size && p.drawn_for == drawn_for).map(|p| p.handle.join().unwrap_or_else(|_| Err("the pipelines' thread stopped".into())));
         let built = match ahead {
             Some(Ok((set, post))) => {
                 if let Some(set) = set {
@@ -453,10 +455,11 @@ impl Loader {
         match built {
             Ok(post) => self.post = post,
             Err(e) => {
-                // A switch whose shaders cannot be built: the game's own picture, straight to the window.
+                // A switch whose shaders cannot be built: the game's own picture, straight to the window or the eyes.
                 eprintln!("shader: {e}");
                 self.visuals = RenderVisuals::default();
-                let _ = self.pipelines.activate(&self.device, &mut self.shaders, SetKey { format: self.config.format, samples: 1, defines: Vec::new() });
+                let (format, samples) = self.xr.map_or((self.config.format, 1), |e| (e.format, e.samples));
+                let _ = self.pipelines.activate(&self.device, &mut self.shaders, SetKey { format, samples, defines: Vec::new() });
             }
         }
         // Per-object motion vectors for TAAU and screen-space reflections for water/puddles.

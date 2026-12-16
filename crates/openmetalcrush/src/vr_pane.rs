@@ -65,9 +65,14 @@ pub struct PaneLasers {
     /// The hand that points (right: true), held while its trigger is.
     hand: Option<bool>,
     down: bool,
+    /// Last frame's triggers, the right's and the left's: only a fresh pull clicks, as a mouse button pressed, so a
+    /// trigger held as a laser comes onto the pane does nothing there.
+    pulled: [bool; 2],
     /// Last frame's buttons: Accept, Back, recenter.
     held: [bool; 3],
     last_s: Option<f64>,
+    /// A frame has been seen since the lasers started over: what was held before it is not pressed on the pane.
+    seen: bool,
 }
 
 impl PaneLasers {
@@ -76,13 +81,18 @@ impl PaneLasers {
         let dt = self.last_s.map_or(0.0, |t| (xf.display_time_s - t).clamp(0.0, 0.1)) as f32;
         self.last_s = Some(xf.display_time_s);
         let hands = [(true, xf.hands.right), (false, xf.hands.left)];
+        if !std::mem::replace(&mut self.seen, true) {
+            self.held_now(xf);
+        }
         let ray = |h: &XrHand| Some((h.aim_origin?.map(|v| v as f32), h.aim_dir?.map(|v| v as f32)));
         let hits: Vec<(bool, Option<PaneHit>)> = hands.iter().map(|(right, h)| (*right, h.as_ref().and_then(ray).and_then(|(o, d)| pane.pick(o, d, REACH_M)))).collect();
         let hit_of = |right: bool| hits.iter().find(|(r, _)| *r == right).and_then(|(_, h)| *h);
         let hand_of = |right: bool| hands.iter().find(|(r, _)| *r == right).and_then(|(_, h)| *h);
+        let pulled = [true, false].map(|r| hand_of(r).is_some_and(|h| h.trigger_pressed));
+        let fresh = |right: bool| pulled[usize::from(!right)] && !self.pulled[usize::from(!right)];
         // The hand that points: the one already pointing while its trigger is held, else one pulling its trigger at the
         // pane, else the one that pointed before, else the right, else the left.
-        let pulling = hits.iter().find(|(r, h)| h.is_some() && hand_of(*r).is_some_and(|h| h.trigger_pressed)).map(|(r, _)| *r);
+        let pulling = hits.iter().find(|(r, h)| h.is_some() && fresh(*r)).map(|(r, _)| *r);
         let pointing = match self.hand {
             Some(r) if self.down => Some(r),
             before => pulling.or(before.filter(|r| hit_of(*r).is_some())).or_else(|| hits.iter().find(|(_, h)| h.is_some()).map(|(r, _)| *r)),
@@ -100,9 +110,10 @@ impl PaneLasers {
             }
         }
         let trigger = pointing.and_then(hand_of).is_some_and(|h| h.trigger_pressed);
-        out.pressed = trigger && !self.down && out.pointer.is_some();
+        out.pressed = pointing.is_some_and(fresh) && !self.down && out.pointer.is_some();
         out.released = !trigger && self.down;
         self.down = (trigger && self.down) || out.pressed;
+        self.pulled = pulled;
         if let Some(h) = pointing.and_then(hand_of).filter(|h| h.stick[1].abs() > STICK_DEAD) {
             out.wheel = h.stick[1] as f32 * SCROLL_LINES_PER_S * dt;
         }
@@ -113,21 +124,25 @@ impl PaneLasers {
         out
     }
 
-    /// The lasers start over (the pane came up again).
+    /// The lasers start over (the pane came up again, the race handed back to the menus): the triggers and buttons
+    /// held on the next frame do nothing on the pane until let go.
     pub fn reset(&mut self) {
         *self = PaneLasers::default();
     }
 
     /// The lasers start over on a pane that came up over the race: a trigger or button the player still holds from
-    /// driving (the throttle, the Pause press) does nothing on it until let go.
+    /// driving (the throttle, the brake, the Pause press) does nothing on it until let go.
     pub fn arm(&mut self, xf: &XrFrameState) {
         *self = PaneLasers::default();
-        let hands = [(true, xf.hands.right), (false, xf.hands.left)];
-        if let Some((right, _)) = hands.iter().find(|(_, h)| h.is_some_and(|h| h.trigger_pressed)) {
-            self.hand = Some(*right);
-            self.down = true;
-        }
-        let any = |f: fn(&XrHand) -> bool| hands.iter().filter_map(|(_, h)| h.as_ref()).any(f);
+        self.held_now(xf);
+        self.seen = true;
+    }
+
+    /// What `xf`'s hands hold, taken as held already.
+    fn held_now(&mut self, xf: &XrFrameState) {
+        let hands = [xf.hands.right, xf.hands.left];
+        self.pulled = hands.map(|h| h.is_some_and(|h| h.trigger_pressed));
+        let any = |f: fn(&XrHand) -> bool| hands.iter().flatten().any(f);
         self.held = [any(|h| h.face_low), any(|h| h.face_high), any(|h| h.stick_pressed)];
     }
 }
@@ -179,7 +194,8 @@ mod tests {
         let p = pane([1000, 1000], &[]);
         let mut l = PaneLasers::default();
         let (ahead, aside) = ([0.0, 0.0, -1.0], [0.1, 0.0, -1.0]);
-        let a = l.step(&frame(0.0, Some(aiming(ahead, false)), Some(aiming(aside, true))), &p, [1000, 1000]);
+        l.step(&frame(0.0, Some(aiming(ahead, false)), Some(aiming(aside, false))), &p, [1000, 1000]);
+        let a = l.step(&frame(0.005, Some(aiming(ahead, false)), Some(aiming(aside, true))), &p, [1000, 1000]);
         assert!(a.pressed);
         assert!(a.pointer.expect("left points")[0] > 500.0);
         let b = l.step(&frame(0.01, Some(aiming(ahead, true)), Some(aiming(aside, true))), &p, [1000, 1000]);
@@ -212,9 +228,42 @@ mod tests {
         h.trigger_pressed = false;
         h.face_low = false;
         let b = l.step(&frame(0.02, Some(h), None), &p, [1000, 1000]);
-        assert!(b.released && !b.pressed);
+        assert!(!b.pressed && !b.released);
         h.trigger_pressed = true;
         let c = l.step(&frame(0.03, Some(h), None), &p, [1000, 1000]);
         assert!(c.pressed, "a new pull clicks");
+    }
+
+    #[test]
+    fn both_triggers_held_as_the_pane_comes_up_do_nothing_until_let_go() {
+        let p = pane([1000, 1000], &[]);
+        let mut l = PaneLasers::default();
+        let ahead = [0.0, 0.0, -1.0];
+        l.arm(&frame(0.0, Some(aiming(ahead, true)), Some(aiming(ahead, true))));
+        let a = l.step(&frame(0.01, Some(aiming(ahead, false)), Some(aiming(ahead, true))), &p, [1000, 1000]);
+        assert!(!a.pressed, "the left still held from driving");
+        let b = l.step(&frame(0.02, Some(aiming(ahead, true)), Some(aiming(ahead, true))), &p, [1000, 1000]);
+        assert!(b.pressed, "the right pulled anew");
+    }
+
+    #[test]
+    fn a_trigger_held_as_the_laser_comes_onto_the_pane_does_not_click() {
+        let p = pane([1000, 1000], &[]);
+        let mut l = PaneLasers::default();
+        l.step(&frame(0.0, Some(aiming([0.0, 0.0, 1.0], false)), None), &p, [1000, 1000]);
+        l.step(&frame(0.01, Some(aiming([0.0, 0.0, 1.0], true)), None), &p, [1000, 1000]);
+        let a = l.step(&frame(0.02, Some(aiming([0.0, 0.0, -1.0], true)), None), &p, [1000, 1000]);
+        assert!(!a.pressed && a.pointer.is_some());
+    }
+
+    #[test]
+    fn what_is_held_when_the_lasers_start_over_does_nothing() {
+        let p = pane([1000, 1000], &[]);
+        let mut l = PaneLasers::default();
+        let mut h = aiming([0.0, 0.0, -1.0], true);
+        h.face_low = true;
+        l.reset();
+        let a = l.step(&frame(0.0, Some(h), None), &p, [1000, 1000]);
+        assert!(!a.pressed && !a.accept);
     }
 }

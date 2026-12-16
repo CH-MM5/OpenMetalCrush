@@ -101,7 +101,9 @@ pub fn asymmetric_perspective_rh(fov: XrFov, near: f32, far: f32) -> Mat4 {
 /// One lens for both eyes, turned as the first: as wide as the two eyes' together, so that all either sees falls in it.
 /// Each eye is its way ahead, its up (scene axes) and its lens; with the lens comes how many times the first eye's width
 /// and height it spans. The realistic sky's clouds are marched once through it for both eyes (real_sky.rs): they are so
-/// far off that the two see them alike. OMC's own, as the realistic sky is (docs/SKY.md).
+/// far off that the two see them alike. OMC's own, as the realistic sky is (docs/SKY.md). The lens reaches at most
+/// `BOTH_EYES_MAX_RAD` from the first eye's way ahead: a wide headset's canted eyes can see past 90 degrees of it, where
+/// a lens has no edge, and the far side of the second eye takes the lens's edge there.
 pub fn both_eyes_fov(eyes: [(glam::Vec3, glam::Vec3, XrFov); 2]) -> (XrFov, [f32; 2]) {
     use glam::Vec3;
     let turn = |fwd: Vec3, up: Vec3| {
@@ -110,6 +112,7 @@ pub fn both_eyes_fov(eyes: [(glam::Vec3, glam::Vec3, XrFov); 2]) -> (XrFov, [f32
         (f, s, s.cross(f))
     };
     let (f0, s0, u0) = turn(eyes[0].0, eyes[0].1);
+    let reach = BOTH_EYES_MAX_RAD.tan();
     let (mut lo, mut hi) = ([f32::MAX; 2], [f32::MIN; 2]);
     for (fwd, up, fov) in eyes {
         let (f, s, u) = turn(fwd, up);
@@ -119,7 +122,7 @@ pub fn both_eyes_fov(eyes: [(glam::Vec3, glam::Vec3, XrFov); 2]) -> (XrFov, [f32
             for ty in [fov.angle_down.tan(), fov.angle_up.tan()] {
                 let d = f + s * tx + u * ty;
                 let ahead = d.dot(f0).max(1e-3);
-                for (k, t) in [d.dot(s0) / ahead, d.dot(u0) / ahead].into_iter().enumerate() {
+                for (k, t) in [d.dot(s0) / ahead, d.dot(u0) / ahead].map(|t| t.clamp(-reach, reach)).into_iter().enumerate() {
                     lo[k] = lo[k].min(t);
                     hi[k] = hi[k].max(t);
                 }
@@ -131,6 +134,9 @@ pub fn both_eyes_fov(eyes: [(glam::Vec3, glam::Vec3, XrFov); 2]) -> (XrFov, [f32
     let fov = XrFov { angle_left: lo[0].atan(), angle_right: hi[0].atan(), angle_up: hi[1].atan(), angle_down: lo[1].atan() };
     (fov, [0, 1].map(|k| (hi[k] - lo[k]) / span[k].max(1e-6)))
 }
+
+/// How far `both_eyes_fov`'s lens reaches from the first eye's way ahead: 80 degrees.
+pub const BOTH_EYES_MAX_RAD: f32 = 80.0 * std::f32::consts::PI / 180.0;
 
 /// One eye's pose in tracking space (metres, right-handed Y up, -Z forward) and its FOV.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -250,9 +256,9 @@ pub struct XrRenderInput<'a> {
     pub boards: &'a [XrBoard<'a>],
     /// Controller aim beams (shown while a VR menu is open).
     pub beams: &'a [XrBeam],
-    /// Hit dot where a beam meets the menu board, in seat metres.
+    /// Hit dot where a beam meets the menus' pane, in seat metres.
     pub hit_dot_m: Option<[f32; 3]>,
-    /// The game's menus on a pane (`XrPane`), over the idle stage.
+    /// The game's menus on a pane (`XrPane`), over the idle stage or the race.
     pub pane: Option<&'a XrPane>,
 }
 
@@ -409,6 +415,13 @@ mod tests {
         let even = XrFov { angle_left: deg(-45.0), angle_right: deg(45.0), angle_up: deg(45.0), angle_down: deg(-45.0) };
         let (fov, _) = both_eyes_fov([(out(deg(-10.0)), Vec3::Y, even), (out(deg(10.0)), Vec3::Y, even)]);
         assert!((fov.angle_right - deg(65.0)).abs() < 1e-3 && (fov.angle_left - deg(-45.0)).abs() < 1e-3, "{fov:?}");
+        // A wide headset's canted eyes, the second's far edge 95 degrees from the first's way ahead: the lens stops at
+        // 80 degrees each way, a few times one eye's size and not a thousand.
+        let wide = XrFov { angle_left: deg(-85.0), angle_right: deg(85.0), angle_up: deg(50.0), angle_down: deg(-50.0) };
+        let (fov, share) = both_eyes_fov([(out(deg(-5.0)), Vec3::Y, wide), (out(deg(10.0)), Vec3::Y, wide)]);
+        let reach = BOTH_EYES_MAX_RAD + 1e-4;
+        assert!([fov.angle_right, fov.angle_up].iter().all(|a| *a <= reach) && [fov.angle_left, fov.angle_down].iter().all(|a| *a >= -reach), "{fov:?}");
+        assert!(share.iter().all(|s| *s < 5.0), "{share:?}");
     }
 
     #[test]

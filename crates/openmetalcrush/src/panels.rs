@@ -228,6 +228,10 @@ pub struct UiPanels {
     ray_tracing: bool,
     /// Where the headset's laser last met the menus' pane, egui points (`laser`).
     laser_at: Option<egui::Pos2>,
+    /// The laser's trigger is down on the panels: egui has its press and is owed the release.
+    laser_down: bool,
+    /// The panels were last drawn larger for the headset (`frame`).
+    zoomed: bool,
 }
 
 impl UiPanels {
@@ -254,6 +258,8 @@ impl UiPanels {
             vr_seat_truck: None,
             ray_tracing: renderer.traces_rays(),
             laser_at: None,
+            laser_down: false,
+            zoomed: false,
         }
     }
 
@@ -302,7 +308,9 @@ impl UiPanels {
                 events.push(egui::Event::PointerMoved(pos));
                 self.laser_at = Some(pos);
             }
-            None if self.laser_at.is_some() && button.is_none() => {
+            // Off the pane the pointer is gone, but not while its trigger is down: egui drags on, as with the mouse
+            // off the window, and gets the release where the laser last was.
+            None if self.laser_at.is_some() && button.is_none() && !self.laser_down => {
                 events.push(egui::Event::PointerGone);
                 self.laser_at = None;
             }
@@ -310,6 +318,7 @@ impl UiPanels {
         }
         if let (Some(pressed), Some(pos)) = (button, self.laser_at) {
             events.push(egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers });
+            self.laser_down = pressed;
             if !pressed && at.is_none() {
                 events.push(egui::Event::PointerGone);
                 self.laser_at = None;
@@ -318,6 +327,19 @@ impl UiPanels {
         if wheel != 0.0 {
             events.push(egui::Event::MouseWheel { unit: egui::MouseWheelUnit::Line, delta: egui::vec2(0.0, -wheel), phase: egui::TouchPhase::Move, source: egui::MouseWheelSource::Unknown, modifiers });
         }
+    }
+
+    /// The laser leaves the panels (the pane went down, the headset came on or off, the race handed over): a trigger
+    /// still down on them is let go where it was, and the pointer is gone.
+    pub fn laser_gone(&mut self) {
+        let events = &mut self.state.egui_input_mut().events;
+        if let Some(pos) = self.laser_at.take() {
+            if std::mem::take(&mut self.laser_down) {
+                events.push(egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: false, modifiers: egui::Modifiers::default() });
+            }
+            events.push(egui::Event::PointerGone);
+        }
+        self.laser_down = false;
     }
 
     /// Open Options (`openOptionsModal`).
@@ -363,10 +385,13 @@ impl UiPanels {
             self.errors.report(e, product::NAME, &local_stamp(), &rows);
         }
         // In the headset the panels hang on the pane: drawn larger, to read there as on the monitor (`vr_pane::pane_zoom`).
-        let zoom = if renderer.xr_active() { crate::vr_pane::pane_zoom(window.inner_size().height, window.scale_factor()) } else { 1.0 };
-        if (self.state.egui_ctx().zoom_factor() - zoom).abs() > 1e-3 {
+        // Back on the desktop they are drawn at 1 once, and egui's own zoom keys work there as they did.
+        let headset = renderer.xr_active();
+        let zoom = if headset { Some(crate::vr_pane::pane_zoom(window.inner_size().height, window.scale_factor())) } else { self.zoomed.then_some(1.0) };
+        if let Some(zoom) = zoom.filter(|z| (self.state.egui_ctx().zoom_factor() - z).abs() > 1e-3) {
             self.state.egui_ctx().set_zoom_factor(zoom);
         }
+        self.zoomed = headset;
         let input = self.state.take_egui_input(window);
         let adapter = renderer.adapter_name().to_string();
         let mut actions = Vec::new();
@@ -554,6 +579,13 @@ impl Shell {
     pub fn laser(&mut self, window: &Window, at: Option<[f32; 2]>, button: Option<bool>, wheel: f32) {
         if let Some(ui) = self.ui.as_mut() {
             ui.laser(window, at, button, wheel);
+        }
+    }
+
+    /// The laser leaves the panels (`UiPanels::laser_gone`).
+    pub fn laser_gone(&mut self) {
+        if let Some(ui) = self.ui.as_mut() {
+            ui.laser_gone();
         }
     }
 

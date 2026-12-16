@@ -125,8 +125,9 @@ them, as the window shows them over the race.
   - `renderer_xr.rs`: shared per-frame world work (shadows, water ripples, volumetric fog slices, keyframes, trucks)
     executed once, followed by stereo Left/Right passes with asymmetric OpenXR projections, VR cab/CP4 3D cockpit,
     overlays, swapchain copy, and desktop mirror blit. In the menus, `draw_menu_pane` draws the menus' picture into
-    the pane (in a race `draw_panels_pane` draws the panels alone), and each preview window gets its own pass per eye: the world scaled down and turned so the window is its
-    camera's picture plane, cut at the window by an oblique near plane.
+    the pane (in a race `draw_panels_pane` draws the panels alone), and each preview window gets its own pass per eye:
+    the world scaled down and turned so the window is its camera's picture plane, cut at the window by an oblique near
+    plane.
 - **`crates/omc-ui/`**:
   - **Headset** tab in Options (`options.rs`) and **Enter VR** / **Leave VR** utility button (`stage.rs`).
 - **`crates/openmetalcrush/src/vr.rs`**, **`vr_pane.rs`**, **`menu_preview.rs`**, **`app.rs`**, **`screens.rs`**:

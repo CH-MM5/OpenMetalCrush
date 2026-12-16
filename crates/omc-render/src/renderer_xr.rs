@@ -458,7 +458,8 @@ impl Renderer {
             let (view, proj, size) = if both {
                 let up_of = |m: &Mat4| Vec3::new(m.x_axis.y, m.y_axis.y, m.z_axis.y);
                 let (fov, share) = crate::xr::both_eyes_fov([0, 1].map(|i| (eye_mats[i].1, up_of(&eye_mats[i].2), xr_in.eyes[i].fov)));
-                let size = [0, 1].map(|k| (eye_size[k] as f32 * share[k]).ceil() as u32);
+                let most = self.device.limits().max_texture_dimension_2d;
+                let size = [0, 1].map(|k| ((eye_size[k] as f32 * share[k]).ceil() as u32).min(most));
                 (look_to_rh(eye, eye_mats[0].1, up_of(&eye_mats[0].2)), asymmetric_perspective_rh(fov, XR_NEAR_FT, far), size)
             } else {
                 (cyclops_view, cyclops_proj, eye_size)

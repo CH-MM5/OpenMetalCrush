@@ -889,6 +889,8 @@ impl Pipelines {
 struct Pending {
     visuals: RenderVisuals,
     size: [u32; 2],
+    /// The picture they are built for: the headset's eyes or the window, and the window's format (`track_for`'s).
+    drawn_for: (Option<Eyes>, wgpu::TextureFormat),
     handle: std::thread::JoinHandle<Result<Prepared, String>>,
 }
 
@@ -1615,7 +1617,7 @@ impl Renderer {
             let post = if chain.direct() { None } else { Some(crate::post::Post::new(&d, &q, &mut shaders, chain, format, light, sharpness, rays.as_ref())?) };
             Ok((set, post))
         });
-        self.pending = Some(Pending { visuals: *visuals, size, handle });
+        self.pending = Some(Pending { visuals: *visuals, size, drawn_for: (self.eyes(), self.config.format), handle });
     }
 
     /// The race's weather may change (GOLD mode came on, or the console set a weather): where its pipelines have no

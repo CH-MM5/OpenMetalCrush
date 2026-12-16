@@ -1480,6 +1480,10 @@ impl App {
         }
         let mut xr_drive = omc_rules::vr::controls::XrDriveOut::default();
         let pane_was_up = std::mem::replace(&mut self.pane_was_up, false);
+        // The pane went down, or the headset went away under it: a trigger still down on the panels is let go there.
+        if pane_was_up && !(xr_frame.is_some() && self.pane_up()) {
+            self.shell.laser_gone();
+        }
         if let Some(xf) = xr_frame.as_ref() {
             if self.pane_up() {
                 // The pause menu or a panel on the pane: the controllers point at it and nothing drives.
@@ -2840,8 +2844,11 @@ impl ApplicationHandler for App {
     }
 
     fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
-        // The panels and the console first: what they take, the game does not see.
-        let taken = self.run.as_ref().is_some_and(|r| self.shell.on_window_event(&r.window, &event, self.modifiers));
+        // The panels and the console first: what they take, the game does not see. In the headset the window shows the
+        // eyes: its mouse is not the panels' (the lasers are, `vr_pane`), but for the mock headset's look.
+        let headset = self.run.as_ref().is_some_and(|r| r.renderer.xr_active());
+        let mouse = matches!(event, WindowEvent::CursorMoved { .. } | WindowEvent::CursorEntered { .. } | WindowEvent::CursorLeft { .. } | WindowEvent::MouseInput { .. });
+        let taken = !(headset && mouse) && self.run.as_ref().is_some_and(|r| self.shell.on_window_event(&r.window, &event, self.modifiers));
         if taken && matches!(event, WindowEvent::KeyboardInput { .. } | WindowEvent::MouseInput { .. } | WindowEvent::MouseWheel { .. } | WindowEvent::CursorMoved { .. }) {
             self.keyboard.blur();
             // A button let go over a panel is no longer held on the picture.
