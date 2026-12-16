@@ -178,6 +178,36 @@ How they are drawn:
 - A slot no map reaches is shaded as before. A box face takes its slot's maps as a cell does: a tile map on every
   face, top, walls and underside, and a world map only where the face looks up enough (the tops).
 
+#### Where materials meet
+
+A cell of the ground takes one tile and so one material, but the tiles' pictures run on across the cells' edges: a
+track paints its scrub fading into the sand, or a verge into the field, over several cells. So that the ground's light
+does not change along a straight line where its picture does not, the ground blends the materials of neighbouring
+cells near their edges:
+
+- As the track loads, `ground.rs` `cell_map` makes a map of the ground, a texel a 32-foot cell, naming each cell's
+  slot and how its tile turns and mirrors over it (one of the eight ways, fitted from the ground's texture
+  coordinates), so that the shader can read a neighbour's tile and its maps past the neighbour's own cell. Slots whose
+  values and terrain maps are all the same are one material. The same map carries Ground detail's grain share, which it
+  blends across the cells.
+- Each material's look is its tiles' colour as the shader reads it there (a texel about 2 feet), its mean and how far
+  it spreads about it, each tile weighed by the cells it covers (`material_looks`).
+- Within 15 feet of a cell's edge the shader weighs the material of the point's own cell and those of the three cells
+  about the nearest corner: by how far the point lies outside each cell; by a noise of each material's own, which moves
+  the line where two meet by up to 2 feet either way; and by how unlike each material's tiles the picture at the point
+  looks, for that material's spread of colours, which moves it by up to 6 feet. Near an edge the picture is read from
+  the tiles on both sides of it, so that it is the same from either side. So a scrub tile's sandy margin takes the
+  sand's ripples while its bushes keep the scrub's relief, and two materials whose tiles look alike meet along a
+  wandering line. A material reaches about 5 feet past where it gives way.
+- A material mapped over its tile is read on each cell's own tile, so where two of its tiles meet, its maps cross-fade
+  over the same few feet instead of meeting at 1/32 and 31/32 across (see above).
+- The normals (each with its maps and relief), roughness, metal, clear coat, reflectance, occlusion and the wet values
+  blend; the slopes the blended normals no longer show become roughness, as a map's smaller copies' do. The colour is
+  the tile's own.
+- The ground boxes' faces are not cells and do not blend, nor does the ground of a world too wide for a texel a cell
+  (over about 32,000 feet across), nor a cell whose tile lies in none of the eight ways or whose triangles take two
+  materials. On Tumbleweed Flats at 1600x900 it adds about 0.05 ms a frame on a desktop card.
+
 Authoring advice:
 
 - Make terrain maps tileable (`pbrgen.py` `height_to_normal(..., wrap=True)`, seeded tileable noise): a tile map
@@ -332,7 +362,9 @@ object, or full track (modeled on `assets/materials/snakebite-pbr/`):
   map does not break the film into frosty glitter.
 - **Terrain PBR**: `ground.wgsl` (`GROUND_PBR`) reads per-slot PBR properties packed into rows 1 and 2 of the
   ground tile `place` table and, in row 3, which pair of terrain maps a slot has and how it lies (the maps in one
-  texture array at group 1 binding 17, bound only with PBR on). It applies the slot's map normal, or else
+  texture array at group 1 binding 17, bound only with PBR on); rows 4 and 5 hold each slot's material's look and
+  its material, and the cells' map (group 1 binding 7, shared with Ground detail) each cell's slot, for the blend
+  where materials meet (see "Where materials meet"). It applies the slot's map normal, or else
   distance-faded micro-relief normals from the tile's colours, and blends cleanly with Smooth terrain, Ground
   detail, Rain puddles, Snow cover, and Reflective water beds. With Rich particles it also reads the soft ground's
   map (group 1 binding 18, bound only with PBR on): see "Ruts in soft ground".
@@ -426,6 +458,9 @@ and 0.51 ms with tire tracks off (0.63 ms and 0.53 ms with the ribbons alone, be
 - A world terrain map is projected straight down, so it gives way on steep slopes, cliffs and box walls instead of
   stretching: those need a tile map. Between about 40 and 63 degrees it is partly stretched as it gives way.
 - A ground tile takes one material: a tile painted half grass and half rock cannot take two maps, one for each part.
+  Neighbouring cells' materials blend only within about 15 feet of the cells' edges (see "Where materials meet"), and
+  a cell whose two triangles take tiles of different materials (2 cells of the stock tracks, on SNAKE) blends with
+  none, keeping the line between them along its diagonal and its edges as before.
 - A terrain map's normal takes the place of the relief drawn from the tile's colours, not added to it, so a tile
   whose painted art carries its own relief (cracks, letters, irregular stones) loses that relief under a map.
 - Rules compose field by field and no value clears a field: a later rule cannot take away a map an earlier rule gave

@@ -8,8 +8,9 @@
 //  - GROUND_WET, "Rain puddles", and GROUND_SNOW, "Snow cover" (render/ground-surface.js): the ground in the weather;
 //  - BOXES: the ground boxes, whose walls are buildings' fronts, which hold no puddle and are their own cover;
 //  - GROUND_PBR, PBR material layers (an OpenMetalCrush desktop addition with no OpenMTM2 counterpart,
-//    docs/PBR_MATERIALS.md): each slot's physical values, the terrain maps a pack gives its texture, and the ground the
-//    tires pressed down in soft ground (the soft ground's map, "Ruts in soft ground").
+//    docs/PBR_MATERIALS.md): each slot's physical values, the terrain maps a pack gives its texture, blended between
+//    neighbouring cells where their materials meet ("Where materials meet"), and the ground the tires pressed down in
+//    soft ground (the soft ground's map, "Ruts in soft ground").
 // Without the three switches this is the Off preset's ground.
 #import omc::view::{view, fog_mix, view_depth, sun_shadow}
 #ifdef REALISTIC_SKY
@@ -74,12 +75,15 @@ struct Ground {
     mud: vec4<f32>,
     // Each stack's tile side in texels (`buildTileStacks`).
     stack_sides: vec4<f32>,
-    // The grain's share map (ground.rs `share_map`): its corner (x, z), 1 over its width and depth in feet; z 0: none.
+    // The cells' map (ground.rs `cell_map`): its corner (x, z), 1 over its width and depth in feet; z 0: none.
     share_map: vec4<f32>,
 #ifdef GROUND_PBR
     // OMC only: the soft ground's map (tire_tracks.rs `SoftMap`): its corner (scene x, z), 1 while it is drawn, 1 over
     // its width (feet).
     ruts: vec4<f32>,
+    // OMC only: how the materials blend across the cells' edges (`ground_mat_blend`): how much of its cell a tile spans,
+    // y 1 where the cells' map names the cells' slots, z 1 where row 4 of `place` holds the materials' looks.
+    cells: vec4<f32>,
 #endif
 };
 
@@ -91,8 +95,10 @@ struct Ground {
 @group(1) @binding(4) var detail_noise: texture_2d<f32>;
 @group(1) @binding(5) var noise_sampler: sampler;
 @group(1) @binding(6) var detail_sampler: sampler;
-// OMC only: the grain's share over the ground, a texel a 32 ft cell, blended between them (ground.rs `share_map`: red
-// the share times green, green 1 where the ground is). Each slot's own share (`uDetShare`) is the alpha of `place`.
+// OMC only: what lies in each 32 ft cell of the ground (ground.rs `cell_map`): red the grain's share times green, green
+// 1 where the ground is, the grain's share blended between the cells; with PBR material layers blue and alpha's low 5
+// bits the cell's slot (`NO_MAT` for none) and alpha's top 3 bits how its tile turns over it (`cell_turn`). Each slot's
+// own share (`uDetShare`) is the alpha of `place`.
 @group(1) @binding(7) var shares: texture_2d<f32>;
 // Where rain stands (`uGfxPuddles`) and where the ground is under cover (`uGfxShelter`), over the world, repeating.
 @group(1) @binding(8) var puddles: texture_2d<f32>;
@@ -446,7 +452,329 @@ fn ground_map_normal(m: vec3<f32>, n: vec3<f32>, world_space: bool, q0: vec3<f32
     return normalize(tt * m.x + across * m.y + n * m.z);
 }
 
+// OMC only: a material's values at a point (`ground_mat`): the ground's normal with the material's maps and relief on
+// it, the slope variance of its relief not drawn (`hidden_var`), its occlusion, roughness, metal, clear coat, F0, and
+// its roughness and darkening wet.
+struct GroundMat {
+    n: vec3<f32>,
+    hidden_var: f32,
+    ao: f32,
+    rough: f32,
+    metal: f32,
+    coat: f32,
+    f0: f32,
+    wet_rough: f32,
+    wet_darken: f32,
+};
+
+// What every material at a point reads (`ground_mat`): where it is, the ground's normal there before any material's
+// relief, how the point moves across the screen and the reads' level bias, how level the face is, its distance from
+// the eye and the relief's fade with it, how much of it snow leaves bare, and the relief the tile's picture and the
+// detail noise give it.
+struct MatPoint {
+    world: vec3<f32>,
+    n: vec3<f32>,
+    wx: vec3<f32>,
+    wy: vec3<f32>,
+    mip_scale: f32,
+    up_y: f32,
+    dist: f32,
+    fade: f32,
+    bare: f32,
+    noise_slope: vec2<f32>,
+    ldx: f32,
+    ldy: f32,
+    luma: f32,
+};
+
+// OMC only: the values of the material of `slot` at the point `p`, whose place on the slot's tile is `local`, read
+// across the screen by `across` and `down`: its rows 1 and 2 of `place`, and its terrain maps (row 3, ground.rs
+// `slot_pbr_rows`: r its pair, g which it has, 1 the normal, 2 the ORM, and 4 laid over the world, b and a the feet a
+// world map repeats over in 64ths), read with explicit gradients, the tile's or the world's, so that they may be read
+// in a branch. The ground boxes' faces take them as the ground does.
+fn ground_mat(slot_i: i32, local: vec2<f32>, across: vec2<f32>, down: vec2<f32>, p: MatPoint) -> GroundMat {
+    let row1 = textureLoad(place, vec2<i32>(slot_i, 1), 0);
+    let row2 = textureLoad(place, vec2<i32>(slot_i, 2), 0);
+    let row3 = floor(textureLoad(place, vec2<i32>(slot_i, 3), 0) * 255.0 + 0.5);
+    var m = GroundMat(p.n, 0.0, 1.0, clamp(row1.r, 0.06, 1.0), row1.g, row1.b, 0.16 * row2.a * row2.a, max(row2.r, 0.12), row2.g * 0.6);
+    let nscale = row1.a * 2.0 * view.pbr.w;
+    let ao_str = row2.b;
+    let flags = u32(row3.g);
+    let world_space = (flags & 4u) != 0u;
+    var map_n = vec3<f32>(0.0, 0.0, 1.0);
+    var map_orm = vec4<f32>(1.0);
+    var map_feet = 32.0;
+    // The slopes of the normal map that a read averages away (its smaller copies keep them, ground.rs `map_mip`) and
+    // all of the map's (its smallest copy's), unscaled.
+    var map_var = 0.0;
+    var map_var_all = 0.0;
+    // How much of a world map a face takes: laid over the world from above, it stretches up a steep slope or a box's
+    // wall, and there it gives way to the slot's values. A tile's map lies on any face.
+    var map_up = 1.0;
+    if (flags & 3u) != 0u {
+        map_feet = max((row3.b + row3.a * 256.0) / 64.0, 0.015625);
+        var map_uv = local;
+        var map_dx = across;
+        var map_dy = down;
+        if world_space {
+            map_uv = fract(p.world.xz / map_feet);
+            map_dx = p.wx.xz / map_feet * p.mip_scale;
+            map_dy = p.wy.xz / map_feet * p.mip_scale;
+            map_up = smoothstep(0.45, 0.75, p.up_y);
+        }
+        let pair = i32(row3.r) * 2;
+        if (flags & 1u) != 0u {
+            let nt = textureSampleGrad(terrain_maps, detail_sampler, map_uv, pair, map_dx, map_dy);
+            map_n = nt.xyz * 2.0 - 1.0;
+            map_var = (1.0 - nt.w) * MAP_VAR_MAX;
+            map_var_all = (1.0 - textureSampleLevel(terrain_maps, detail_sampler, map_uv, pair, 16.0).w) * MAP_VAR_MAX;
+        }
+        if (flags & 2u) != 0u {
+            map_orm = textureSampleGrad(terrain_maps, detail_sampler, map_uv, pair + 1, map_dx, map_dy);
+        }
+    }
+    // The slot's normal map in place of the relief below, as strong as its normal strength and the relief strength,
+    // faded toward flat as that is but over a distance that grows with its repeat (8 ft and under as the relief; a
+    // tile's map over its 32 ft cell). Where a face takes a world map only in part, the relief has the rest.
+    let has_map_n = (flags & 1u) != 0u;
+    let relief_w = select(1.0, 1.0 - map_up, has_map_n) * p.bare;
+    var n = p.n;
+    if has_map_n {
+        // The map's slopes that are not drawn, as roughness: those a read averaged away, and as the map fades out with
+        // distance all of them. So a bumpy ground far off stays as dull as its bumps make it, instead of turning into a
+        // smooth face that mirrors the sky beside a ground whose map has not faded yet.
+        let reach = max(select(32.0, map_feet, world_space) / 8.0, 1.0);
+        let map_full = nscale * map_up * p.bare;
+        let map_s = map_full * (1.0 - smoothstep(45.0 * reach, 260.0 * reach, p.dist));
+        m.hidden_var = map_var * map_s * map_s + map_var_all * max(map_full * map_full - map_s * map_s, 0.0);
+        if map_s > 0.001 {
+            n = ground_map_normal(vec3<f32>(map_n.xy * map_s, max(map_n.z, 0.05)), n, world_space, p.wx, p.wy, across, down);
+        }
+    }
+    // Distance-faded surface micro-normal perturbation from detail noise and tile relief.
+    if relief_w > 0.005 && nscale > 0.01 && p.fade > 0.005 {
+        let ns = p.noise_slope * (0.42 * nscale * p.fade * relief_w);
+        let tx = p.wx / max(length(p.wx), 1e-4);
+        let ty = p.wy / max(length(p.wy), 1e-4);
+        let bump_t = clamp(p.ldx * 3.5, -0.5, 0.5) * tx + clamp(p.ldy * 3.5, -0.5, 0.5) * ty;
+        let relief = vec3<f32>(-ns.x, 0.0, ns.y) - bump_t * (0.35 * nscale * p.fade * relief_w);
+        n = normalize(n + relief);
+    }
+    m.n = n;
+    // Subtle cavity AO from tile luminance depressions.
+    m.ao = mix(1.0, clamp(0.55 + p.luma * 0.65, 0.45, 1.0), ao_str * 0.6 * p.bare);
+    if (flags & 2u) != 0u {
+        // The slot's ORM map: its occlusion over that (by the slot's AO strength), and its roughness, metal and clear
+        // coat in place of the slot's values, as much as the face takes the map. The weather works on them as on those.
+        m.ao *= mix(1.0, map_orm.r, ao_str * map_up * p.bare);
+        m.rough = mix(m.rough, clamp(map_orm.g, 0.06, 1.0), map_up);
+        m.metal = mix(m.metal, map_orm.b, map_up);
+        m.coat = mix(m.coat, map_orm.a, map_up);
+    }
+    return m;
+}
+
 #ifndef BOXES
+// OMC only: where materials meet (docs/PBR_MATERIALS.md). A cell of the game's ground takes one tile and so one
+// material, and the tiles' pictures run on across the cells' edges where their materials stop: the ground's light
+// would change along a straight line where its picture does not. So near an edge each material of the cells about the
+// nearest corner is weighed, as the ground's: by how far the point lies outside its cell, wandering with a noise of the
+// material's own, and by how unlike the material's tiles the picture there looks (row 4 of `place`: their colour and
+// how far it spreads, ground.rs `material_looks`). Each cell's score is its own, and the picture is read alike from
+// either side of an edge, so the weights are the same on both sides: what changes there changes smoothly.
+const CELL_FT: f32 = 32.0;
+// A cell that names no slot to blend (ground.rs `NO_MATERIAL`).
+const NO_MAT: u32 = 8191u;
+// How far a material reaches past where it gives way to another, feet; how far its noise moves that place either way,
+// at the most; and how far the picture's colour moves it. Together under half a cell, so that a cell's material is
+// gone before the point is nearer another corner.
+const MAT_REACH_FT: f32 = 5.0;
+const MAT_NOISE_FT: f32 = 4.0;
+const MAT_ART_FT: f32 = 6.0;
+// Within this of a cell's edge the picture is read from the tiles of the cells on both sides, half each at the edge.
+const ART_EDGE_FT: f32 = 4.0;
+
+// A cell's slot and how its tile turns over it (ground.rs `cell_map`): `NO_MAT` off the map or where it names none.
+fn cell_slot(ij: vec2<i32>) -> vec2<u32> {
+    let dims = vec2<i32>(textureDimensions(shares));
+    if any(ij < vec2<i32>(0)) || any(ij >= dims) {
+        return vec2<u32>(NO_MAT, 0u);
+    }
+    let t = textureLoad(shares, ij, 0);
+    let a = u32(t.a * 255.0 + 0.5);
+    return vec2<u32>(u32(t.b * 255.0 + 0.5) | ((a & 31u) << 8u), a >> 5u);
+}
+
+// A slot's material (row 5 of `place`, ground.rs `SlotMaterials`): x the material, y 1 where its maps lie over the tile.
+fn slot_mat(slot: u32) -> vec2<u32> {
+    let t = textureLoad(place, vec2<i32>(i32(slot), 5), 0);
+    return vec2<u32>(u32(t.r * 255.0 + 0.5) + u32(t.g * 255.0 + 0.5) * 256u, u32(t.b * 255.0 + 0.5));
+}
+
+// `d` turned as a cell's tile is (ground.rs `tile_turn`): 1 the axes swapped, 2 the first mirrored, 4 the second.
+fn cell_turn(d: vec2<f32>, turn: u32) -> vec2<f32> {
+    let e = select(d, d.yx, (turn & 1u) != 0u);
+    return e * vec2<f32>(select(1.0, -1.0, (turn & 2u) != 0u), select(1.0, -1.0, (turn & 4u) != 0u));
+}
+
+// A material's own noise, from the cloud noise `noise` read once: each material weighs its channels its own way.
+fn mat_noise(noise: vec4<f32>, rep: u32) -> f32 {
+    let a = f32(rep) * 2.3999632;
+    return clamp(dot(noise.rgb - 0.5, vec3<f32>(cos(a), sin(a), 0.6 * sin(a * 1.618034 + 0.5))) * 2.0, -0.5, 0.5);
+}
+
+// `own`, the values of the material of the point's own slot `own_slot`, blended with those of the cells about the
+// nearest corner where they are others (see `CELL_FT`). The point lies at `local` on its own tile and at `xz` in its
+// copy of the world. A cell the map names no slot for, or another material than the point's (a cell whose triangles
+// take two), blends with none: its neighbours do not see it either.
+fn ground_mat_blend(own: GroundMat, own_slot: i32, local: vec2<f32>, xz: vec2<f32>, p: MatPoint) -> GroundMat {
+    let g = (xz - ground.share_map.xy) / CELL_FT;
+    let cell = floor(g);
+    let f = g - cell;
+    let far = f >= vec2<f32>(0.5);
+    let toward = select(vec2<f32>(-1.0), vec2<f32>(1.0), far);
+    // How far the point is from its cell's two edges nearest it.
+    let edge = select(f, 1.0 - f, far) * CELL_FT;
+    if min(edge.x, edge.y) >= MAT_REACH_FT + MAT_NOISE_FT + MAT_ART_FT {
+        return own;
+    }
+    let ij = vec2<i32>(cell);
+    let here = cell_slot(ij);
+    let own_mat = slot_mat(u32(own_slot));
+    if here.x == NO_MAT || slot_mat(here.x).x != own_mat.x {
+        return own;
+    }
+    // The four cells: the point's own, along x, along z, and across the corner; each one's slot as the map names it (the
+    // point's own cell's too, which may hold another slot of the same material), material, whether its maps lie over
+    // the tile, and how it turns the tile. A material whose maps lie over the tile is read at each cell's own place on
+    // it, so a cell of it counts even beside another of it: where two of its tiles meet, its maps blend too.
+    var slot = array<u32, 4>(here.x, 0u, 0u, 0u);
+    var rep = array<u32, 4>(own_mat.x, NO_MAT, NO_MAT, NO_MAT);
+    var mapped = array<bool, 4>(own_mat.y != 0u, false, false, false);
+    var turn = array<u32, 4>(here.y, 0u, 0u, 0u);
+    var off = array<vec2<f32>, 4>(vec2<f32>(0.0), vec2<f32>(toward.x, 0.0), vec2<f32>(0.0, toward.y), toward);
+    var dist = array<f32, 4>(0.0, edge.x, edge.y, length(edge));
+    var other = false;
+    for (var k = 1; k < 4; k++) {
+        let c = cell_slot(ij + vec2<i32>(off[k]));
+        slot[k] = c.x;
+        turn[k] = c.y;
+        if c.x != NO_MAT {
+            let m = slot_mat(c.x);
+            rep[k] = m.x;
+            mapped[k] = m.y != 0u;
+            other = other || m.x != rep[0] || mapped[k];
+        }
+    }
+    if !other {
+        return own;
+    }
+    let span = ground.cells.x;
+    // The point's picture, broadly: about 2 ft a texel, or as much as a pixel covers where that is more; near an edge
+    // from the tiles on both sides of it, so that it is the same from either side.
+    let looks = ground.cells.z > 0.5 && ground.tile.z > 0.5;
+    var seen = vec3<f32>(0.0);
+    if looks {
+        let broad = max(max(length(p.wx.xz), length(p.wy.xz)) * (span / CELL_FT) * p.mip_scale, 1.0 / 16.0);
+        let ax = 0.5 - 0.5 * smoothstep(0.0, ART_EDGE_FT, edge.x);
+        let az = 0.5 - 0.5 * smoothstep(0.0, ART_EDGE_FT, edge.y);
+        var share = array<f32, 4>((1.0 - ax) * (1.0 - az), ax * (1.0 - az), (1.0 - ax) * az, ax * az);
+        var shares_sum = 0.0;
+        for (var k = 0; k < 4; k++) {
+            if slot[k] != NO_MAT && share[k] > 0.0 {
+                var at = local;
+                if k > 0 || slot[0] != u32(own_slot) {
+                    at = 0.5 + cell_turn((f - off[k] - 0.5) * span, turn[k]);
+                }
+                seen += tile_read(at, f32(slot[k]), vec2<f32>(broad, 0.0), vec2<f32>(0.0, broad)).rgb * share[k];
+                shares_sum += share[k];
+            }
+        }
+        seen /= max(shares_sum, 1e-6);
+    }
+    let noise = textureSampleGrad(cloud_noise, noise_sampler, p.world.xz / 160.0, p.wx.xz / 160.0, p.wy.xz / 160.0);
+    var score = array<f32, 4>();
+    var top = -1e9;
+    for (var k = 0; k < 4; k++) {
+        if rep[k] != NO_MAT {
+            // How unlike the material's tiles the picture looks, by how far its colour spreads (a Gaussian's).
+            var unlike = 0.0;
+            if looks {
+                let look = textureLoad(place, vec2<i32>(i32(rep[k]), 4), 0);
+                let spread = max(look.a * 0.25, 0.01);
+                let d = seen - look.rgb;
+                unlike = MAT_ART_FT * (1.0 - exp(-dot(d, d) / (2.0 * spread * spread)));
+            }
+            score[k] = MAT_NOISE_FT * mat_noise(noise, rep[k]) - unlike - dist[k];
+            top = max(top, score[k]);
+        }
+    }
+    // Each cell's weight, gone `MAT_REACH_FT` behind the best. A cell of a material already counted adds to it where
+    // the material has no map over its tile, which reads alike over every cell.
+    var w = array<f32, 4>();
+    for (var k = 0; k < 4; k++) {
+        if rep[k] != NO_MAT {
+            let q = max(1.0 + (score[k] - top) / MAT_REACH_FT, 0.0);
+            w[k] = q * q;
+            for (var j = 0; j < k; j++) {
+                if rep[j] == rep[k] && !mapped[k] {
+                    w[j] += w[k];
+                    w[k] = 0.0;
+                    break;
+                }
+            }
+        }
+    }
+    let total = w[0] + w[1] + w[2] + w[3];
+    var out = own;
+    if w[0] >= total * 0.999 {
+        return own;
+    }
+    var n = own.n * w[0];
+    out.hidden_var *= w[0];
+    out.ao *= w[0];
+    out.rough *= w[0];
+    out.metal *= w[0];
+    out.coat *= w[0];
+    out.f0 *= w[0];
+    out.wet_rough *= w[0];
+    out.wet_darken *= w[0];
+    var sum = w[0];
+    for (var k = 1; k < 4; k++) {
+        if w[k] > total * 0.001 {
+            // The point's place on that cell's tile, and how it moves across the screen there.
+            let at = 0.5 + cell_turn((f - off[k] - 0.5) * span, turn[k]);
+            let dx = cell_turn(p.wx.xz * (span / CELL_FT), turn[k]) * p.mip_scale;
+            let dy = cell_turn(p.wy.xz * (span / CELL_FT), turn[k]) * p.mip_scale;
+            let m = ground_mat(i32(rep[k]), at, dx, dy, p);
+            n += m.n * w[k];
+            out.hidden_var += m.hidden_var * w[k];
+            out.ao += m.ao * w[k];
+            out.rough += m.rough * w[k];
+            out.metal += m.metal * w[k];
+            out.coat += m.coat * w[k];
+            out.f0 += m.f0 * w[k];
+            out.wet_rough += m.wet_rough * w[k];
+            out.wet_darken += m.wet_darken * w[k];
+            sum += w[k];
+        }
+    }
+    n /= sum;
+    out.hidden_var /= sum;
+    out.ao /= sum;
+    out.rough /= sum;
+    out.metal /= sum;
+    out.coat /= sum;
+    out.f0 /= sum;
+    out.wet_rough /= sum;
+    out.wet_darken /= sum;
+    // The materials' slopes, averaged, are less steep than either's: what they no longer show is roughness, as a read
+    // of a normal map's smaller copy makes its own (`hidden_var`).
+    out.hidden_var += max(1.0 - dot(n, n), 0.0);
+    out.n = normalize(n);
+    return out;
+}
+
 // The ground's height over the ground about it at `uv` on the soft ground's map, feet.
 fn rut_height(uv: vec2<f32>) -> f32 {
     let t = textureSampleLevel(rut_map, map_sampler, uv, 0.0);
@@ -528,44 +856,6 @@ fn fs_main(in: VertexOut, @builtin(front_facing) front: bool) -> @location(0) ve
     let pbr_ldx = dpdx(pbr_luma);
     let pbr_ldy = dpdy(pbr_luma);
     let pbr_noise_slope = textureSampleGrad(detail_noise, detail_sampler, in.world.xz / 14.0, wx.xz / 14.0, wy.xz / 14.0).gb - 0.5;
-    // OMC only: the slot's terrain maps (row 3 of `place`, ground.rs): r its pair, g which it has (1 the normal, 2 the
-    // ORM) and 4 laid over the world, b and a the feet a world map repeats over in 64ths. Read with explicit gradients,
-    // the tile's or the world's, so they may be read in a branch. The ground boxes' faces take them as the ground does.
-    var map_flags = 0u;
-    var map_n = vec3<f32>(0.0, 0.0, 1.0);
-    var map_orm = vec4<f32>(1.0);
-    var map_feet = 32.0;
-    // OMC only: the slopes of the normal map that a read averages away (its smaller copies keep them, ground.rs
-    // `map_mip`) and all of the map's (its smallest copy's), unscaled.
-    var map_var = 0.0;
-    var map_var_all = 0.0;
-    // How much of a world map a face takes: laid over the world from above, it stretches up a steep slope or a box's
-    // wall, and there it gives way to the slot's values. A tile's map lies on any face.
-    var map_up = 1.0;
-    let map_at = floor(textureLoad(place, vec2<i32>(i32(slot + 0.5), 3), 0) * 255.0 + 0.5);
-    map_flags = u32(map_at.g);
-    if (map_flags & 3u) != 0u {
-        map_feet = max((map_at.b + map_at.a * 256.0) / 64.0, 0.015625);
-        var map_uv = local;
-        var map_dx = across;
-        var map_dy = down;
-        if (map_flags & 4u) != 0u {
-            map_uv = fract(in.world.xz / map_feet);
-            map_dx = wx.xz / map_feet * mip_scale;
-            map_dy = wy.xz / map_feet * mip_scale;
-            map_up = smoothstep(0.45, 0.75, abs(normalize(in.normal).y));
-        }
-        let pair = i32(map_at.r) * 2;
-        if (map_flags & 1u) != 0u {
-            let nt = textureSampleGrad(terrain_maps, detail_sampler, map_uv, pair, map_dx, map_dy);
-            map_n = nt.xyz * 2.0 - 1.0;
-            map_var = (1.0 - nt.w) * MAP_VAR_MAX;
-            map_var_all = (1.0 - textureSampleLevel(terrain_maps, detail_sampler, map_uv, pair, 16.0).w) * MAP_VAR_MAX;
-        }
-        if (map_flags & 2u) != 0u {
-            map_orm = textureSampleGrad(terrain_maps, detail_sampler, map_uv, pair + 1, map_dx, map_dy);
-        }
-    }
     // OMC only: the ground the tires pressed down in soft ground; the boxes' faces (a bridge's deck) keep their ruts'
     // ribbons.
 #ifdef BOXES
@@ -803,19 +1093,6 @@ fn fs_main(in: VertexOut, @builtin(front_facing) front: bool) -> @location(0) ve
             shadow = sun_shadow(in.world, normalize(in.normal), in.depth);
         }
 #ifdef GROUND_PBR
-        // Per-tile PBR parameters packed in rows 1 and 2 of `place` (ground.rs).
-        let slot_i = i32(slot + 0.5);
-        let pbr_row1 = textureLoad(place, vec2<i32>(slot_i, 1), 0);
-        let pbr_row2 = textureLoad(place, vec2<i32>(slot_i, 2), 0);
-        var g_rough = clamp(pbr_row1.r, 0.06, 1.0);
-        var g_metal = pbr_row1.g;
-        var g_coat = pbr_row1.b;
-        let g_nscale = pbr_row1.a * 2.0 * view.pbr.w;
-        let g_wet_rough = max(pbr_row2.r, 0.12);
-        let g_wet_darken = pbr_row2.g * 0.6;
-        let g_ao_str = pbr_row2.b;
-        let g_f0 = 0.16 * pbr_row2.a * pbr_row2.a;
-        // Distance-faded surface micro-normal perturbation from detail noise and tile relief.
         let pbr_dist = distance(view.eye.xyz, in.world);
         let pbr_fade = 1.0 - smoothstep(45.0, 260.0, pbr_dist);
         // OMC only: the ground's own shape, before its maps and relief, which a film of rain lies on (below).
@@ -827,46 +1104,25 @@ fn fs_main(in: VertexOut, @builtin(front_facing) front: bool) -> @location(0) ve
 #else
         let bare = 1.0;
 #endif
-        // OMC only: the slot's normal map in place of that relief, as strong as its normal strength and the relief
-        // strength, faded toward flat as that is but over a distance that grows with its repeat (8 ft and under as the
-        // relief; a tile's map over its 32 ft cell). Where a face takes a world map only in part, the relief has the rest.
-        let has_map_n = (map_flags & 1u) != 0u;
-        let relief_w = select(1.0, 1.0 - map_up, has_map_n) * bare;
-        // OMC only: the map's slopes that are not drawn, as roughness (below): those a read averaged away, and as the
-        // map fades out with distance all of them. So a bumpy ground far off stays as dull as its bumps make it,
-        // instead of turning into a smooth face that mirrors the sky beside a ground whose map has not faded yet.
-        var hidden_var = 0.0;
-        if has_map_n {
-            let world_space = (map_flags & 4u) != 0u;
-            let reach = max(select(32.0, map_feet, world_space) / 8.0, 1.0);
-            let map_full = g_nscale * map_up * bare;
-            let map_s = map_full * (1.0 - smoothstep(45.0 * reach, 260.0 * reach, pbr_dist));
-            hidden_var = map_var * map_s * map_s + map_var_all * max(map_full * map_full - map_s * map_s, 0.0);
-            if map_s > 0.001 {
-                n = ground_map_normal(vec3<f32>(map_n.xy * map_s, max(map_n.z, 0.05)), n, world_space, wx, wy, across, down);
-            }
+        // The tile's material (`ground_mat`), and on the ground near a cell's edge the materials across it
+        // (`ground_mat_blend`).
+        let pbr_at = MatPoint(in.world, n, wx, wy, mip_scale, abs(normalize(in.normal).y), pbr_dist, pbr_fade, bare, pbr_noise_slope, pbr_ldx, pbr_ldy, pbr_luma);
+        let slot_i = i32(slot + 0.5);
+        var mat = ground_mat(slot_i, local, across, down, pbr_at);
+#ifndef BOXES
+        if ground.cells.y > 0.5 {
+            mat = ground_mat_blend(mat, slot_i, local, in.local_xz, pbr_at);
         }
-        if relief_w > 0.005 && g_nscale > 0.01 && pbr_fade > 0.005 {
-            let ns = pbr_noise_slope * (0.42 * g_nscale * pbr_fade * relief_w);
-            let wx_len = max(length(wx), 1e-4);
-            let wy_len = max(length(wy), 1e-4);
-            let tx = wx / wx_len;
-            let ty = wy / wy_len;
-            let bump_t = clamp(pbr_ldx * 3.5, -0.5, 0.5) * tx + clamp(pbr_ldy * 3.5, -0.5, 0.5) * ty;
-            let relief = vec3<f32>(-ns.x, 0.0, ns.y) - bump_t * (0.35 * g_nscale * pbr_fade * relief_w);
-            n = normalize(n + relief);
-        }
-        // Subtle cavity AO from tile luminance depressions.
-        var g_ao = mix(1.0, clamp(0.55 + pbr_luma * 0.65, 0.45, 1.0), g_ao_str * 0.6 * bare);
-        if (map_flags & 2u) != 0u {
-            // OMC only: the slot's ORM map: its occlusion over that (by the slot's AO strength), and its roughness, metal
-            // and clear coat in place of the slot's values, as much as the face takes the map. The weather below works on
-            // them as on those.
-            g_ao *= mix(1.0, map_orm.r, g_ao_str * map_up * bare);
-            g_rough = mix(g_rough, clamp(map_orm.g, 0.06, 1.0), map_up);
-            g_metal = mix(g_metal, map_orm.b, map_up);
-            g_coat = mix(g_coat, map_orm.a, map_up);
-        }
+#endif
+        n = mat.n;
+        var g_rough = mat.rough;
+        var g_metal = mat.metal;
+        var g_coat = mat.coat;
+        var g_ao = mat.ao;
+        let g_f0 = mat.f0;
+        let g_wet_rough = mat.wet_rough;
+        let g_wet_darken = mat.wet_darken;
+        let hidden_var = mat.hidden_var;
         // OMC only: the ruts in soft ground. Their slopes tip the light as the relief does, faded with it; a trench's
         // floor sees less of the sky; pressed ground is smoother.
         if rut.dark + abs(rut.height) > 0.0 {

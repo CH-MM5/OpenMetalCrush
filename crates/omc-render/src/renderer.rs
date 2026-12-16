@@ -5378,7 +5378,7 @@ fn write_levels<'a>(q: &wgpu::Queue, tex: &wgpu::Texture, layer: u32, side: u32,
     bytes
 }
 
-fn downsample(src: &[u8], w: u32, h: u32, nw: u32, nh: u32) -> Vec<u8> {
+pub(crate) fn downsample(src: &[u8], w: u32, h: u32, nw: u32, nh: u32) -> Vec<u8> {
     let mut out = vec![0u8; (nw * nh * 4) as usize];
     for y in 0..nh {
         for x in 0..nw {
