@@ -21,9 +21,9 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 /// The commands this module registers (to take them off again when the race ends).
-pub const RACE_COMMANDS: [&str; 21] = [
+pub const RACE_COMMANDS: [&str; 22] = [
     "info", "bots", "fly", "watch", "physics", "backdrop", "overlap", "addbot", "kickbot", "laps", "finish", "map", "weather", "skill", "truck", "freeroam",
-    "exit", "restart", "quit", "tourney", "camera",
+    "exit", "restart", "quit", "tourney", "camera", "heliline",
 ];
 
 /// The opponents' difficulties as the console names them (`SKILLS`).
@@ -586,6 +586,30 @@ pub fn register(console: &mut Console<ConsoleCx>, desk: &SharedDesk, spectator: 
         })
         .with_complete(move |_, _| dk.borrow().bots().iter().map(|b| b.1.to_lowercase()).collect()),
     );
+    // OMC-only debug overlay. Each new race starts with the line off.
+    let tx = sim.clone();
+    use crate::sim_thread::HeliLine;
+    let current = std::cell::Cell::new(HeliLine::Off);
+    const HELI_USAGE: &str = "heliline [0|1|2|off|direct|path]";
+    console.register(
+        "heliline",
+        Command::new(Some(HELI_USAGE), "cycle helicopter preview (0 off, 1 direct, 2 full path)", move |_, args, _| {
+            let mode = match (args.len(), args.first().map(|s| s.to_ascii_lowercase()).as_deref()) {
+                (0, _) => match current.get() {
+                    HeliLine::Off => HeliLine::Direct,
+                    HeliLine::Direct => HeliLine::Path,
+                    HeliLine::Path => HeliLine::Off,
+                },
+                (1, Some("0" | "off")) => HeliLine::Off,
+                (1, Some("1" | "on" | "direct")) => HeliLine::Direct,
+                (1, Some("2" | "path")) => HeliLine::Path,
+                _ => return Ok(Some(usage(HELI_USAGE, format!("{:?}", current.get())))),
+            };
+            let _ = tx.send(crate::sim_thread::SimCommand::HeliLine(mode));
+            current.set(mode);
+            Ok(Some(format!("Helicopter preview {mode:?}.")))
+        }),
+    );
     let tx = sim.clone();
     console.register(
         "laps",
@@ -790,6 +814,28 @@ mod tests {
         assert_eq!(skill_index("son"), Some(3));
         assert_eq!(skill_index("1"), Some(1));
         assert_eq!(skill_index("7"), None);
+    }
+
+    #[test]
+    fn heliline_cycles_and_accepts_explicit_states_only_during_a_race() {
+        let mut c: Console<ConsoleCx> = Console::new(Vec::new(), None);
+        let (tx, rx) = crossbeam_channel::unbounded();
+        register(&mut c, &SharedDesk::default(), false, tx);
+        let strings = omc_rules::strings::Strings::default();
+        let tr = omc_ui::panels::widgets::Tr(&strings);
+        let mut cx = ConsoleCx::default();
+        use crate::sim_thread::HeliLine::{Direct, Off, Path};
+        for (args, expected) in [
+            ("", Direct), ("", Path), ("", Off), ("on", Direct), ("1", Direct), ("2", Path),
+            ("off", Off), ("direct", Direct), ("PATH", Path), ("0", Off),
+        ] {
+            c.run(&mut cx, &format!("heliline {args}"), &tr);
+            assert!(matches!(rx.try_recv(), Ok(crate::sim_thread::SimCommand::HeliLine(on)) if on == expected));
+        }
+        c.run(&mut cx, "heliline invalid", &tr);
+        unregister(&mut c);
+        c.run(&mut cx, "heliline", &tr);
+        assert!(rx.is_empty());
     }
 
     #[test]

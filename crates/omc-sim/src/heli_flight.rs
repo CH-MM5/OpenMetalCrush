@@ -236,6 +236,9 @@ pub struct Flight {
     pub from_heading: f64,
     pub to_pos: [f64; 3],
     pub to_heading: f64,
+    pub cruise_y: f64,
+    pub lift_delay: f64,
+    pub descent_lead: f64,
     pub angle: f64,
 }
 
@@ -250,7 +253,41 @@ pub fn create_flight(s: &Mtm2TruckState, pos: [f64; 3], heading: f64, teryl: boo
         from_heading: s.euler[2],
         to_pos: pos,
         to_heading: heading,
+        cruise_y: s.pos[1].max(pos[1]) + CRUISE_FT,
+        lift_delay: 0.0,
+        descent_lead: 0.0,
         angle: (s.pos[0] - pos[0]).atan2(s.pos[2] - pos[2]),
+    }
+}
+
+/// The same OMC rescue arc drives the truck and the full heliline preview.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct RescuePath {
+    start: [f64; 3],
+    drop: [f64; 3],
+    peak: f64,
+    lift_delay: f64,
+    descent_lead: f64,
+}
+
+impl RescuePath {
+    /// Two parabolas share a horizontal tangent at the crest. Ease horizontal travel so that
+    /// a nearby obstacle can delay crossing without introducing a corner or a stop at the crest.
+    pub fn point(&self, u: f64) -> [f64; 3] {
+        let span = 1.0 - self.lift_delay - self.descent_lead;
+        let travel = smooth(((u - self.lift_delay) / span).clamp(0.0, 1.0));
+        let base = if u < 0.5 { self.start[1] } else { self.drop[1] };
+        let height = lerp(base, self.peak, 4.0 * u * (1.0 - u));
+        [lerp(self.start[0], self.drop[0], travel), height, lerp(self.start[2], self.drop[2], travel)]
+    }
+}
+
+impl Flight {
+    pub fn path(&self) -> RescuePath {
+        RescuePath {
+            start: self.from_pos, drop: self.to_pos, peak: self.cruise_y,
+            lift_delay: self.lift_delay, descent_lead: self.descent_lead,
+        }
     }
 }
 
@@ -262,30 +299,28 @@ pub fn flight_seconds() -> f64 {
 /// ground under a truck at height y.
 pub fn step_flight(f: &mut Flight, s: &mut Mtm2TruckState, dt: f64, ground_at: impl Fn(f64, f64, f64) -> f64) -> bool {
     f.t += dt;
-    let carry_end = APPROACH_S + CARRY_S;
-    let end = carry_end + SET_DOWN_S;
+    let end = flight_seconds();
     if f.t < APPROACH_S {
         return false;
     }
-    let (x, z, y, u);
-    if f.t < carry_end {
-        u = smooth((f.t - APPROACH_S) / CARRY_S);
-        x = lerp(f.from_pos[0], f.to_pos[0], u);
-        z = lerp(f.from_pos[2], f.to_pos[2], u);
-        y = lerp(f.from_pos[1], f.to_pos[1] + CRUISE_FT, u);
-    } else {
-        u = 1.0;
-        x = f.to_pos[0];
-        z = f.to_pos[2];
-        y = lerp(f.to_pos[1] + CRUISE_FT, f.to_pos[1] + DROP_FT, smooth(min(1.0, (f.t - carry_end) / SET_DOWN_S)));
-    }
-    s.pos[0] = x;
-    s.pos[2] = z;
-    s.pos[1] = max(y, ground_at(x, z, y) + CLEARANCE_FT);
+    let u = smooth(((f.t - APPROACH_S) / (CARRY_S + SET_DOWN_S)).min(1.0));
+    let [x, y, z] = f.path().point(u);
+    // Keep the normal release clearance as the preview continues to the landing surface.
+    let floor = if u >= 0.5 { f.to_pos[1] + DROP_FT } else { f.from_pos[1] };
+    s.pos = [x, y.max(floor).max(ground_at(x, z, y) + CLEARANCE_FT), z];
     s.euler[0] = f.from_pitch * (1.0 - u);
     s.euler[1] = f.from_roll * (1.0 - u);
     s.euler[2] = f.from_heading + wrap_pi(f.to_heading - f.from_heading) * u;
     f.t >= end
+}
+
+impl HeliVisual {
+    // Keep the airframe clear of the waves (OpenMTM2 heli-flight.js clearWater).
+    pub fn clear_water(&mut self, level: Option<f64>) {
+        if let Some(level) = level {
+            self.pos[1] = self.pos[1].max(level + 4.0);
+        }
+    }
 }
 
 /// Where the helicopter is drawn.
@@ -345,6 +380,19 @@ pub fn timer_visual(timer: f64, pos: &[f64; 3], heading: f64) -> Option<HeliVisu
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn underwater_rescue_clears_water() {
+        let truck = [10.0, 140.0, 20.0];
+        let mut heli = timer_visual(9.0, &truck, 0.0).unwrap();
+        heli.clear_water(None);
+        assert_eq!(heli.pos[1], 152.0);
+        heli.clear_water(Some(185.0));
+        assert_eq!(heli.pos, [10.0, 189.0, 20.0]);
+        let mut high = timer_visual(14.0, &truck, 0.0).unwrap();
+        high.clear_water(Some(185.0));
+        assert_eq!(high.pos[1], 312.0);
+    }
 
     #[test]
     fn window_wraps() {

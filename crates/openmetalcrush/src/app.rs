@@ -1882,7 +1882,7 @@ impl App {
         let size = run.renderer.size();
         let strings = self.shell.strings();
         let tr = |s: &str| strings.tr(s);
-        let hud = self.race_hud.build(&HudState {
+        let mut hud = self.race_hud.build(&HudState {
             race,
             results: frame.results.as_ref(),
             settings: &self.shell.settings,
@@ -1919,6 +1919,18 @@ impl App {
             cockpit3d: looks.cockpit3d,
             mirror: looks.hud_mirror,
         });
+        if let (Some(preview), Some(player)) = (frame.heli_preview, shown.first()) {
+            use crate::sim_thread::HeliPreview;
+            let size = [size.0 as f64, size.1 as f64];
+            let near = |p| nearest_copy(p, player.pos, w);
+            match preview {
+                HeliPreview::Direct(drop) => race_hud::heli_line(&mut hud, size, &camera, &[player.pos, near(drop)]),
+                HeliPreview::Path(path) => {
+                    let points: [_; 65] = std::array::from_fn(|i| near(path.point(i as f64 / 64.0)));
+                    race_hud::heli_line(&mut hud, size, &camera, &points);
+                }
+            }
+        }
         let draw_ft = crate::race_settings::draw_distance_ft(&self.shell.settings);
         // After the camera is placed: the arrow faces it, and what the mode draws as the race runs (race.js).
         if let Some(rs) = self.race_scene.as_mut().filter(|_| !fly_by) {

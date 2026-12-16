@@ -133,6 +133,18 @@ fixes are done.
   cover dulls the paint's shine (the film at most 0.9 of the body's art and 0.78 of a tire's). Replays draw clean trucks for now. OpenMTM2 to follow. Tests: `truck_grime` (7), the
   presets'.
 
+### Helicopter landing preview (OMC only)
+
+OMC carries the truck along a smooth arc over solid models and ground boxes. Obstacles near either end
+delay the forward movement or bring it to a stop earlier for the descent. The route uses the nearest
+copy of the destination across a world seam. Obstacles are checked at pickup, so moving objects can change
+position after planning.
+
+In the race console, `heliline` cycles from off to direct to full path and back to off. Each race starts off.
+`heliline 1` (direct, on) connects the current truck position to the landing surface. `heliline 2` (path)
+shows the same arc as the rescue, keeping the full route visible after pickup. Both draw through scenery
+and mark the landing surface with a ring. `heliline 0` (off) disables the preview.
+
 ### A console command for the camera (OMC only)
 
 - **OpenMTM2:** the race console has no camera command; the views, the cycle and the free look are the Camera key's

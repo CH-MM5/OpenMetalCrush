@@ -1071,18 +1071,8 @@ fn finder(c: &mut Canvas, cp: &CockpitArt, art: &HudArt, s: &HudState, gates: &[
     }
 }
 
-/// The names over the trucks (name-tags.js `update`): projected over each roof, white with a black edge, a second
-/// line (the truck under the driver) in red.
-fn name_tags(c: &mut Canvas, art: &HudArt, s: &HudState) {
-    let mode = s.names_mode.min(3) as u8;
-    // An extension's labels add their lines under the race's own (`extensionTruckLabels`), even with the names off.
-    let ext_state = s.mode.and_then(|m| m.state.as_ref());
-    if mode == omc_rules::names::NAMES_OFF && ext_state.is_none() {
-        return;
-    }
-    let Some(font) = art.hud.as_deref() else { return };
-    let (w, h) = c_size(c);
-    let cam = &s.camera;
+/// Horizontal and vertical offsets in units of half the screen height at unit depth, and depth in feet.
+fn camera_space(cam: &CameraInput) -> impl Fn([f64; 3]) -> [f64; 3] + '_ {
     // The camera's frame in the game's axes (the scene's z mirrored back): projection is the same either way.
     let norm = |v: [f64; 3]| {
         let l = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt().max(1e-9);
@@ -1095,7 +1085,82 @@ fn name_tags(c: &mut Canvas, art: &HudArt, s: &HudState) {
     let r = norm(cross(f, scene(cam.up)));
     let u = cross(r, f);
     let t = (cam.fov_deg.to_radians() / 2.0).tan();
-    let aspect = w / h;
+
+    move |p| {
+        let d = scene([p[0] - cam.position[0], p[1] - cam.position[1], p[2] - cam.position[2]]);
+        [dot(d, r) / t, dot(d, u) / t, dot(d, f)]
+    }
+}
+
+/// OMC-only diagnostic. Draw through scenery so a drop below a bridge stays visible.
+pub fn heli_line(hud: &mut Hud, size: [f64; 2], cam: &CameraInput, path: &[[f64; 3]]) {
+    const NEAR: f64 = 0.5;
+    let view = camera_space(cam);
+    // Clip before dividing by depth, including when the camera sits inside the truck.
+    let clip = |p: &mut [f64; 3], q: [f64; 3]| {
+        if p[2] < NEAR {
+            let u = (NEAR - p[2]) / (q[2] - p[2]);
+            p[0] += u * (q[0] - p[0]);
+            p[1] += u * (q[1] - p[1]);
+            p[2] = NEAR;
+        }
+    };
+    let [w, h] = size;
+    let screen = |[x, y, z]: [f64; 3]| [(w + h * x / z) * 0.5, (1.0 - y / z) * h * 0.5];
+    let mut c = Canvas::new(hud, size);
+    let k = (h / 720.0).max(1.0);
+    let cyan = [0, 245, 255];
+    // Stroke each visible run as a whole so individual segment outlines never cross the cyan curve.
+    let mut points = Vec::with_capacity(path.len());
+    let mut stroke = |points: &mut Vec<[f64; 2]>| {
+        if let [a, b] = points[..] {
+            c.line(a, b, 5.0 * k, BLACK, 0.85, true);
+            c.line(a, b, 2.5 * k, cyan, 1.0, true);
+        } else {
+            c.path(points, 5.0 * k, BLACK, 0.85, None);
+            c.path(points, 2.5 * k, cyan, 1.0, None);
+        }
+        points.clear();
+    };
+    for segment in path.windows(2) {
+        let (mut a, mut b) = (view(segment[0]), view(segment[1]));
+        if a[2] < NEAR && b[2] < NEAR {
+            continue;
+        }
+        let exits = b[2] < NEAR;
+        clip(&mut a, b);
+        clip(&mut b, a);
+        let (a, b) = (screen(a), screen(b));
+        if a != b {
+            if points.is_empty() {
+                points.push(a);
+            }
+            points.push(b);
+        }
+        if exits {
+            stroke(&mut points);
+        }
+    }
+    stroke(&mut points);
+    if let Some(drop) = path.last().copied().map(view).filter(|p| p[2] >= NEAR) {
+        let b = screen(drop);
+        c.ring(b, 8.0 * k, 5.0 * k, BLACK, 0.9);
+        c.ring(b, 8.0 * k, 2.5 * k, cyan, 1.0);
+    }
+}
+
+/// The names over the trucks (name-tags.js `update`): projected over each roof, white with a black edge, a second
+/// line (the truck under the driver) in red.
+fn name_tags(c: &mut Canvas, art: &HudArt, s: &HudState) {
+    let mode = s.names_mode.min(3) as u8;
+    // An extension's labels add their lines under the race's own (`extensionTruckLabels`), even with the names off.
+    let ext_state = s.mode.and_then(|m| m.state.as_ref());
+    if mode == omc_rules::names::NAMES_OFF && ext_state.is_none() {
+        return;
+    }
+    let Some(font) = art.hud.as_deref() else { return };
+    let (w, h) = c_size(c);
+    let view = camera_space(&s.camera);
     let scale = name_tag_scale(h);
     let alpha = 1.0 - cm::name_transparency(s.settings.name_transparency);
     let saved = c.alpha;
@@ -1150,13 +1215,11 @@ fn name_tags(c: &mut Canvas, art: &HudArt, s: &HudState) {
             coloured = Some(Some(pieces));
         }
         let mark = s.mode.and_then(|m| m.marks.get(i).copied().flatten());
-        let p = scene([truck.pos[0], truck.pos[1] + TAG_ABOVE_FT, truck.pos[2]]);
-        let d = [p[0] - cam.position[0], p[1] - cam.position[1], p[2] + cam.position[2]];
-        let depth = dot(d, f);
+        let [x, y, depth] = view([truck.pos[0], truck.pos[1] + TAG_ABOVE_FT, truck.pos[2]]);
         if depth < 0.5 {
             continue;
         }
-        let (nx, ny) = (dot(d, r) / (depth * t * aspect), dot(d, u) / (depth * t));
+        let (nx, ny) = (x / depth * h / w, y / depth);
         if nx.abs() > 1.1 || ny.abs() > 1.1 {
             continue;
         }
@@ -1316,6 +1379,33 @@ fn results(hud: &mut Hud, r: &RaceView, names: &[String]) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn heliline_projects_the_drop_and_clips_behind_the_camera() {
+        use super::*;
+        use omc_render::HudShape;
+        let cam = CameraInput { position: [0.0; 3], forward: [0.0, 0.0, 1.0], up: [0.0, 1.0, 0.0], fov_deg: 90.0 };
+        let draw = |from, to| {
+            let mut hud = Hud::default();
+            heli_line(&mut hud, [800.0, 600.0], &cam, &[from, to]);
+            hud.shapes
+        };
+        let truck = [0.0, 0.0, 10.0];
+        let behind = [2.0, 0.0, -5.0];
+        let shapes = draw(truck, [5.0, -2.0, 10.0]);
+        assert!(matches!(shapes[0], HudShape::Line { a: [400.0, 300.0], b: [550.0, 360.0], .. }));
+        assert!(matches!(shapes[3], HudShape::Ring { centre: [550.0, 360.0], .. }));
+        assert_eq!(draw(truck, behind).len(), 2);
+        assert_eq!(draw(behind, truck).len(), 4);
+        assert!(draw(behind, behind).is_empty());
+
+        let mut hud = Hud::default();
+        let path = [truck, [0.0, 2.0, 10.0], [5.0, 2.0, 10.0], [5.0, -2.0, 10.0]];
+        heli_line(&mut hud, [800.0, 600.0], &cam, &path);
+        assert_eq!(hud.shapes.len(), 4);
+        assert!(matches!(&hud.shapes[1], HudShape::Path { points, .. } if points.len() == 4));
+        assert!(matches!(hud.shapes[3], HudShape::Ring { centre: [550.0, 360.0], .. }));
+    }
+
     #[test]
     fn race_time() {
         assert_eq!(super::format_race_time(83.456), "1:23.45");
