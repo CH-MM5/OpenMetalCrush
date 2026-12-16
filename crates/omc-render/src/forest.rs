@@ -133,9 +133,10 @@ pub fn chunk_runs(scene: &ForestScene, first: u32, push: &mut dyn FnMut([f32; 16
 }
 
 /// Whether a chunk is drawn (`placeForest`): `edge` how far its nearest edge is from the eye, `was_near` whether it
-/// was near last frame. Returns (drawn, near).
-pub fn chunk_shown(lod: ForestLod, edge: f32, was_near: bool) -> (bool, bool) {
-    let near = edge < FOREST_MODEL_FT + if was_near { FOREST_LOD_PLAY_FT } else { 0.0 };
+/// was near last frame, `model_ft` the distance within which it is models (Options, `FOREST_MODEL_FT` by default).
+/// Returns (drawn, near).
+pub fn chunk_shown(lod: ForestLod, edge: f32, was_near: bool, model_ft: f32) -> (bool, bool) {
+    let near = edge < model_ft + if was_near { FOREST_LOD_PLAY_FT } else { 0.0 };
     match lod {
         ForestLod::Always => (true, near),
         ForestLod::Model => (near, near),
@@ -264,7 +265,7 @@ impl Forest {
 
     /// Once a frame (`placeForest`): each chunk at the copy of the world nearest the eye (scene feet), as its models or
     /// its cards by how near it is. Whether anything moved or turned on or off.
-    pub fn frame(&mut self, q: &wgpu::Queue, eye: [f32; 3]) -> bool {
+    pub fn frame(&mut self, q: &wgpu::Queue, eye: [f32; 3], model_ft: f32) -> bool {
         let (ex, ez) = (eye[0], eye[2]);
         let half = FOREST_CHUNK_FT / 2.0;
         let mut moved = false;
@@ -273,7 +274,7 @@ impl Forest {
             let shift = if self.wraps { block_shift(x, z, ex, ez, self.world_ft) } else { [0.0, 0.0] };
             let edge = ((x + shift[0] - ex).abs() - half).max(0.0).hypot(((z + shift[1] - ez).abs() - half).max(0.0));
             let (was, shown, was_near) = self.now[k];
-            let (visible, near) = chunk_shown(c.lod, edge, was_near);
+            let (visible, near) = chunk_shown(c.lod, edge, was_near, model_ft);
             if was != shift {
                 q.write_buffer(&self.shifts, k as u64 * 16, bytemuck::cast_slice(&[shift[0], shift[1], 0.0, 0.0]));
                 moved = true;
@@ -356,14 +357,14 @@ mod tests {
 
     #[test]
     fn a_chunk_shows_its_models_near_and_its_cards_far_with_play_at_the_edge() {
-        assert_eq!(chunk_shown(ForestLod::Model, 100.0, false), (true, true));
-        assert_eq!(chunk_shown(ForestLod::Card, 100.0, false), (false, true));
-        assert_eq!(chunk_shown(ForestLod::Model, 540.0, false), (false, false));
-        assert_eq!(chunk_shown(ForestLod::Card, 540.0, false), (true, false));
+        assert_eq!(chunk_shown(ForestLod::Model, 100.0, false, FOREST_MODEL_FT), (true, true));
+        assert_eq!(chunk_shown(ForestLod::Card, 100.0, false, FOREST_MODEL_FT), (false, true));
+        assert_eq!(chunk_shown(ForestLod::Model, 540.0, false, FOREST_MODEL_FT), (false, false));
+        assert_eq!(chunk_shown(ForestLod::Card, 540.0, false, FOREST_MODEL_FT), (true, false));
         // Once near, it stays near for 64 ft more.
-        assert_eq!(chunk_shown(ForestLod::Model, 540.0, true), (true, true));
-        assert_eq!(chunk_shown(ForestLod::Model, 580.0, true), (false, false));
-        assert!(chunk_shown(ForestLod::Always, 9000.0, false).0);
+        assert_eq!(chunk_shown(ForestLod::Model, 540.0, true, FOREST_MODEL_FT), (true, true));
+        assert_eq!(chunk_shown(ForestLod::Model, 580.0, true, FOREST_MODEL_FT), (false, false));
+        assert!(chunk_shown(ForestLod::Always, 9000.0, false, FOREST_MODEL_FT).0);
         assert_eq!(block_shift(100.0, 0.0, 8000.0, 0.0, 8192.0), [8192.0, 0.0]);
     }
 }

@@ -124,6 +124,10 @@ impl CameraLook {
     pub fn pitch(&self) -> f64 {
         self.pitch
     }
+    /// The mouse's own yaw, without the half turn of looking back (the cockpit and the Hood, which look back their way).
+    pub fn mouse_yaw(&self) -> f64 {
+        self.yaw
+    }
     pub fn back(&self) -> bool {
         self.back
     }

@@ -688,6 +688,7 @@ impl Game {
             r.draw_offscreen = self.args.hidden() || pf.capture.is_some();
             // Options' V-sync, at once (render/xr/xr-host.js reads it every frame); `--vsync` overrides it.
             r.set_vsync(crate::app::wanted_vsync(self.args.vsync, self.args.bench.is_some(), self.panels.as_ref().is_none_or(|p| p.settings.vsync)));
+            r.set_forest_model_ft(self.panels.as_ref().map_or(omc_rules::settings::EVO_FOREST_MODEL_FT, |p| p.settings.evo_forest_model_ft) as f32);
             let input = FrameInput {
                 camera: pf.camera,
                 trucks: &pf.trucks,

@@ -790,6 +790,8 @@ struct Pending {
 type Prepared = (Option<WorldSet>, Option<crate::post::Post>);
 
 pub struct Renderer {
+    /// Options' Evo forest model distance, feet (`set_forest_model_ft`).
+    forest_model_ft: f32,
     surface: wgpu::Surface<'static>,
     device: wgpu::Device,
     queue: wgpu::Queue,
@@ -1174,6 +1176,7 @@ impl Renderer {
         let sprites = crate::sprites::SpritePass::new(&device, format);
         let timer = GpuTimer::new(&device, &queue);
         let mut renderer = Renderer {
+            forest_model_ft: crate::forest::FOREST_MODEL_FT,
             surface,
             adapter_info: adapter.get_info(),
             present_modes: caps.present_modes,
@@ -1620,6 +1623,11 @@ impl Renderer {
 
     /// V-sync on or off, at once (OpenMTM2's Options, Display, V-sync, which `render/xr/xr-host.js` reads every frame):
     /// the surface is configured again only when the setting changes.
+    /// Options' Evo forest model distance, feet, at once: chunks nearer are models, the rest flat pictures.
+    pub fn set_forest_model_ft(&mut self, ft: f32) {
+        self.forest_model_ft = ft;
+    }
+
     pub fn set_vsync(&mut self, vsync: bool) {
         if vsync == self.vsync {
             return;
@@ -2721,7 +2729,7 @@ impl Renderer {
         // 4x4 Evolution's forest chunks at the copy nearest the eye, as models or cards (track-scene.js `placeForest`).
         if let Some(fo) = self.track.as_mut().and_then(|t| t.forest.as_mut()) {
             let e = f.camera.position;
-            fo.frame(&self.queue, [e[0] as f32, e[1] as f32, -e[2] as f32]);
+            fo.frame(&self.queue, [e[0] as f32, e[1] as f32, -e[2] as f32], self.forest_model_ft);
         }
         // The vegetation's chunks at the copy of the world nearest the eye (vegetation.js `update`).
         if let Some(v) = self.track.as_mut().and_then(|t| t.vegetation.as_mut()) {

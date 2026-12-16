@@ -21,9 +21,13 @@ pub struct Canvas<'a> {
 }
 
 /// The version mark in the corner of every screen (OpenMTM2 `src/ui/watermark.js`): "OpenMetalCrush v0.8.0" in the HUD's
-/// font (FNT1_480, or OpenMTM2's own with "OpenMTM2 font in-game") at the HUD's whole-number scale, white over a black
+/// font (FNT1_480, or OpenMTM2's own with "OpenMTM2 font in-game") at 0.7 of the HUD's whole-number scale (smaller than
+/// OpenMTM2's, user report: it ran into the tachometer's figures), white over a black
 /// shadow one font pixel down and right, at 0.7, 8 by 6 points from the right and bottom edges, `lift` points higher
-/// (`liftWatermark`, over the replay's bar). Without the font, plain 18 point text (`.watermark`).
+/// (`liftWatermark`, over the replay's bar). Without the font, plain 12.6 point text (`.watermark`'s 18 at 0.7).
+/// The watermark's size against OpenMTM2's (user report, 2026-12-15).
+const WATERMARK_SIZE: f64 = 0.7;
+
 pub fn watermark(hud: &mut Hud, size: [f64; 2], ppp: f64, font: Option<&Font>, lift: f64) {
     let text = crate::product::watermark();
     let [w, h] = size;
@@ -31,10 +35,10 @@ pub fn watermark(hud: &mut Hud, size: [f64; 2], ppp: f64, font: Option<&Font>, l
         return;
     }
     let Some(font) = font else {
-        hud.texts.push(omc_render::HudText { text, at: [8.0, (6.0 + lift) as f32], size: 18.0, color: [255, 255, 255, 178], anchor: omc_render::Anchor::BottomRight });
+        hud.texts.push(omc_render::HudText { text, at: [8.0, (6.0 + lift) as f32], size: 18.0 * WATERMARK_SIZE as f32, color: [255, 255, 255, 178], anchor: omc_render::Anchor::BottomRight });
         return;
     };
-    let scale = omc_rules::hud::gauges::hud_font_scale(h);
+    let scale = omc_rules::hud::gauges::hud_font_scale(h) * WATERMARK_SIZE;
     let width = Canvas::width(font, &text, scale).ceil() + scale;
     let height = (font.line_height as f64 * scale).ceil() + scale;
     let left = (w - width - (8.0 * ppp).round()).max(0.0);
@@ -199,6 +203,18 @@ impl Row {
 }
 
 /// `createTextPanel`'s options.
+/// The width a value is set by. The in-game font's figures are not all one width, so a time right-aligned as it is
+/// would wander a little each tick: a time ("00:11.67") is placed by its shape with every figure a 0 (the widest
+/// figure), its first 0 the column's left edge, and drawn from there (user report, 2026-12-15). Other values are
+/// right-aligned as they are.
+pub fn time_template(v: &str) -> std::borrow::Cow<'_, str> {
+    if v.contains(':') && v.chars().all(|c| c.is_ascii_digit() || matches!(c, ':' | '.' | '-' | ' ')) {
+        v.chars().map(|c| if c.is_ascii_digit() { '0' } else { c }).collect::<String>().into()
+    } else {
+        v.into()
+    }
+}
+
 pub struct Panel {
     pub width: f64,
     pub scale: f64,
@@ -215,7 +231,7 @@ impl Panel {
         let content = rows
             .iter()
             .map(|r| match &r.value {
-                Some(v) => font.width(&r.label) as f64 + font.width(v) as f64 + 10.0,
+                Some(v) => font.width(&r.label) as f64 + font.width(&time_template(v)) as f64 + 10.0,
                 None => font.width(&r.label) as f64,
             } + 4.0)
             .fold(0.0, f64::max);
@@ -248,7 +264,7 @@ impl Panel {
                     vx += Canvas::width(font, t, s);
                 }
             } else if let Some(v) = &row.value {
-                let vx = x + w - pad - Canvas::width(font, v, s);
+                let vx = x + w - pad - Canvas::width(font, &time_template(v), s);
                 c.text(font, v, vx + s, ty + s, BLACK, s);
                 c.text(font, v, vx, ty, self.color, s);
             }

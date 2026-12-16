@@ -262,7 +262,7 @@ impl RaceHud {
             // Stacked as race.js stacks its canvases: the cockpit and the map under the board, the gauges and the
             // caption over them.
             if cockpit_view {
-                if let Some(cp) = art.cockpit.as_deref().filter(|_| s.cockpit_mode == 0 && !s.cockpit3d) {
+                if let Some(cp) = art.cockpit.as_deref().filter(|c| c.layout.is_some() && s.cockpit_mode == 0 && !s.cockpit3d) {
                     dashboard(&mut c, cp, &art, s);
                 }
                 // The mirror's picture over the dashboard (its own layer in race.js), turned half a circle: the
@@ -273,7 +273,7 @@ impl RaceHud {
             }
             self.map(&mut c, &art, s);
             name_tags(&mut c, &art, s);
-            let gauges_on = if cockpit_view { s.cockpit_mode == 1 || art.cockpit.is_none() && s.cockpit_mode == 0 } else { s.settings.dashboard };
+            let gauges_on = if cockpit_view { s.cockpit_mode == 1 || art.cockpit.as_ref().is_none_or(|c| c.layout.is_none()) && s.cockpit_mode == 0 } else { s.settings.dashboard };
             if gauges_on {
                 gauges_draw(&mut c, &art, s, scale);
             }
@@ -913,7 +913,8 @@ fn gauges_draw(c: &mut Canvas, art: &HudArt, s: &HudState, scale: f64) {
 
 /// OMC's gear strip alone uses a bundled smooth font at device resolution: the in-game font (Russo One) while it is
 /// chosen (the HUD's font is then the vector one), else the heading font.
-/// Fit equally spaced cells to the largest actual label, not the legacy fixed 10-pixel pitch.
+/// Fit equally spaced cells to the largest actual label, not the legacy fixed 10-pixel pitch. The strip is drawn at 0.8
+/// of its first size, its cells 0.8 as far apart (user report, 2026-12-15).
 fn gear_indicator(c: &mut Canvas, art: &HudArt, s: &HudState, scale: f64, [gx, gy, _]: [f64; 3]) {
     use omc_ui::bitmap::ttf::{Family, Style, SystemFonts};
     let items = gauges::gear_strip(s.gear, s.gears);
@@ -922,7 +923,7 @@ fn gear_indicator(c: &mut Canvas, art: &HudArt, s: &HudState, scale: f64, [gx, g
     let font = SystemFonts::shared();
     let bitmap = art.hud.as_deref();
     let family = if bitmap.is_some_and(|f| f.vector.is_some()) { Family::Game } else { Family::Heading };
-    let mut k = scale.min(h / 330.0).max(0.1);
+    let mut k = scale.min(h / 330.0).max(0.1) * 0.8;
     let measure = |k: f64, item: &str| -> f64 {
         if let Some(font) = &font {
             let style = Style::new(family, (19.0 * k) as f32, true, false);
@@ -932,7 +933,7 @@ fn gear_indicator(c: &mut Canvas, art: &HudArt, s: &HudState, scale: f64, [gx, g
         } else { 12.0 * k }
     };
     let cell = |k: f64| -> f64 {
-        items.iter().map(|t| measure(k, t)).fold(0.0, f64::max).max(14.0 * k) + 10.0 * k
+        (items.iter().map(|t| measure(k, t)).fold(0.0, f64::max).max(14.0 * k) + 10.0 * k) * 0.8
     };
     let max_width = w * 0.46;
     k *= (max_width / (cell(k) * items.len() as f64)).min(1.0);
@@ -971,6 +972,7 @@ fn gear_indicator(c: &mut Canvas, art: &HudArt, s: &HudState, scale: f64, [gx, g
 /// The cockpit's own panel, wheel, needles and shifter (cockpit.js `setDashboard`), the 640 x 480 art stretched
 /// over the view.
 fn dashboard(c: &mut Canvas, cp: &CockpitArt, art: &HudArt, s: &HudState) {
+    let Some(layout) = cp.layout.as_ref() else { return };
     let (w, h) = c_size(c);
     let (sx, sy) = (w / 640.0, h / 480.0);
     let place = |r: [f64; 4]| [r[0] * sx, r[1] * sy, r[2] * sx, r[3] * sy];
@@ -983,7 +985,7 @@ fn dashboard(c: &mut Canvas, cp: &CockpitArt, art: &HudArt, s: &HudState) {
     }
     let kph = s.settings.units == Units::Kph;
     let reading = gauges::mph_from_feet_per_second(s.speed_ft) * if kph { 1.609344 } else { 1.0 };
-    let (sp, ta) = (&cp.layout.speedometer, &cp.layout.tachometer);
+    let (sp, ta) = (&layout.speedometer, &layout.tachometer);
     // The needles on the panel's 640 x 480 pixels, scaled with it (the canvas is stretched).
     let needle = |c: &mut Canvas, centre: [f64; 2], angle: f64, radius: f64| {
         let first = c.hud.shapes.len();
@@ -995,20 +997,20 @@ fn dashboard(c: &mut Canvas, cp: &CockpitArt, art: &HudArt, s: &HudState) {
     needle(c, sp.center, gauges::gauge_angle(reading / if kph { 1.609344 } else { 1.0 }, sp.zero_angle - 90.0, sp.degrees_per_unit, 110.0), sp.radius);
     needle(c, ta.center, gauges::gauge_angle(s.rpm, ta.zero_angle - 90.0, ta.degrees_per_unit, 9000.0), ta.radius);
     if let Some(img) = cp.wheel.get(&wheel_frame(s.steer)) {
-        let r = cp.layout.steering_wheel;
+        let r = layout.steering_wheel;
         c.image(img, place([r[0], r[1], img.width as f64, img.height as f64]));
     }
     let gear = ["", "P", "R", "N", "1", "2", "3"][s.gear.clamp(0, 6) as usize];
     let shifter = if s.instruments_on { &cp.shifter_backlit } else { &cp.shifter };
     if let Some(img) = shifter.get(gear) {
-        let r = cp.layout.shifter_rect;
+        let r = layout.shifter_rect;
         c.image(img, place([r[0], r[1], img.width as f64, img.height as f64]));
     }
     if let Some(img) = cp.shift_light.as_ref().filter(|_| s.rpm >= SHIFT_LIGHT_RPM) {
-        let r = cp.layout.shift_light_rect;
+        let r = layout.shift_light_rect;
         c.image(img, place([r[0], r[1], img.width as f64, img.height as f64]));
     }
-    if let (Some(img), Some(m), true) = (cp.mirror.as_ref(), cp.layout.mirrors.first(), s.settings.mirror_on) {
+    if let (Some(img), Some(m), true) = (cp.mirror.as_ref(), layout.mirrors.first(), s.settings.mirror_on) {
         c.image(img, place([m.bitmap_rect[0], m.bitmap_rect[1], img.width as f64, img.height as f64]));
     }
 }

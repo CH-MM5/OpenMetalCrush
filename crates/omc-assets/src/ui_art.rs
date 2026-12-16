@@ -333,6 +333,10 @@ mod tests {
     #[test]
     fn the_stock_art() {
         let root = std::env::var_os("OPENMTM2_GAMES").map(std::path::PathBuf::from).unwrap_or_else(|| std::path::PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join("games"));
+        // Only with a game folder: without a POD.INI the install mounts the default list and finds nothing.
+        if crate::install::find_case_insensitive(&root.join("mtm2"), "POD.INI").is_none() {
+            return;
+        }
         let Ok(i) = crate::install::mount_install(&root.join("mtm2")) else { return };
         // An install whose POD.INI names a UI.POD it no longer has keeps its fonts and loading screens.
         if let Some(start) = ui_image(&i.pods, "START") {

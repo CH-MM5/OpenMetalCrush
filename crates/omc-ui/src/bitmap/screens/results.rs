@@ -187,7 +187,21 @@ impl Screen for Results {
             ctx.preview_second = Some(PreviewRequest { truck: r.file.clone(), rect: second_preview, mode: "still", control: Default::default() });
         }
         // The table.
-        let table = if out.art { [32.0, 287.0, 572.0, 95.0] } else { [24.0, 214.0, 592.0, 184.0] };
+        let mut table: [f32; 4] = if out.art { [32.0, 287.0, 572.0, 95.0] } else { [24.0, 214.0, 592.0, 184.0] };
+        // On the modern stage the table reaches down to the buttons: what goes under it (a mode's breakdown, the Hall
+        // of Fame note) is made room for by a shorter table, or it would lie over the buttons (user report).
+        if !out.art {
+            let detail = res.rows.iter().find(|r| r.player).map_or(0, |m| m.detail.len());
+            let cols = (((table[2] + 10.0) / 180.0).floor() as usize).max(1);
+            let mut under = 0.0;
+            if detail > 0 {
+                under += 4.0 + detail.div_ceil(cols) as f32 * ui.line_height(FontKind::Px(11)) + 2.0;
+            }
+            if res.note.is_some() {
+                under += 2.0 + ui.line_height(FontKind::Small);
+            }
+            table[3] -= under;
+        }
         if !out.art {
             ui.panel([table[0], table[1] - 14.0, table[2], table[3] + 14.0]);
             let mut x = table[0] + 3.0;

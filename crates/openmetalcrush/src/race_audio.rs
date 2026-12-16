@@ -817,7 +817,12 @@ mod tests {
     #[test]
     fn the_installs_sounds_decode_and_play_silently() {
         let Some(home) = std::env::var_os("HOME") else { return };
-        let Ok(install) = omc_assets::install::mount_install(&std::path::PathBuf::from(home).join("games/mtm2")) else { return };
+        let folder = std::path::PathBuf::from(home).join("games/mtm2");
+        // Only with a game folder: without a POD.INI the install mounts the default list and finds nothing.
+        if omc_assets::install::find_case_insensitive(&folder, "POD.INI").is_none() {
+            return;
+        }
+        let Ok(install) = omc_assets::install::mount_install(&folder) else { return };
         let mut audio = Audio::mock(Box::new(PodSounds(install.pods.clone())), omc_audio::settings::Volumes::default());
         for name in ["STARTIDL", "M1-2-M2", "ACCEL3B", "SKID-D1", "HORN1", "YEEHAW", "CRASH1", "airhorn.wav", "check2.wav", "SPLASH1", "WTR-ABV1", "SPLASH"] {
             assert!(audio.has_sample(name), "{name}");
@@ -833,7 +838,12 @@ mod tests {
     #[test]
     fn the_installs_loops_play_on() {
         let Some(home) = std::env::var_os("HOME") else { return };
-        let Ok(install) = omc_assets::install::mount_install(&std::path::PathBuf::from(home).join("games/mtm2")) else { return };
+        let folder = std::path::PathBuf::from(home).join("games/mtm2");
+        // Only with a game folder: without a POD.INI the install mounts the default list and finds nothing.
+        if omc_assets::install::find_case_insensitive(&folder, "POD.INI").is_none() {
+            return;
+        }
+        let Ok(install) = omc_assets::install::mount_install(&folder) else { return };
         let mut audio = Audio::mock(Box::new(PodSounds(install.pods.clone())), omc_audio::settings::Volumes::default());
         let mut voices = Vec::new();
         for (name, rate) in [("STARTIDL", 1.0), ("M1-2-M2", 1.3), ("ACCEL3B", 0.8), ("FARM", 1.0)] {

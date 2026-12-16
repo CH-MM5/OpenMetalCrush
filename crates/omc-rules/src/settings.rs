@@ -22,6 +22,12 @@ use serde_json::{Map, Value};
 use std::collections::BTreeMap;
 
 /// The settings' format, stored with them and with an export (`SETTINGS_VERSION`).
+/// Options' Evo forest model distance, feet: its default (the fixed distance before), least, most and step.
+pub const EVO_FOREST_MODEL_FT: u32 = 512;
+pub const EVO_FOREST_MODEL_FT_MIN: u32 = 128;
+pub const EVO_FOREST_MODEL_FT_MAX: u32 = 4096;
+pub const EVO_FOREST_MODEL_FT_STEP: u32 = 64;
+
 pub const SETTINGS_VERSION: u32 = 17;
 /// The format name an exported options file carries (`OPTIONS_FILE_FORMAT`).
 pub const OPTIONS_FILE_FORMAT: &str = "openmtm2-options";
@@ -133,7 +139,7 @@ pub struct PhysicsModel {
 }
 
 pub const PHYSICS_MODELS: [PhysicsModel; 9] = [
-    PhysicsModel { id: Physics::Auto, label: "Auto (by vehicle)", note: "The model of the player's vehicle's game: 4x4 Evolution 2 or 4x4 Evolution for their vehicles, CART Precision Racing for its cars, Monster Truck Madness for MTM1 trucks, OpenMTM2 for the rest on MTM2 tracks (Monster Truck Madness 2 on other games' tracks). A 4x4 Evolution track always runs its own game's model" },
+    PhysicsModel { id: Physics::Auto, label: "Auto (by vehicle)", note: "The model of the player's vehicle's game, on any track: 4x4 Evolution 2 or 4x4 Evolution for their vehicles, CART Precision Racing for its cars, Monster Truck Madness for MTM1 trucks, OpenMTM2 for the rest on MTM2 and 4x4 Evolution tracks (Monster Truck Madness 2 on other games' tracks)" },
     PhysicsModel { id: Physics::Track, label: "Auto (by track)", note: "The model of the track's game: 4x4 Evolution 2 or 4x4 Evolution on their tracks, CART Precision Racing on its tracks, Monster Truck Madness on MTM1 tracks, OpenMTM2 on the rest" },
     PhysicsModel { id: Physics::Omtm2, label: "OpenMTM2", note: "Monster Truck Madness 2's, with the port's own additions: on a track made for Community Patch 4, its placed models collide by their triangles, so the trucks drive on the streets, decks and ramps they are built of" },
     PhysicsModel { id: Physics::Mtm2, label: "Monster Truck Madness 2", note: "The 1998 game's" },
@@ -149,9 +155,11 @@ pub fn physics_model(id: &str) -> &'static PhysicsModel {
     PHYSICS_MODELS.iter().find(|m| m.id.as_str() == id).unwrap_or(&PHYSICS_MODELS[3])
 }
 
-/// The model a race runs (`resolvePhysics`): on a 4x4 Evolution track always that game's; elsewhere the setting, with
-/// Auto the player's vehicle's game (its `<GAME>:<file>` name) and Track the track's game (`"EVO2"`, `"MTM1"`...).
-/// Either picks OpenMTM2's where it would pick MTM2's on an MTM2 track. Never Auto or Track.
+/// The model a race runs (`resolvePhysics`): Auto (by vehicle) the player's vehicle's game (its `<GAME>:<file>` name) on
+/// any track, so an MTM2 truck on a 4x4 Evolution track runs OpenMTM2's, not Evo's (user 2026-12-15: on Evo's model its
+/// torque spun the wheels at the rev limit); every other setting on a 4x4 Evolution track that game's; elsewhere the
+/// setting, Track the track's game (`"EVO2"`, `"MTM1"`...). Either Auto picks OpenMTM2's where it would pick MTM2's on
+/// an MTM2 track or, by vehicle, on an Evo track. Never Auto or Track.
 pub fn resolve_physics(id: Physics, vehicle: Option<&str>, track_game: Option<&str>) -> Physics {
     let by_game = |game: &str| match game {
         "EVO2" => Physics::Evo2,
@@ -161,7 +169,8 @@ pub fn resolve_physics(id: Physics, vehicle: Option<&str>, track_game: Option<&s
         _ => Physics::Mtm2,
     };
     let track = track_game.unwrap_or("").to_uppercase();
-    if track == "EVO1" || track == "EVO2" {
+    let evo_track = track == "EVO1" || track == "EVO2";
+    if evo_track && id != Physics::Auto {
         return by_game(&track);
     }
     if id != Physics::Auto && id != Physics::Track {
@@ -178,7 +187,7 @@ pub fn resolve_physics(id: Physics, vehicle: Option<&str>, track_game: Option<&s
         }
     };
     let picked = by_game(&game);
-    if picked == Physics::Mtm2 && (track.is_empty() || track == "MTM2") {
+    if picked == Physics::Mtm2 && (track.is_empty() || track == "MTM2" || evo_track) {
         Physics::Omtm2
     } else {
         picked
@@ -594,6 +603,9 @@ pub struct Settings {
     pub sun_flare: bool,
     pub evo_particles: bool,
     pub evo_forest: bool,
+    /// How near a 4x4 Evolution forest chunk's nearest edge must be for its trees to be drawn as models, feet; beyond
+    /// it they are flat pictures (cards). 512 was the fixed distance (`FOREST_MODEL_FT`); user 2026-12-15.
+    pub evo_forest_model_ft: u32,
     pub evo_life: bool,
     pub evo_grass: bool,
     pub evo_grass_range: u32,
@@ -795,6 +807,7 @@ impl Default for Settings {
             sun_flare: true,
             evo_particles: true,
             evo_forest: true,
+            evo_forest_model_ft: EVO_FOREST_MODEL_FT,
             evo_life: true,
             evo_grass: true,
             evo_grass_range: 2,
@@ -1508,6 +1521,11 @@ mod tests {
         assert_eq!(resolve_physics(Physics::Auto, Some("BIGFOOT.TRK"), Some("CPR")), Physics::Mtm2);
         assert_eq!(resolve_physics(Physics::Track, None, Some("MTM1")), Physics::Mtm1);
         assert_eq!(resolve_physics(Physics::Mtm2, None, Some("EVO1")), Physics::Evo1);
+        // Auto (by vehicle) keeps the vehicle's model on an Evo track: an MTM2 truck on OpenMTM2's (user 2026-12-15).
+        assert_eq!(resolve_physics(Physics::Auto, Some("OVERKILL.TRK"), Some("EVO2")), Physics::Omtm2);
+        assert_eq!(resolve_physics(Physics::Auto, Some("EVO2:FRSC4.TRK"), Some("EVO2")), Physics::Evo2);
+        assert_eq!(resolve_physics(Physics::Auto, Some("EVO1:CBLS24.TRK"), Some("EVO2")), Physics::Evo1);
+        assert_eq!(resolve_physics(Physics::Track, Some("OVERKILL.TRK"), Some("EVO2")), Physics::Evo2);
         assert_eq!(resolve_physics(Physics::Cp4, None, None), Physics::Cp4);
         assert_eq!(physics_model("nonsense").id, Physics::Mtm2);
     }

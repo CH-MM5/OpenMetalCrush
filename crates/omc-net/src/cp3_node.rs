@@ -819,6 +819,12 @@ impl DirectConnect {
         out
     }
 
+    /// The IDs in the host's last roster as this machine has it: who would take over were the host to go quiet
+    /// (`migrate`). Empty on the host itself and before the first roster.
+    pub fn roster_ids(&self) -> Vec<u32> {
+        lock(&self.core).roster.iter().map(|r| r.id).collect()
+    }
+
     /// `ports()`: the UDP port, 0 when closed.
     pub fn port(&self) -> u16 {
         let c = lock(&self.core);

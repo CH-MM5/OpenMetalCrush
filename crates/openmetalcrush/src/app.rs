@@ -1817,7 +1817,7 @@ impl App {
         // The lamps, the cockpit the view sits in, the mirror and the drag tree (`race_looks`).
         self.lamp_clock_ms += if self.paused { 0.0 } else { dt * 1000.0 };
         let knocks: Vec<&[omc_rules::truck_lights::Knock]> = (0..shown.len()).map(|i| self.body_dents.knocks(i)).collect();
-        let mirror_window = self.race_hud.race.art.cockpit.as_ref().and_then(|c| c.layout.mirrors.first()).map(|m| m.location);
+        let mirror_window = self.race_hud.race.art.cockpit.as_ref().and_then(|c| c.layout.as_ref()?.mirrors.first()).map(|m| m.location);
         let looks = crate::race_looks::frame_looks(
             &crate::race_looks::LooksCx {
                 looks: &self.looks,

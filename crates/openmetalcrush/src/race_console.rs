@@ -336,6 +336,11 @@ pub fn register(console: &mut Console<ConsoleCx>, desk: &SharedDesk, spectator: 
                     crate::product::watermark(),
                     d.summary(),
                     format!("Game: {}, Type: {}, Skill: {}{sonic}, Look: {}", d.game, d.track_type, SKILLS[skill], d.look),
+                    format!(
+                        "Physics: {} ({})",
+                        if d.physics_setting == "auto" { format!("auto: {}", d.physics) } else { d.physics.clone() },
+                        physics_model(&d.physics).label
+                    ),
                     format!("Speed: {} mph, Gear: {gear}, RPM: {}, Heading: {} deg", (d.speed_ft * 0.6818).round(), d.rpm.round(), d.heading_deg.round()),
                     format!(
                         "Clock: {}, Place: {}, Checkpoint: {}",

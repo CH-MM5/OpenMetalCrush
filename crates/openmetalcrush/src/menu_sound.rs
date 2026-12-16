@@ -235,7 +235,12 @@ mod tests {
     #[test]
     fn music_and_the_race_hand_over() {
         let Some(home) = std::env::var_os("HOME") else { return };
-        let Ok(install) = omc_assets::install::mount_install(&PathBuf::from(home).join("games/mtm2")) else { return };
+        let folder = PathBuf::from(home).join("games/mtm2");
+        // Only with a game folder: without a POD.INI the install mounts the default list and finds nothing.
+        if omc_assets::install::find_case_insensitive(&folder, "POD.INI").is_none() {
+            return;
+        }
+        let Ok(install) = omc_assets::install::mount_install(&folder) else { return };
         let catalog = omc_assets::catalog::build_catalog(&install.pods);
         let settings = Settings::default();
         let mut m = MenuSound::new(&install.pods, &catalog, &settings, true, None);

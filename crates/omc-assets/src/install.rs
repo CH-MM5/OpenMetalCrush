@@ -35,7 +35,10 @@ pub fn mount_install(folder: &Path) -> io::Result<Install> {
             continue;
         };
         match mount_file(&path, key) {
-            Ok(mount) => mounts.push(mount),
+            Ok(mut mount) => {
+                crate::addons::listed_game(&mut mount);
+                mounts.push(mount)
+            }
             Err(e) => warnings.push(format!("{key}: {e}")),
         }
     }

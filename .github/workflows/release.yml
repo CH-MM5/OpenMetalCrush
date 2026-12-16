@@ -1,7 +1,10 @@
 name: Release
 
-# A version tag (v0.7.5) builds the macOS arm64 app, the Windows x64 zip and the Linux x64 tarball with tools/release/package-*.sh and keeps
-# them as the run's artifacts. Nothing is published.
+# A version tag (v0.8.0) builds the macOS arm64 app, the Windows x64 zip and the Linux x64 tarball with
+# tools/release/package-*.sh, and each again with OpenMTM2's free pack and its POD.INI beside the game
+# (tools/release/add-free-pack.sh: plays with no MTM2 installed). The free pack is read from the openmtm2.github.io
+# repository's freepack/ folder. The six files are kept as the run's artifacts and put on a draft GitHub release for
+# the tag, published by hand. Run by hand (Actions, Release, Run workflow), it builds the artifacts only.
 #
 # Signing and notarisation run only when their secrets are set:
 #   MACOS_CERT_P12        the Developer ID Application certificate and key, base64 of a .p12
@@ -13,10 +16,11 @@ name: Release
 on:
   push:
     tags: ["v*"]
+  workflow_dispatch:
 
 jobs:
   macos:
-    runs-on: macos-14
+    runs-on: macos-latest
     env:
       MACOS_CERT_P12: ${{ secrets.MACOS_CERT_P12 }}
       MACOS_CERT_PASSWORD: ${{ secrets.MACOS_CERT_PASSWORD }}
@@ -25,11 +29,11 @@ jobs:
       APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
       APPLE_APP_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
         with:
           path: OpenMetalCrush
       # The app icon's art, read from OpenMTM2.
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
         with:
           repository: juanputrerasm/OpenMTM2
           path: OpenMTM2
@@ -60,10 +64,29 @@ jobs:
       - name: Package
         working-directory: OpenMetalCrush
         run: tools/release/package-macos.sh
+      # The free pack's archives, pack.json and POD.INI only (not its sources).
+      - uses: actions/checkout@v5
+        with:
+          repository: openmtm2/openmtm2.github.io
+          path: openmtm2.github.io
+          filter: blob:none
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /freepack/*.POD
+            /freepack/pack.json
+            /freepack/POD.INI
+      - name: Package with the free pack
+        working-directory: OpenMetalCrush
+        run: tools/release/add-free-pack.sh macos
       - uses: actions/upload-artifact@v4
         with:
           name: OpenMetalCrush-macos-arm64
-          path: OpenMetalCrush/dist/*.zip
+          path: OpenMetalCrush/dist/OpenMetalCrush-*-macos-arm64.zip
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: OpenMetalCrush-macos-arm64-freepack
+          path: OpenMetalCrush/dist/*-freepack.zip
           if-no-files-found: error
 
   windows:
@@ -72,10 +95,10 @@ jobs:
       run:
         shell: bash
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
         with:
           path: OpenMetalCrush
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
         with:
           repository: juanputrerasm/OpenMTM2
           path: OpenMTM2
@@ -86,19 +109,38 @@ jobs:
       - name: Package
         working-directory: OpenMetalCrush
         run: tools/release/package-windows.sh
+      # The free pack's archives, pack.json and POD.INI only (not its sources).
+      - uses: actions/checkout@v5
+        with:
+          repository: openmtm2/openmtm2.github.io
+          path: openmtm2.github.io
+          filter: blob:none
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /freepack/*.POD
+            /freepack/pack.json
+            /freepack/POD.INI
+      - name: Package with the free pack
+        working-directory: OpenMetalCrush
+        run: tools/release/add-free-pack.sh windows
       - uses: actions/upload-artifact@v4
         with:
           name: OpenMetalCrush-windows-x64
-          path: OpenMetalCrush/dist/*.zip
+          path: OpenMetalCrush/dist/OpenMetalCrush-*-windows-x64.zip
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: OpenMetalCrush-windows-x64-freepack
+          path: OpenMetalCrush/dist/*-freepack.zip
           if-no-files-found: error
 
   linux:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
         with:
           path: OpenMetalCrush
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
         with:
           repository: juanputrerasm/OpenMTM2
           path: OpenMTM2
@@ -114,8 +156,46 @@ jobs:
       - name: Package
         working-directory: OpenMetalCrush
         run: tools/release/package-linux.sh
+      # The free pack's archives, pack.json and POD.INI only (not its sources).
+      - uses: actions/checkout@v5
+        with:
+          repository: openmtm2/openmtm2.github.io
+          path: openmtm2.github.io
+          filter: blob:none
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /freepack/*.POD
+            /freepack/pack.json
+            /freepack/POD.INI
+      - name: Package with the free pack
+        working-directory: OpenMetalCrush
+        run: tools/release/add-free-pack.sh linux
       - uses: actions/upload-artifact@v4
         with:
           name: OpenMetalCrush-linux-x64
-          path: OpenMetalCrush/dist/*.tar.gz
+          path: OpenMetalCrush/dist/OpenMetalCrush-*-linux-x64.tar.gz
           if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: OpenMetalCrush-linux-x64-freepack
+          path: OpenMetalCrush/dist/*-freepack.tar.gz
+          if-no-files-found: error
+
+  # A tag's six files on a draft release: check it, write its notes and publish it on GitHub.
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [macos, windows, linux]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v5
+        with:
+          path: dist
+          merge-multiple: true
+      - uses: softprops/action-gh-release@v2
+        with:
+          draft: true
+          name: OpenMetalCrush ${{ github.ref_name }}
+          files: dist/*
+          fail_on_unmatched_files: true

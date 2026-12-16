@@ -257,6 +257,10 @@ mod tests {
     fn the_installs_engine_loops_and_ambience() {
         let Some(home) = std::env::var_os("HOME") else { return };
         let folder = std::path::PathBuf::from(home).join("games/mtm2");
+        // Only with a game folder: without a POD.INI the install mounts the default list and finds nothing.
+        if crate::install::find_case_insensitive(&folder, "POD.INI").is_none() {
+            return;
+        }
         let Ok(install) = crate::install::mount_install(&folder) else { return };
         let (found, klp) = sound(&install.pods, "STARTIDL", false).expect("STARTIDL in Sound.POD");
         assert_eq!(found.format, "wav");

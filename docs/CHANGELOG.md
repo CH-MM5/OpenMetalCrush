@@ -1,8 +1,42 @@
 # Changelog
 
-## v0.8.0 (in progress)
+## v0.8.0
 
 - **Version 0.8.0**, as OpenMTM2.
+- **Free pack builds** (`tools/release/add-free-pack.sh`): each system's build again with OpenMTM2's free pack and its
+  `POD.INI` beside the game (`OpenMetalCrush-<version>-<system>-freepack`), playing with no MTM2 installed. The pack
+  comes from the openmtm2.github.io repository's `freepack/` folder (`OMC_FREE_PACK`), every archive checked against
+  `pack.json`'s SHA-1. The release workflow builds all six files on a `v*` tag and puts them on a draft release.
+- **CI passes on GitHub:** `macos-14` (no longer offered) replaced by `macos-latest`, Linux added, the OpenPhotex
+  checkout dropped (vendored), dependencies cached and older runs of a branch cancelled. Tests that read
+  `~/games/mtm2` now skip without a `POD.INI` (mounting a missing folder succeeded with nothing in it, so they ran and
+  failed); the CP3 host takeover test waits for both clients' rosters instead of 300 ms; the headlight pool test
+  follows PR #13's `POOL_STRENGTH` and `POOL_REACH`.
+- **Driver Check-in's truck list:** the open list's scroll bar was drawn but took no clicks (a press there picked the
+  row under it), and the wheel over the list also zoomed the garage under it. The bar now works as the other drop-downs'
+  do (pressed, held and dragged, a press off the thumb jumps there), and the wheel over any open drop-down's list
+  scrolls that list alone (`UiState::popup_list`).
+- **Small fixes from the tester (2026-12-15):** the Winner's Circle's Hall of Fame note no longer lies over the buttons
+  (the modern table is shortened to make room); the watermark is 30% smaller, so it clears the tachometer; the gear strip
+  is 20% smaller with its gears 20% closer; the timing board's times are set from the left edge of an all-zero time
+  (`hud_draw::time_template`), so they no longer wander as the figures change; Computer Opponents reads in the big
+  buttons' italic Arial.
+- **Mouse look in the cockpit and the Hood** (`camera_rig`): the mouse looks round the cab in the cockpit (3D, 2D or
+  none) and from 4x4 Evolution's and CPR's Hood view, as it looks round the truck on the chase views, under the same
+  free look options; Backspace still looks back.
+- **Evo forest model distance** (Options, Advanced, EVO; `settings.evo_forest_model_ft`, 128 to 4096 ft, 512 by default,
+  at once): how near a forest chunk's trees are 3D models before they turn to flat pictures, a fixed 512 ft before.
+- **Other games' archives listed in POD.INI** (omc-assets `addons::listed_game`, user report): each archive the
+  install's POD.INI lists mounts as the game its contents tell, as it would added in the POD manager, so a 4x4
+  Evolution track, an MTM1 truck or a CPR car listed there is no longer read as MTM2 and lost. Archives told only by
+  stray levels (FIXMORE4.POD) stay MTM2.
+- **Auto (by vehicle) physics on 4x4 Evolution tracks** (omc-rules `settings::resolve_physics`, user report): the
+  vehicle's game decides there too, so an MTM2 truck races OpenMTM2's physics and no longer revs near the limit in every
+  gear under the Evolution model; every other setting still takes the Evolution track's model. The race console's `info`
+  gives the physics model.
+- **The finder without a 2D cockpit** (`hud_art`, `race_hud`): the free pack's cockpit is Fila's 3D one alone, so
+  `DATA\POWERBIG.480` may be missing; the finder then draws alone and the gauges stand in for the dashboard.
+- **README** rewritten: features, requirements, the free pack, building, CI, project layout and credits.
 - **The POD manager's mtm2.com tab** (Community Patch 4 beta 0.55's Pod Manager; omc-rules `pod_catalog`, omc-ui
   `panels::mtm2_browser`, `pod_downloads.rs`): mtm2.com's 5,300 tracks and 6,500 trucks from its public catalog
   (`https://mtm2.com/api/`), searched, filtered by type and sorted, with their pictures. Download checks the file's

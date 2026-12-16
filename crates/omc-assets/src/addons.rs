@@ -147,7 +147,8 @@ pub fn mount_all(mounts: &Mounts) -> Mounted {
                 continue;
             }
             match mount_file_as(path, key, "MTM2") {
-                Ok(m) => {
+                Ok(mut m) => {
+                    listed_game(&mut m);
                     // Whether it can be taken out is told by what it holds, below (`needed_archives`).
                     let info = info_of(&m, install_key(key), "Install".into(), path, true, true);
                     entries.push((m, info));
@@ -209,6 +210,19 @@ pub fn mount_all(mounts: &Mounts) -> Mounted {
         }
     }
     Mounted { pods: PodSet::new(list), infos, install_keys, learned, warnings }
+}
+
+/// An archive the install's `POD.INI` lists mounts as the game its contents tell (`detect_archive_game`), as it would
+/// added in the POD manager: a 4x4 Evolution track, an MTM1 truck or a CPR car listed there plays as such, with its
+/// game's lookups. One that tells nothing (art, sounds, the game's own archives without tracks or trucks) stays MTM2,
+/// and so does one told only by its levels (Terminal Velocity, Hellbender): MTM2 patch archives carry stray
+/// `LEVELS\*.LVL` files (FIXMORE4.POD) that read as Terminal Velocity levels.
+pub fn listed_game(m: &mut Mount) {
+    let game = detect_archive_game(&m.archive, &|e| m.source.read(e).ok());
+    if let Some(g) = game.filter(|g| !matches!(g.as_str(), "MTM2" | "TV" | "HB")) {
+        m.family = Some(crate::pod_set::game_family(Some(&g)).into());
+        m.game = Some(g);
+    }
 }
 
 /// An archive's entry names, normalised (upper case, `/`).
@@ -424,6 +438,8 @@ mod tests {
         let all = mount_all(&mounts);
         assert_eq!(all.infos.len(), found.files.len());
         assert!(all.infos.iter().all(|i| i.install && i.key.starts_with("install:")));
+        // The retail archives, and patch archives carrying stray levels (FIXMORE4.POD), stay MTM2.
+        assert!(all.infos.iter().all(|i| i.game.as_deref() == Some("MTM2")), "{:?}", all.infos.iter().map(|i| (&i.name, &i.game)).collect::<Vec<_>>());
         let removable = all.infos.iter().find(|i| i.removable).map(|i| i.key.clone());
         if let Some(key) = removable {
             mounts.remove(&key).unwrap();
@@ -455,6 +471,37 @@ mod tests {
         names.dedup();
         assert_eq!(names.len(), found.files.len());
         assert!(all.warnings.iter().any(|w| w.contains("mounted already")));
+    }
+
+    /// The tester's report: an Evolution track or an MTM1 truck archive listed in the install's POD.INI was mounted as
+    /// MTM2, so its tracks or trucks were lost; it mounts as its own game, as it would added in the POD manager.
+    #[test]
+    fn other_games_archives_listed_in_pod_ini_mount_as_their_game() {
+        let root = std::env::var_os("OPENMTM2_GAMES").map(PathBuf::from).or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join("games")));
+        let Some(root) = root else { return };
+        let picks = [("mtm2", "STARTUP.POD", "MTM2"), ("evo2", "SHTBAJA.POD", "EVO2"), ("mtm1", "TRUCK.POD", "MTM1")];
+        let found: Vec<(PathBuf, &str, &str)> = picks.iter().filter_map(|(g, f, game)| find_case_insensitive(&root.join(g), f).map(|p| (p, *f, *game))).collect();
+        if found.len() < picks.len() {
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("omc-listed-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        for (path, name, _) in &found {
+            #[cfg(unix)]
+            std::os::unix::fs::symlink(path, dir.join(name)).unwrap();
+            #[cfg(not(unix))]
+            std::fs::copy(path, dir.join(name)).unwrap();
+        }
+        let names: Vec<&str> = found.iter().map(|(_, n, _)| *n).collect();
+        std::fs::write(dir.join("POD.INI"), format!("{}\r\n{}\r\n", names.len(), names.join("\r\n"))).unwrap();
+        let all = mount_all(&Mounts { folder: Some(dir.to_string_lossy().into_owned()), ..Default::default() });
+        for (_, name, game) in &found {
+            let info = all.infos.iter().find(|i| i.name.eq_ignore_ascii_case(name)).unwrap();
+            assert_eq!(info.game.as_deref(), Some(*game), "{name}");
+            assert!(info.install);
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

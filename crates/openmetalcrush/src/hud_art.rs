@@ -31,7 +31,9 @@ pub struct NeedleShape {
 /// The cockpit set (`loadCockpit`): every image with pure black cut out.
 #[derive(Clone)]
 pub struct CockpitArt {
-    pub layout: MtmCockpitLayout,
+    /// The 2D cockpit's layout; None with the finder's art alone (no `DATA\POWERBIG.480`: the free pack ships only Fila's
+    /// 3D cockpit, user 2026-12-15), when only the finder is drawn.
+    pub layout: Option<MtmCockpitLayout>,
     /// front, left, right, back.
     pub panels: HashMap<&'static str, SpriteImage>,
     pub wheel: HashMap<String, SpriteImage>,
@@ -185,9 +187,9 @@ fn recolor_shifter(
     (day, night)
 }
 
-/// `loadCockpit`.
+/// `loadCockpit`: the 2D cockpit and the finder, or the finder alone without a 2D cockpit; None without either.
 fn cockpit(vfs: &PodSet, weather: i32) -> Option<CockpitArt> {
-    let layout = parse_cockpit_layout(&read(vfs, "DATA\\POWERBIG.480")?)?;
+    let layout = read(vfs, "DATA\\POWERBIG.480").and_then(|b| parse_cockpit_layout(&b));
     let fallback = read(vfs, "ART\\METALCR2.ACT").and_then(|b| decode_act_palette(&b));
     // Darkened as the game darkens it in the weather (worker/cockpit-art.js `shadeRow`, `shadeIndices`).
     let lte = omc_rules::hud::cockpit::cockpit_shade_level(weather).and_then(|_| read(vfs, "FOG\\VGA.LTE"));
@@ -205,6 +207,23 @@ fn cockpit(vfs: &PodSet, weather: i32) -> Option<CockpitArt> {
         let px = omc_rules::hud::cockpit::shade_indices(&raw[..w * h], shade.as_deref().filter(|_| shaded));
         let img = decode_indexed_image(&px, &palette, w, h, true).ok()?;
         Some(SpriteImage { id: next_id(), width: w as u32, height: h as u32, rgba: Arc::new(img.rgba) })
+    };
+    let finder: HashMap<&'static str, SpriteImage> =
+        [("ring", "FI480", 60.0, 60.0), ("arrowGreen", "FI480GA", 12.0, 6.0), ("arrowRed", "FI480RA", 12.0, 6.0), ("dotGreen", "FI480GD", 6.0, 6.0), ("dotRed", "FI480RD", 6.0, 6.0)]
+            .into_iter()
+            .filter_map(|(k, stem, w, h)| sprite(stem, w, h, true).map(|i| (k, i)))
+            .collect();
+    let Some(layout) = layout else {
+        return finder.contains_key("ring").then(|| CockpitArt {
+            layout: None,
+            panels: HashMap::new(),
+            wheel: HashMap::new(),
+            shifter: HashMap::new(),
+            shifter_backlit: HashMap::new(),
+            shift_light: None,
+            mirror: None,
+            finder,
+        });
     };
     let mut panels = HashMap::new();
     for (n, name) in ["front", "left", "right", "back"].into_iter().enumerate() {
@@ -224,11 +243,7 @@ fn cockpit(vfs: &PodSet, weather: i32) -> Option<CockpitArt> {
     let [_, _, lw, lh] = layout.shift_light_rect;
     let shift_light = sprite(&stem_of(&layout.shift_light), lw, lh, false);
     let mirror = layout.mirrors.first().and_then(|m| sprite(&stem_of(&m.bitmap), m.bitmap_rect[2], m.bitmap_rect[3], false));
-    let finder = [("ring", "FI480", 60.0, 60.0), ("arrowGreen", "FI480GA", 12.0, 6.0), ("arrowRed", "FI480RA", 12.0, 6.0), ("dotGreen", "FI480GD", 6.0, 6.0), ("dotRed", "FI480RD", 6.0, 6.0)]
-        .into_iter()
-        .filter_map(|(k, stem, w, h)| sprite(stem, w, h, true).map(|i| (k, i)))
-        .collect();
-    Some(CockpitArt { layout, panels, wheel, shifter, shifter_backlit, shift_light, mirror, finder })
+    Some(CockpitArt { layout: Some(layout), panels, wheel, shifter, shifter_backlit, shift_light, mirror, finder })
 }
 
 #[cfg(test)]
@@ -236,6 +251,15 @@ mod tests {
     use super::*;
     use omc_rules::cockpit3d::GEAR_KEYS;
     use omc_rules::hud::gauges::gear_color;
+
+    /// The free pack ships no 2D cockpit (no DATA\POWERBIG.480), only the finder: the finder still loads, alone.
+    #[test]
+    fn the_finder_loads_without_a_2d_cockpit() {
+        let Some(dir) = std::env::var_os("OMC_FREEPACK").map(std::path::PathBuf::from) else { return };
+        let vfs = omc_assets::install::mount_install(&dir).unwrap().pods;
+        let art = cockpit(&vfs, 0).expect("the finder");
+        assert!(art.layout.is_none());
+    }
 
     #[test]
     fn shifter_frames_recolour_only_the_moving_legend() {

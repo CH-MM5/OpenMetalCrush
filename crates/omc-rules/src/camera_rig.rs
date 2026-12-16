@@ -132,11 +132,6 @@ fn normalize(v: [f64; 3]) -> [f64; 3] {
     if l > 0.0 { [v[0] / l, v[1] / l, v[2] / l] } else { [0.0, 0.0, 1.0] }
 }
 
-/// A body-frame vector in the world (the Hood's eye and aim).
-fn mat_vec(m: &[f64; 9], v: [f64; 3]) -> [f64; 3] {
-    [m[0] * v[0] + m[1] * v[1] + m[2] * v[2], m[3] * v[0] + m[4] * v[1] + m[5] * v[2], m[6] * v[0] + m[7] * v[1] + m[8] * v[2]]
-}
-
 impl CameraRig {
     /// The views of the camera system; a saved view the Camera key reaches (one of them, or with the short cycle one
     /// of its views), else the system's third (or last). OpenMTM2 takes the system's views only, so a view of the short
@@ -330,9 +325,12 @@ impl CameraRig {
         }
     }
 
-    /// The cockpit's rear-view shortcut and the separate smooth head offsets, in radians.
+    /// The cockpit's rear-view shortcut and the separate smooth head offsets, in radians: the keys' or the pad's, plus
+    /// the mouse's (free look in the cockpit, user 2026-12-15; the mouse turns right for a positive yaw here, the
+    /// other way round from the chase views' `CameraLook` yaw).
     pub fn cockpit_angles(&self) -> (f64, (f64, f64)) {
-        (if self.cockpit_back { PI } else { 0.0 }, self.cockpit_look)
+        let (yaw, pitch) = self.cockpit_look;
+        (if self.cockpit_back { PI } else { 0.0 }, (yaw - self.look.mouse_yaw(), (pitch + self.look.pitch()).clamp(-crate::camera_look::LOOK_PITCH_MAX, crate::camera_look::LOOK_PITCH_MAX)))
     }
 
     /// The original 2D dashboard only has four pictures; choose the nearest of those panels.
@@ -360,9 +358,10 @@ impl CameraRig {
         self.cockpit_look = crate::cockpit3d::step_cockpit_look(self.cockpit_look, Some(stick), dt);
     }
 
-    /// The mouse moved: look round, on the views that are not the cockpit, BlimpCam or RaceCam.
+    /// The mouse moved: look round, on every view but BlimpCam and RaceCam: round the truck on the chase views, round
+    /// the cab in the cockpit (3D, 2D or none) and the Hood (user 2026-12-15).
     pub fn mouse_move(&mut self, dx: f64, dy: f64, buttons_held: bool) {
-        if self.view != 0 && self.view != 3 && self.view != 4 && self.view != HOOD_MODE.id && crate::camera_look::looks_with(self.look.options, buttons_held) {
+        if self.view != 3 && self.view != 4 && crate::camera_look::looks_with(self.look.options, buttons_held) {
             self.look.move_by(dx, dy);
         }
     }
@@ -407,13 +406,10 @@ impl CameraRig {
         if self.view == HOOD_MODE.id {
             // The Hood (4x42.exe 0x5f3920): rigid on the body, no lag, looking along it; the cockpit's eye for a truck
             // without one (the camera stepped onto another truck).
-            let e = mat_vec(&p.matrix, self.hood_eye().unwrap_or(COCKPIT_EYE));
-            return CameraView {
-                position: [p.pos[0] + e[0], p.pos[1] + e[1], p.pos[2] + e[2]],
-                forward: mat_vec(&p.matrix, [0.0, 0.0, 1.0]),
-                up: mat_vec(&p.matrix, [0.0, 1.0, 0.0]),
-                fov_deg: self.fov,
-            };
+            // The mouse looks round from there as in the cockpit; Backspace looks back.
+            let turn = if self.look.back() { PI } else { 0.0 };
+            let eye = crate::cockpit3d::cockpit_camera(&p.matrix, p.pos, self.hood_eye().unwrap_or(COCKPIT_EYE), turn, -self.look.mouse_yaw(), self.look.pitch());
+            return CameraView { position: eye.position, forward: eye.forward, up: eye.up, fov_deg: self.fov };
         }
         let mode = self.view;
         let stood = match mode {
@@ -512,6 +508,28 @@ mod tests {
         next.keep_turns(rig.kept_turns().clone());
         next.frame(&truck(), ViewKeys::default(), 0.0, 0.016, &world);
         assert_eq!(next.heading_by, turned);
+    }
+
+    /// The mouse looks round the cab in the cockpit and from the Hood, as on the chase views (user 2026-12-15): moved
+    /// right the eye turns right, moved up it looks up, and it eases back once the mouse rests.
+    #[test]
+    fn the_mouse_looks_round_the_cockpit_and_the_hood() {
+        let flat = |_: f64, _: f64| 0.0;
+        let world = CameraWorld { height: &flat, straights: &[], centroid: None, surfaces: None };
+        for view in [0, HOOD_MODE.id] {
+            let mut rig = CameraRig::new(RigSettings::default(), Some(14));
+            rig.view = view;
+            let ahead = rig.frame(&truck(), ViewKeys::default(), 0.0, 0.016, &world).forward;
+            assert!(ahead[2] > 0.99, "view {view}: straight ahead at first");
+            rig.mouse_move(100.0, -50.0, false);
+            let f = rig.frame(&truck(), ViewKeys::default(), 0.0, 0.016, &world).forward;
+            assert!(f[0] > 0.3 && f[1] > 0.1, "view {view}: right and up, {f:?}");
+            for _ in 0..200 {
+                rig.frame(&truck(), ViewKeys::default(), 0.0, 0.05, &world);
+            }
+            let back = rig.frame(&truck(), ViewKeys::default(), 0.0, 0.016, &world).forward;
+            assert!(back[2] > 0.99, "view {view}: eased back, {back:?}");
+        }
     }
 
     /// Each view's tilt and wheel zoom are kept for the next races (race.js `keptTilt`, `cameraZoom`).

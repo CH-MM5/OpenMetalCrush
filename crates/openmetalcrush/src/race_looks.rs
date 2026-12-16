@@ -379,7 +379,9 @@ mod tests {
         let lit = [pool_truck(&pose(40.0), 2, &[head]), trucks[1]];
         let day = ground_pools(&lit, true, 0, [0.0; 3]);
         assert_eq!(day.len(), 4);
-        assert!(day[0].intensity > 0.0 && day[0].intensity < 0.25 && day[1..].iter().all(|p| p.intensity == 0.0));
-        assert!((day[0].distance - 150.0).abs() < 1e-3, "twice its cones' length");
+        // By day a lit pool stays faint, under a tenth of the pools' strength (0.25 at OpenMTM2's 2.4; PR #13 raised it).
+        let faint = (0.25 / 2.4 * tl::POOL_STRENGTH) as f32;
+        assert!(day[0].intensity > 0.0 && day[0].intensity < faint && day[1..].iter().all(|p| p.intensity == 0.0));
+        assert!((f64::from(day[0].distance) - 75.0 * tl::POOL_REACH).abs() < 1e-3, "its cones' length times POOL_REACH");
     }
 }

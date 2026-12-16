@@ -1,42 +1,43 @@
 name: CI
 
+# Every push and pull request: the workspace's tests on macOS, Windows and Linux, and the pure crates for wasm32.
+# The tests that read a local game (~/games/mtm2, $OPENMTM2_GAMES) or the parity fixtures (fixtures/, made locally
+# by tools/sim-traces.mjs) skip on the runners, which have neither.
+
 on:
   push:
   pull_request:
+
+# A newer push to the same branch or pull request cancels the run still going.
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   test:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-14, windows-latest]
+        os: [macos-latest, windows-latest, ubuntu-latest]
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
-        with:
-          path: OpenMetalCrush
-      - uses: actions/checkout@v4
-        with:
-          repository: juanputrerasm/OpenPhotex
-          path: OpenPhotex
+      - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      # Sound (ALSA) and gamepads (udev) link against their libraries on Linux.
+      - name: Linux libraries
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libasound2-dev libudev-dev
       - name: Test
-        working-directory: OpenMetalCrush
-        run: cargo test --workspace
+        run: cargo test --workspace --locked
 
   wasm:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-        with:
-          path: OpenMetalCrush
-      - uses: actions/checkout@v4
-        with:
-          repository: juanputrerasm/OpenPhotex
-          path: OpenPhotex
+      - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
       - name: The pure crates build for wasm32
-        working-directory: OpenMetalCrush
-        run: cargo build --target wasm32-unknown-unknown -p omc-rules -p mtmnet
+        run: cargo build --locked --target wasm32-unknown-unknown -p omc-rules -p mtmnet

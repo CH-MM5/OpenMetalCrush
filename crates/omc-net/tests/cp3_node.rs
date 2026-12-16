@@ -208,8 +208,10 @@ fn the_host_goes_quiet_the_lowest_id_in_its_roster_takes_over_the_other_follows(
     host.host("Host", port).unwrap();
     ann.join(LOCAL, port, "Ann").unwrap();
     ben.join(LOCAL, port, "Ben").unwrap();
-    // Let the roster reach both clients, then the host vanishes without a word.
-    std::thread::sleep(Duration::from_millis(300));
+    // Let a roster naming both clients reach both, then the host vanishes without a word. A fixed 300 ms was too short
+    // on a busy machine: a client whose roster lacked the other took over itself.
+    let both = |ids: Vec<u32>| ids.contains(&2) && ids.contains(&3);
+    until(|| both(ann.roster_ids()) && both(ben.roster_ids()), 5000);
     let (ra, rb) = (ann.subscribe(), ben.subscribe());
     host.vanish();
     let (mut ha, mut hb) = (None, None);

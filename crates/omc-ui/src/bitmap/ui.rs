@@ -214,12 +214,13 @@ enum Edit {
         value: f64,
     },
     /// A combo box being typed in with its list open (`combo`): the text, the highlighted row of the rows shown (none
-    /// until the keys or the pointer pick one), and the first row shown.
+    /// until the keys or the pointer pick one), the first row shown, and whether its scroll bar is held.
     Combo {
         id: Id,
         buffer: String,
         highlight: Option<usize>,
         top: usize,
+        dragging: bool,
     },
 }
 
@@ -238,6 +239,9 @@ pub struct UiState {
     pub keyboard: bool,
     /// The focus to take on the next frame (a dialog's main button).
     want_focus: Option<Id>,
+    /// Where an open drop-down's list is (`select`, `combo`): the wheel over it scrolls the list alone, not what lies
+    /// under it (the Driver Check-in's garage zoomed with the truck list, user 2026-12-15).
+    popup_list: Option<Rect>,
     /// The button the pointer was over last frame, and the one the keyboard or a pad last brought the focus to: each
     /// says MOUSEON once as it is reached (`audio/menu-sounds.js`, `ui/gamepad-nav.js`).
     hover: Option<Id>,
@@ -531,7 +535,7 @@ impl<'a> Ui<'a> {
 
     /// The wheel's turn this frame with the pointer over `r` (0 elsewhere): a panel that scrolls (`overflow-y: auto`).
     pub fn wheel_over(&self, r: Rect) -> f32 {
-        if !self.blocked && self.pointer.is_some_and(|p| inside(r, p)) {
+        if !self.blocked && self.pointer.is_some_and(|p| inside(r, p) && !self.state.over_open_list(p)) {
             self.input.wheel
         } else {
             0.0
@@ -973,9 +977,10 @@ impl<'a> Ui<'a> {
                 self.gear_icon(cx, cy, color);
             }
             ButtonStyle::Opponents => {
-                // 12 px corners, the stage buttons' blue gradient and edge, white bold 13 px.
+                // 12 px corners, the stage buttons' blue gradient and edge, white in the big buttons' italic 700 13 px
+                // Arial (`.stage-button`, user 2026-12-15).
                 self.round_box(r, 12.0, 1.0, dim([0x56, 0x63, 0x7f, 255]), dim([0x2b, 0x33, 0x48, 255]), dim([0x6c, 0x7f, 0xb3, 255]), None);
-                self.text_in(FontKind::Bold, r, label, dim(WHITE), Align::Centre);
+                self.text_in(FontKind::Button, r, label, dim(WHITE), Align::Centre);
             }
             ButtonStyle::Bar { current, go, primary } => {
                 // screens.css `.stage-button` and its `:hover`, `.current` and `.primary` gradients, top to bottom; 8 px
@@ -1176,10 +1181,11 @@ impl<'a> Ui<'a> {
                 let buffer = if filter { String::new() } else { text.clone() };
                 // Opened on the row in the box, when the list has it.
                 let at = if filter { None } else { options.iter().position(|o| o == text) };
-                self.state.edit = Some(Edit::Combo { id, buffer, highlight: at, top: at.map_or(0, |a| a.saturating_sub(6)) });
+                self.state.edit = Some(Edit::Combo { id, buffer, highlight: at, top: at.map_or(0, |a| a.saturating_sub(6)), dragging: false });
             }
         } else if !self.blocked {
-            let Some(Edit::Combo { buffer: mut buf, highlight: mut h, mut top, .. }) = self.state.edit.clone() else { unreachable!() };
+            let Some(Edit::Combo { buffer: mut buf, highlight: mut h, mut top, dragging: held, .. }) = self.state.edit.clone() else { unreachable!() };
+            let mut dragging = held && self.input.down;
             let before = buf.clone();
             for ch in self.input.text.chars() {
                 if !ch.is_control() && buf.chars().count() < max {
@@ -1218,17 +1224,24 @@ impl<'a> Ui<'a> {
                     top = k + 1 - shown;
                 }
             }
+            self.state.popup_list = Some(list);
             if self.pointer.is_some_and(|p| inside(list, p)) && self.input.wheel != 0.0 {
                 top = (top as f32 + self.input.wheel * 3.0).round().clamp(0.0, max_top as f32) as usize;
             }
             top = top.min(max_top);
-            let row_at = |p: [f32; 2]| top + ((p[1] - list[1] - 1.0) / row_h).max(0.0) as usize;
+            // The scroll bar, with more rows than are shown, as `select`'s: pressed, its thumb follows the pointer while
+            // held, and a press on the bar off the thumb jumps it there (it was drawn only, user 2026-12-15).
+            let bar = (n > shown).then(|| [list[0] + list[2] - 9.0, list[1] + 1.0, 8.0, list[3] - 2.0]);
+            let thumb_h = bar.map_or(0.0, |b| (b[3] * shown as f32 / n as f32).max(12.0));
+            let rows_w = if bar.is_some() { list[2] - 9.0 } else { list[2] };
+            let row_at = |p: [f32; 2], top: usize| top + ((p[1] - list[1] - 1.0) / row_h).max(0.0) as usize;
             let mut close = false;
             if self.input.pressed {
                 self.consumed_click = true;
                 match self.pointer {
+                    Some(p) if bar.is_some_and(|b| inside(b, p)) => dragging = true,
                     Some(p) if inside(list, p) => {
-                        let k = row_at(p);
+                        let k = row_at(p, top);
                         if k < n {
                             event.picked = Some(rows[k]);
                         }
@@ -1243,13 +1256,17 @@ impl<'a> Ui<'a> {
                         }
                     }
                 }
-            } else if let Some(p) = self.pointer.filter(|p| inside(list, *p)) {
+            } else if let Some(p) = self.pointer.filter(|p| !dragging && inside([list[0], list[1], rows_w, list[3]], *p)) {
                 if !self.state.keyboard {
-                    let k = row_at(p);
+                    let k = row_at(p, top);
                     if k < n {
                         h = Some(k);
                     }
                 }
+            }
+            if let (true, Some(b), Some(p)) = (dragging, bar, self.pointer) {
+                let share = ((p[1] - b[1] - thumb_h / 2.0) / (b[3] - thumb_h).max(1.0)).clamp(0.0, 1.0);
+                top = (share * max_top as f32).round() as usize;
             }
             if self.accept && self.state.focus == Some(id) {
                 self.accept = false;
@@ -1270,7 +1287,7 @@ impl<'a> Ui<'a> {
             if close {
                 self.state.edit = None;
             } else {
-                self.state.edit = Some(Edit::Combo { id, buffer: buf.clone(), highlight: h, top });
+                self.state.edit = Some(Edit::Combo { id, buffer: buf.clone(), highlight: h, top, dragging });
                 // The open list, drawn over everything, as `select` draws its own.
                 let was_under = std::mem::replace(&mut self.under, false);
                 let mut q = Vec::new();
@@ -1281,13 +1298,10 @@ impl<'a> Ui<'a> {
                 fill(&mut q, [list[0], list[1] + list[3] - 1.0, list[2], 1.0], GOLD);
                 fill(&mut q, [list[0], list[1], 1.0, list[3]], GOLD);
                 fill(&mut q, [list[0] + list[2] - 1.0, list[1], 1.0, list[3]], GOLD);
-                let bar = (n > shown).then(|| [list[0] + list[2] - 9.0, list[1] + 1.0, 8.0, list[3] - 2.0]);
-                let rows_w = if bar.is_some() { list[2] - 9.0 } else { list[2] };
                 if let Some(b) = bar {
-                    let thumb_h = (b[3] * shown as f32 / n as f32).max(12.0);
                     fill(&mut q, b, [0x22, 0x28, 0x30, 255]);
                     let y = b[1] + (b[3] - thumb_h) * top as f32 / max_top.max(1) as f32;
-                    fill(&mut q, [b[0] + 1.0, y, b[2] - 2.0, thumb_h], MUTED);
+                    fill(&mut q, [b[0] + 1.0, y, b[2] - 2.0, thumb_h], if dragging { GOLD } else { MUTED });
                 }
                 if n == 0 {
                     let rr = [list[0] + 1.0, list[1] + 1.0, rows_w - 2.0, row_h];
@@ -1385,6 +1399,7 @@ impl<'a> Ui<'a> {
         let mut changed = false;
         if open && !self.blocked {
             let Some(Edit::Select { highlight, top: kept, dragging: held, .. }) = self.state.edit.clone() else { unreachable!() };
+            self.state.popup_list = Some(list);
             let mut h = highlight;
             let max_top = n.saturating_sub(shown);
             let mut top = kept.min(max_top);
@@ -1593,7 +1608,7 @@ impl<'a> Ui<'a> {
         // A list keeps a scroll entry: `Ui::new` reads it to let the D-pad move the selection.
         let mut top = *self.state.scroll.entry(id).or_insert(0.0);
         // Not while a drop-down's list is open: the wheel is its own then.
-        let select_open = matches!(self.state.edit, Some(Edit::Select { .. }));
+        let select_open = self.state.edit_blocks_clicks();
         if enabled && !self.blocked && !select_open && self.pointer.is_some_and(|p| inside(r, p)) && self.input.wheel != 0.0 {
             top += self.input.wheel * 3.0;
         }
@@ -1740,6 +1755,11 @@ impl UiState {
         matches!(self.edit, Some(Edit::Select { .. }) | Some(Edit::Combo { .. }))
     }
 
+    /// The pointer `p` is over an open drop-down's list: its wheel is the list's.
+    fn over_open_list(&self, p: [f32; 2]) -> bool {
+        self.edit_blocks_clicks() && self.popup_list.is_some_and(|l| inside(l, p))
+    }
+
 }
 
 #[cfg(test)]
@@ -1831,6 +1851,51 @@ mod tests {
         frame(&mut state, &mut out, Input { pointer: Some(foot), ..Default::default() }, &mut i);
         frame(&mut state, &mut out, Input { pointer: Some([50.0, 32.0]), pressed: true, down: true, ..Default::default() }, &mut i);
         assert_eq!(i, 46);
+        assert!(state.edit.is_none());
+    }
+
+    #[test]
+    fn a_long_combo_scrolls_by_its_bar_and_keeps_the_wheel_from_what_lies_under_it() {
+        // The Driver Check-in's truck list (user 2026-12-15): its bar was drawn only, and the wheel over the open list
+        // also zoomed the garage under it.
+        let fonts = Fonts::default();
+        let mut state = UiState::default();
+        let mut out = DrawList::default();
+        let map = StageMap::fit(640.0, 480.0);
+        let opts: Vec<String> = (0..60).map(|k| format!("truck {k}")).collect();
+        let top = |state: &UiState| match state.edit {
+            Some(Edit::Combo { top, .. }) => top,
+            _ => usize::MAX,
+        };
+        let under = [0.0, 0.0, 640.0, 480.0];
+        let frame = |state: &mut UiState, out: &mut DrawList, input: Input, text: &mut String| -> (ComboEvent, f32) {
+            let mut ui = Ui::new(&input, state, out, &fonts, map, Skin::Modern);
+            let ev = ui.combo("c", [10.0, 10.0, 200.0, 20.0], text, 40, &opts, true, true);
+            // A garage drawn after the list, over the whole screen, as the Driver Check-in's preview is.
+            let zoom = ui.wheel_over(under);
+            ui.finish();
+            (ev, zoom)
+        };
+        let mut text = String::new();
+        frame(&mut state, &mut out, Input { pointer: Some([20.0, 20.0]), pressed: true, down: true, ..Default::default() }, &mut text);
+        assert_eq!(top(&state), 0);
+        // The wheel over the open list scrolls it and is not the garage's; elsewhere it is.
+        let (_, zoom) = frame(&mut state, &mut out, Input { pointer: Some([50.0, 60.0]), wheel: 2.0, ..Default::default() }, &mut text);
+        assert_eq!((top(&state), zoom), (6, 0.0));
+        let (_, zoom) = frame(&mut state, &mut out, Input { pointer: Some([400.0, 400.0]), wheel: 2.0, ..Default::default() }, &mut text);
+        assert_eq!(zoom, 2.0);
+        // The bar's foot, pressed and held: the last rows, the list still open.
+        let row_h = fonts_row(&fonts);
+        let foot = [10.0 + 200.0 - 5.0, 30.0 + 12.0 * row_h - 2.0];
+        let (ev, _) = frame(&mut state, &mut out, Input { pointer: Some(foot), pressed: true, down: true, ..Default::default() }, &mut text);
+        assert_eq!((top(&state), ev.picked), (60 - 12, None));
+        // Dragged up to the bar's head, still held: the first rows.
+        frame(&mut state, &mut out, Input { pointer: Some([foot[0], 31.0]), down: true, ..Default::default() }, &mut text);
+        assert_eq!(top(&state), 0);
+        // Let go, then a click on a row picks it.
+        frame(&mut state, &mut out, Input { pointer: Some([foot[0], 31.0]), ..Default::default() }, &mut text);
+        let (ev, _) = frame(&mut state, &mut out, Input { pointer: Some([50.0, 32.0]), pressed: true, down: true, ..Default::default() }, &mut text);
+        assert_eq!(ev.picked, Some(0));
         assert!(state.edit.is_none());
     }
 
