@@ -1479,9 +1479,11 @@ mod tests {
     #[test]
     fn within_the_soft_map_the_ribbon_draws_only_the_lugs() {
         let src = crate::shader::TRACKS.1;
+        // A function ends at the first brace in the first column. Windows checks the shader out with CRLF, so the
+        // search stops at the brace and asks nothing of the line's end.
         let body = |name: &str| -> &str {
             let at = src.find(&format!("fn {name}(")).unwrap_or_else(|| panic!("no {name}"));
-            &src[at..at + src[at..].find("\n}\n").unwrap()]
+            &src[at..at + src[at..].find("\n}").unwrap_or_else(|| panic!("no end to {name}"))]
         };
         let soft = body("fs_soft");
         assert!(!soft.contains("tread"), "the map holds no lugs");
