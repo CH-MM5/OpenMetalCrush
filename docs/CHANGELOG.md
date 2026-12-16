@@ -20,6 +20,10 @@
   (#16: SIT boxes and ramps drawn and seen with the simulation's axes, so driver names stay shown beside a turned post).
 - **OpenPhotex d5358da**: och-dx's manual shifting (2377133) is now OpenPhotex's own, so the vendored copy has no
   local change and OpenMTM2 shifts the same.
+- **Model UVs over 256 texels, wrapped** (`omc-assets` `model.rs` `UV_SCALE`, as OpenMTM2): a .BIN UV is a 16.16
+  texel coordinate in a 256-texel square whatever the picture's size, so one texture is 2^24, not 0xFF0000. The art
+  sampler already repeated, but at 255 texels a face whole squares away slid k/255 of a texture: kf2416's Masters of
+  Metal trucks and Half-Life Black Mesa SUV now draw as in Community Patch 4.
 - **Small fixes from the tester (2026-12-15):** the Winner's Circle's Hall of Fame note no longer lies over the buttons
   (the modern table is shortened to make room); the watermark is 30% smaller, so it clears the tachometer; the gear strip
   is 20% smaller with its gears 20% closer; the timing board's times are set from the left edge of an all-zero time

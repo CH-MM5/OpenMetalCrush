@@ -13,7 +13,11 @@ use crate::render_data::{Bounds, Keyframe, Model, ModelMesh};
 use openphotex::model::bin::{mrglmat, parse_bin, BinKind, BinMaterial};
 use std::collections::HashMap;
 
-const UV_SCALE: f64 = 0xff0000 as f64;
+/// A UV is a 16.16 texel coordinate in a 256-texel square, whatever the picture's real size (Traxx shifts it down by 2
+/// for a 64-pixel texture), so one texture is 2^24. A face may sit whole squares away from the first (kf2416's Masters
+/// of Metal trucks, v up to square 117) and the game wraps it back; the art sampler repeats, and a scale of 255 texels
+/// would slide such a face k/255 of a texture (OpenMTM2 src/worker/models.js `UV_SCALE`).
+const UV_SCALE: f64 = 0x1000000 as f64;
 const CUTOUT_FACE_TYPES: [i32; 2] = [0x11, 0x33];
 const FLAT_FACE_TYPE: i32 = 0x19;
 const SHINY_FACE_TYPE: i32 = 0x29;
