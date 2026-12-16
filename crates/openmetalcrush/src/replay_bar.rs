@@ -7,7 +7,7 @@
 //! (`pause_menu`); what is clicked comes back as `ReplayAction`s for `replay::ReplayView::act`.
 
 use egui::{Align2, Color32, CornerRadius, Id, RichText, Stroke, Vec2};
-use omc_rules::cameras::CAMERA_MODES;
+use omc_rules::cameras::{camera_display_name, CAMERA_MODES};
 use omc_rules::strings::Strings;
 
 /// What a control asks of the replay.
@@ -248,10 +248,10 @@ pub fn show(ctx: &egui::Context, strings: &Strings, s: &BarState) -> BarOut {
                 })
                 .response
                 .on_hover_text(tr("Truck"));
-                let view_name = CAMERA_MODES.iter().find(|m| m.id == s.view).map(|m| tr(m.name)).unwrap_or_default();
+                let view_name = CAMERA_MODES.iter().find(|m| m.id == s.view).map(|m| camera_display_name(m, strings)).unwrap_or_default();
                 egui::ComboBox::from_id_salt("omc-replay-camera").selected_text(RichText::new(view_name).size(SIZE).strong()).show_ui(ui, |ui| {
                     for m in &CAMERA_MODES {
-                        if ui.selectable_label(m.id == s.view, tr(m.name)).clicked() {
+                        if ui.selectable_label(m.id == s.view, camera_display_name(m, strings)).clicked() {
                             out.actions.push(ReplayAction::Camera(m.id));
                         }
                     }

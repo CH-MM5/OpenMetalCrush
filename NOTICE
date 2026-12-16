@@ -7,6 +7,11 @@ This program includes League Spartan:
   Files: assets/fonts/league-spartan-latin.ttf, assets/fonts/league-spartan-latin-ext.ttf
   (OpenMTM2's assets/fonts/league-spartan-latin*.woff2, unchanged but for the WOFF2 wrapper removed.)
 
+This program includes Open Sans Bold:
+  Digitized data copyright (c) 2010-2011, Google Corporation.
+  Licensed under the Apache License 2.0 (LICENSE).
+  Files: assets/fonts/open-sans-bold.ttf, assets/fonts/OpenSans-LICENSE.txt
+
 This program includes the SMAA lookup textures and shaders (Subpixel Morphological Antialiasing):
   Copyright 2013 Jorge Jimenez, Jose I. Echevarria, Belen Masia, Fernando Navarro and Diego Gutierrez
   Licensed under the MIT license, as three.js's port (examples/jsm/postprocessing/SMAAPass.js and

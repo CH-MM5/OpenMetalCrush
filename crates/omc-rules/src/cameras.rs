@@ -201,6 +201,32 @@ pub fn camera_system(id: &str) -> &'static CameraSystem {
     CAMERA_SYSTEMS.iter().find(|s| s.id == id).unwrap_or(&CAMERA_SYSTEMS[0])
 }
 
+/// A localized camera name with the actual view's system(s), never an ambiguous bare Chase Near or Chase Far.
+pub fn camera_display_name(mode: &CameraMode, strings: &crate::strings::Strings) -> String {
+    let translated = strings.tr(mode.name);
+    let mut name = translated.trim();
+    // An installed LOC can give a generic camera name a system suffix that does not match this view.
+    // Keep its wording, but replace any existing system suffix with the authoritative camera membership.
+    while let Some((base, suffix)) = name.strip_suffix(')').and_then(|s| s.rsplit_once('(')) {
+        if !suffix.split('/').all(|part| {
+            ["OMTM2", "MTM2", "MTM1", "EVO", "OMC", "Z-mode"].iter().any(|system| part.trim().eq_ignore_ascii_case(system))
+        }) {
+            break;
+        }
+        name = base.trim_end();
+    }
+    if name.is_empty() {
+        name = mode.name;
+    }
+    let systems = if mode.id == INERTIA_MODE.id {
+        "OMC / Z-mode".to_string()
+    } else {
+        CAMERA_SYSTEMS.iter().filter(|system| system.views.contains(&mode.id))
+            .map(|system| system.name).collect::<Vec<_>>().join(" / ")
+    };
+    format!("{name} ({systems})")
+}
+
 /// The views the Camera key steps through: the system's, and the Inertia view with `inertia`.
 pub fn system_views(id: &str, inertia: bool) -> Vec<u32> {
     let mut v = camera_system(id).views.to_vec();
@@ -235,6 +261,16 @@ pub fn short_views(list: Option<&[u32]>) -> Vec<u32> {
         None => Vec::new(),
     };
     if ids.is_empty() { DEFAULT_SHORT_VIEWS.to_vec() } else { ids }
+}
+
+/// The ten direct number-key slots. A custom short cycle takes priority; otherwise preserve the system shortcuts.
+pub fn shortcut_views(system: &str, short: Option<&[u32]>) -> Vec<u32> {
+    let mut views = match short {
+        Some(list) => short_views(Some(list)),
+        None => camera_system(system).views.to_vec(),
+    };
+    views.truncate(10);
+    views
 }
 
 /// The view after `mode` in `views`, or before it going back; from a view not in the list, its first (or last).
@@ -949,6 +985,32 @@ mod tests {
         assert_eq!(mode_for_shortcut("Digit0", false), Some(9));
         assert_eq!(mode_for_shortcut("KeyA", false), None);
         assert_eq!(mode_for_shortcut("Digit1", true), None);
+    }
+
+    #[test]
+    fn number_slots_follow_the_short_cycle_or_the_original_system() {
+        assert_eq!(shortcut_views("omtm2", None), [0, 19, 14]);
+        assert_eq!(shortcut_views("evo", None), [HOOD_MODE.id, 0, 15, 16, 17, 18]);
+        assert_eq!(shortcut_views("omtm2", Some(&[18, 0, 19, 16])), [0, 19, 16, 18]);
+        assert_eq!(shortcut_views("omtm2", Some(&[])), DEFAULT_SHORT_VIEWS);
+        let all: Vec<_> = short_view_choices().iter().map(|m| m.id).collect();
+        assert_eq!(shortcut_views("omtm2", Some(&all)), (0..10).collect::<Vec<u32>>());
+        assert_eq!(short_views(Some(&all)).len(), 20, "V still reaches every selected camera");
+    }
+
+    #[test]
+    fn camera_labels_use_the_actual_mode_even_when_loc_names_are_misleading() {
+        let loc = crate::strings::Strings::new([
+            ("Chase Near".into(), "Chase Close (EVO)".into()),
+            ("Chase Far".into(), "Chase Far (EVO)".into()),
+        ]);
+        assert_eq!(camera_display_name(camera_mode(19).unwrap(), &loc), "Chase Close (OMTM2)");
+        assert_eq!(camera_display_name(camera_mode(14).unwrap(), &loc), "Chase Far (OMTM2)");
+        assert_eq!(camera_display_name(camera_mode(17).unwrap(), &loc), "Chase Close (EVO)");
+        assert_eq!(camera_display_name(camera_mode(2).unwrap(), &loc), "Chase Far (MTM2)");
+        let plain = crate::strings::Strings::default();
+        assert_eq!(camera_display_name(camera_mode(0).unwrap(), &plain), "Cockpit (OMTM2 / MTM2 / MTM1 / EVO)");
+        assert_eq!(camera_display_name(camera_mode(10).unwrap(), &plain), "Inertia (OMC / Z-mode)");
     }
 
     #[test]

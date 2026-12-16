@@ -436,7 +436,7 @@ impl ReplayView {
     /// "Chase Far of Mark" (`announceView`).
     fn announce_view(&mut self) {
         let t = &self.strings;
-        let view = omc_rules::cameras::camera_mode(self.rig.view).map(|m| t.tr(m.name)).unwrap_or_default();
+        let view = self.rig.display_name(t);
         let name = self.names.get(self.rig.target).cloned().unwrap_or_default();
         let text = t.t("<<1>> of <<2>>", &[&view, &name]);
         self.say(text, 2.0);
@@ -587,6 +587,17 @@ impl ReplayView {
             }
         }
         self.cursor = Some((x, y));
+    }
+
+    /// Apply the global mouse camera option immediately, including a replay already open.
+    pub fn set_mouse_camera_enabled(&mut self, enabled: bool) {
+        self.rig.look.options.enabled = enabled;
+        self.rig.settings.look.enabled = enabled;
+        self.cursor = None;
+        self.flyer.mouse_up();
+        if !enabled {
+            self.rig.look.reset();
+        }
     }
 
     /// The cursor left the window.
@@ -1080,7 +1091,7 @@ mod tests {
         // Tab watches the next truck, Shift+Tab the one before, and the caption names the view and the driver.
         v.on_key(key("Tab"));
         assert_eq!(v.rig.target, 1);
-        assert_eq!(v.said.take().unwrap().0, "Chase Far of Ann");
+        assert_eq!(v.said.take().unwrap().0, "Chase Far (MTM2) of Ann");
         v.on_key(ReplayKey { shift: true, ..key("Tab") });
         assert_eq!(v.rig.target, 0);
         // The Camera key steps round the ten, Shift back; a number key picks one (0 the tenth).
@@ -1118,7 +1129,7 @@ mod tests {
         assert!(v.flyer.enabled(), "a held B does not put it away");
         v.act(crate::replay_bar::ReplayAction::FreeCamera);
         assert!(!v.flyer.enabled());
-        assert_eq!(v.said.take().unwrap().0, "Chase Far of Mark");
+        assert_eq!(v.said.take().unwrap().0, "Chase Far (MTM2) of Mark");
     }
 
     #[test]

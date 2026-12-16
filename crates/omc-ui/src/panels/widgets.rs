@@ -29,20 +29,30 @@ const TWO_COLUMNS_W: f32 = 2.0 * 330.0 + 18.0;
 const COLUMN_GAP: f32 = 18.0;
 /// An Options row's height (`.opt-row`'s 36 px, less egui's row spacing).
 const CELL_H: f32 = 30.0;
+/// Compact controls rows keep the normal font and fit more bindings on screen.
+const KEYS_CELL_H: f32 = 24.0;
 
 /// Lays the rows `row` adds to `ui` from here on out as OpenMTM2's Options pages do (styles/screens.css `.opt-page`):
 /// each option a framed cell, two to a line when the page is wide enough, one when it is not. Anything else added
 /// between the rows (a heading, a note, a button) takes the whole width, as `grid-column: 1 / -1` does there.
-pub fn option_columns<R>(ui: &mut Ui, page: impl FnOnce(&mut Ui) -> R) -> R {
+pub fn option_columns<R>(ui: &mut Ui, compact: bool, page: impl FnOnce(&mut Ui) -> R) -> R {
     let two = ui.available_width() >= TWO_COLUMNS_W;
+    let height = if compact { KEYS_CELL_H } else { CELL_H };
+    let spacing_y = ui.spacing().item_spacing.y;
+    if compact {
+        ui.spacing_mut().item_spacing.y = spacing_y.min(2.0);
+    }
     // The page's own `Ui` (not its children, which share its scope): `unique_id`, held for this pass only.
     let (columns, right) = (ui.unique_id().with("omc-columns"), ui.unique_id().with("omc-column-right"));
-    ui.data_mut(|d| d.insert_temp(columns, if two { 2u8 } else { 1u8 }));
+    ui.data_mut(|d| d.insert_temp(columns, (if two { 2u8 } else { 1u8 }, height)));
     let r = page(ui);
     ui.data_mut(|d| {
-        d.remove::<u8>(columns);
+        d.remove::<(u8, f32)>(columns);
         d.remove::<(f32, egui::Rect)>(right);
     });
+    if compact {
+        ui.spacing_mut().item_spacing.y = spacing_y;
+    }
     r
 }
 
@@ -50,9 +60,9 @@ pub fn option_columns<R>(ui: &mut Ui, page: impl FnOnce(&mut Ui) -> R) -> R {
 /// options-panel.js `row`).
 pub fn row<R>(ui: &mut Ui, label: &str, hint: Option<&str>, add: impl FnOnce(&mut Ui) -> R) -> R {
     let key = ui.unique_id().with("omc-columns");
-    let columns = ui.data(|d| d.get_temp::<u8>(key));
+    let columns = ui.data(|d| d.get_temp::<(u8, f32)>(key));
     match columns {
-        Some(n) => option_cell(ui, n, label, hint, add),
+        Some((n, height)) => option_cell(ui, n, height, label, hint, add),
         None => plain_row(ui, label, hint, add),
     }
 }
@@ -79,7 +89,7 @@ fn plain_row<R>(ui: &mut Ui, label: &str, hint: Option<&str>, add: impl FnOnce(&
 /// An Options row (`.opt-row`): a framed cell, the name on the left (`.opt-label`, cut short with an ellipsis), the
 /// control on the right (`.opt-control`, at least 96 px). With two columns a row goes beside the one before it when
 /// nothing came between them.
-fn option_cell<R>(ui: &mut Ui, columns: u8, label: &str, hint: Option<&str>, add: impl FnOnce(&mut Ui) -> R) -> R {
+fn option_cell<R>(ui: &mut Ui, columns: u8, height: f32, label: &str, hint: Option<&str>, add: impl FnOnce(&mut Ui) -> R) -> R {
     let right_key = ui.unique_id().with("omc-column-right");
     let top = ui.cursor().top();
     let right = ui.data_mut(|d| {
@@ -91,11 +101,11 @@ fn option_cell<R>(ui: &mut Ui, columns: u8, label: &str, hint: Option<&str>, add
         Some(r) => r,
         None => {
             let w = ui.available_width();
-            let (line, _) = ui.allocate_exact_size(egui::vec2(w, CELL_H), egui::Sense::hover());
+            let (line, _) = ui.allocate_exact_size(egui::vec2(w, height), egui::Sense::hover());
             if columns >= 2 {
                 let half = (w - COLUMN_GAP) / 2.0;
-                let left = egui::Rect::from_min_size(line.min, egui::vec2(half, CELL_H));
-                let right = egui::Rect::from_min_size(egui::pos2(line.max.x - half, line.min.y), egui::vec2(half, CELL_H));
+                let left = egui::Rect::from_min_size(line.min, egui::vec2(half, height));
+                let right = egui::Rect::from_min_size(egui::pos2(line.max.x - half, line.min.y), egui::vec2(half, height));
                 let after = ui.cursor().top();
                 ui.data_mut(|d| d.insert_temp(right_key, (after, right)));
                 left

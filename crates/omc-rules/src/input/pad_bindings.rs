@@ -48,10 +48,7 @@ pub const PAD_CAMERA_ACTIONS: [&str; 7] = [
 /// The actions a button can be given: the keys' actions less the sticks' and triggers', and the zoom (`PAD_ACTIONS`).
 pub fn pad_actions() -> Vec<&'static str> {
     const NOT_ON_BUTTONS: [&str; 5] = ["accelerate", "brake", "left", "right", "chat"];
-    let mut out: Vec<&'static str> = ACTIONS.iter().map(|a| a.id).filter(|id| !NOT_ON_BUTTONS.contains(id)).collect();
-    out.push("zoomOut");
-    out.push("zoomIn");
-    out
+    ACTIONS.iter().map(|a| a.id).filter(|id| !NOT_ON_BUTTONS.contains(id)).collect()
 }
 
 /// `DEFAULT_PAD_BINDINGS`.
@@ -180,6 +177,20 @@ mod tests {
         assert!(pad_held(&held, b.buttons("viewBackward")));
         assert_eq!(pad_key_changes(&b, &before, &held), [("viewBackward", true)]);
         assert_eq!(pad_key_changes(&b, &held, &before), [("viewBackward", false)]);
+    }
+
+    #[test]
+    fn zoom_actions_are_unique_and_keep_the_old_pad_bindings() {
+        let actions = pad_actions();
+        assert_eq!(actions.iter().filter(|&&id| id == "zoomIn").count(), 1);
+        assert_eq!(actions.iter().filter(|&&id| id == "zoomOut").count(), 1);
+        let b = merge_pad_bindings(None);
+        assert_eq!(b.buttons("zoomIn"), [pad::RIGHT]);
+        assert_eq!(b.buttons("zoomOut"), [pad::LEFT]);
+        let saved = bind_pad_button(None, "zoomIn", pad::A);
+        let b = merge_pad_bindings(Some(&saved));
+        assert_eq!(b.buttons("zoomIn"), [pad::A]);
+        assert!(b.buttons("dashboard").is_empty());
     }
 
     #[test]

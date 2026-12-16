@@ -18,6 +18,13 @@ pub const LOOK_RETURN_RATE: f64 = 3.0;
 pub const ZOOM_STEP: f64 = 1.1;
 pub const ZOOM_MIN: f64 = 0.35;
 pub const ZOOM_MAX: f64 = 4.0;
+/// A narrower range in the cockpit, where zoom changes the lens rather than moving the eye.
+const COCKPIT_ZOOM_MIN: f64 = 0.65;
+const COCKPIT_ZOOM_MAX: f64 = 1.4;
+
+fn zoom_limits(mode: u32) -> (f64, f64) {
+    if mode == 0 { (COCKPIT_ZOOM_MIN, COCKPIT_ZOOM_MAX) } else { (ZOOM_MIN, ZOOM_MAX) }
+}
 /// The key held to look back.
 pub const LOOK_BACK_KEY: &str = "Backspace";
 
@@ -44,7 +51,7 @@ pub fn looks_with(options: LookOptions, buttons_held: bool) -> bool {
 /// The zooms kept from the last games, each held to the range (`storedZooms`).
 pub fn stored_zooms(stored: Option<&BTreeMap<u32, f64>>) -> BTreeMap<u32, f64> {
     stored
-        .map(|s| s.iter().filter(|(_, v)| v.is_finite() && **v > 0.0).map(|(k, v)| (*k, v.clamp(ZOOM_MIN, ZOOM_MAX))).collect())
+        .map(|s| s.iter().filter(|(_, v)| v.is_finite() && **v > 0.0).map(|(k, v)| { let (min, max) = zoom_limits(*k); (*k, v.clamp(min, max)) }).collect())
         .unwrap_or_default()
 }
 
@@ -86,12 +93,30 @@ impl CameraLook {
     /// A wheel turn on view `mode`: down (positive `delta_y`) draws the camera out, up brings it in. Returns every
     /// view's zoom, to keep.
     pub fn wheel(&mut self, mode: u32, delta_y: f64) -> Option<&BTreeMap<u32, f64>> {
-        if delta_y == 0.0 {
+        if !delta_y.is_finite() || delta_y == 0.0 {
             return None;
         }
+        let factor = if delta_y > 0.0 { ZOOM_STEP } else { 1.0 / ZOOM_STEP };
+        self.scale_zoom(mode, factor).then_some(&self.zooms)
+    }
+
+    /// Multiply the distance/lens factor; returns true only if the zoom actually changed.
+    pub fn scale_zoom(&mut self, mode: u32, factor: f64) -> bool {
+        if !factor.is_finite() || factor <= 0.0 {
+            return false;
+        }
         let now = self.zoom(mode);
-        self.zooms.insert(mode, (now * if delta_y > 0.0 { ZOOM_STEP } else { 1.0 / ZOOM_STEP }).clamp(ZOOM_MIN, ZOOM_MAX));
-        Some(&self.zooms)
+        let (min, max) = zoom_limits(mode);
+        let next = (now * factor).clamp(min, max);
+        if next == now {
+            return false;
+        }
+        self.zooms.insert(mode, next);
+        true
+    }
+
+    pub fn reset_zoom(&mut self, mode: u32) {
+        self.zooms.remove(&mode);
     }
 
     /// Backspace down or up.
