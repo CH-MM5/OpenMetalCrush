@@ -994,8 +994,9 @@ pub fn adapt_with(r: &RenderData, look: Look, sky_shown: bool, reflections: bool
 /// by its angles, sized by its model's bounds when it has one, else by the SIT; one with no size or no place is left out.
 pub fn collision_boxes(sim: &omc_assets::sim_data::TrackSim) -> Vec<omc_render::collision_overlay::OverlayBox> {
     let place = |pos: [f64; 3], (theta, phi, psi): (f64, f64, f64), bounds: Option<omc_assets::render_data::Bounds>, size: Option<[f64; 3]>, ramp: bool| {
-        // `overlaySize`: the model's bounds, else the SIT's size.
-        let size = bounds.map(|b| [b.max[0] - b.min[0], b.max[1] - b.min[1], b.max[2] - b.min[2]]).or(size).unwrap_or([0.0; 3]);
+        // Model bounds already use XYZ. Convert SIT dimensions to the same local axes as physics.
+        let sit_size = size.map(omc_assets::sim_data::sit_size_xyz);
+        let size = bounds.map(|b| [b.max[0] - b.min[0], b.max[1] - b.min[1], b.max[2] - b.min[2]]).or(sit_size).unwrap_or([0.0; 3]);
         if size.iter().all(|v| *v == 0.0) {
             return None;
         }
@@ -1311,5 +1312,40 @@ mod tests {
         let parts: Vec<(bool, bool)> = mesh.parts.iter().map(|x| (x.material.blended, x.material.writes_depth())).collect();
         assert_eq!(parts.iter().filter(|&&(b, w)| b && !w).count(), 1, "the see-through texels leave depth alone");
         assert_eq!(parts.iter().filter(|&&(b, w)| !b && w).count(), 2, "the body and the glass's solid texels write it");
+    }
+}
+
+#[cfg(test)]
+mod collision_overlay_tests {
+    use super::collision_boxes;
+    use omc_assets::sim_data::{CollisionBox, TrackSim};
+    use openphotex_sim::mtm2::{create_level_box, LevelBoxSource};
+
+    #[test]
+    fn model_bounds_stay_xyz_and_sit_ramps_use_width_height_length() {
+        use omc_assets::{render_data::Bounds, sim_data::Ramp};
+        let size_ft = Some([7.0, 3.0, 5.0]);
+        let bounds = Some(Bounds { min: [-1.0; 3], max: [3.0, 5.0, 7.0] });
+        let b = CollisionBox { size_ft, bounds, ..Default::default() };
+        let ramp = Ramp { position_ft: [0.0; 3], theta: 0.0, phi: 0.0, psi: 0.0, size_ft, mass: 0.0, bounds: None };
+        let sim = TrackSim { boxes: vec![b], ramps: vec![ramp], ..Default::default() };
+        let shapes = collision_boxes(&sim);
+        let spans = shapes.iter().map(|b| [b.matrix[0], b.matrix[5], b.matrix[10]]).collect::<Vec<_>>();
+        assert_eq!(spans, [[4.0, 6.0, 8.0], [3.0, 5.0, 7.0]]);
+    }
+
+    #[test]
+    fn overlay_matches_rotated_level_box() {
+        for size in [[2.0, 2.0, 20.0], [4.0, 4.0, 20.0], [7.0, 3.0, 5.0]] {
+            let b = CollisionBox { size_ft: Some(size), psi: 0.71, ..Default::default() };
+            let src = LevelBoxSource { position_ft: Some(b.position_ft), size_ft: b.size_ft, psi: b.psi, ..Default::default() };
+            let shape = create_level_box(&src, None).unwrap();
+            let sim = TrackSim { boxes: vec![b], ..Default::default() };
+            let m = collision_boxes(&sim)[0].matrix;
+            for (axis, col) in m[..12].chunks_exact(4).enumerate() {
+                let span = col[0].hypot(col[1]).hypot(col[2]);
+                assert!((span - 2.0 * shape.half[axis] as f32).abs() < 1e-5, "{size:?} axis {axis} span {span}");
+            }
+        }
     }
 }
