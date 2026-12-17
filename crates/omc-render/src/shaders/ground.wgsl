@@ -44,7 +44,7 @@ var<private> puddle_ripple_slope: vec2<f32>;
 #endif
 #ifdef GROUND_PBR
 // Physically based terrain material layers (pbr.wgsl, docs/PBR_MATERIALS.md).
-#import omc::pbr::{PbrSurface, pbr_wet_surface, pbr_sun_light, pbr_indirect_light, pbr_spec_dir}
+#import omc::pbr::{PbrSurface, pbr_wet_surface, pbr_sun_light, pbr_indirect_light, pbr_spec_dir, pbr_sky_radiance}
 #ifdef POOLS
 #import omc::pbr::pbr_pools_light
 #endif
@@ -823,9 +823,11 @@ fn ground_pbr_env(way: vec3<f32>, roughness: f32) -> vec3<f32> {
     let uv = vec2<f32>(around * 4.0, (254.0 - 252.0 * clamp(elevation / 1.1780972, 0.0, 1.0)) / 256.0);
     let sky_c = mix(textureSampleLevel(sky_art, sky_sampler, uv, 0, mip).rgb, ground.sky_cap.rgb, smoothstep(1.0, 1.178, elevation));
 #endif
+    let sky_mean = textureSampleLevel(sky_art, sky_sampler, vec2<f32>(0.5), 0, f32(textureNumLevels(sky_art) - 1u)).rgb;
+    let sky_lit = pbr_sky_radiance(sky_c, sky_mean);
     let ground_c = mix(view.ground_light.rgb, view.gloss_ground.rgb, 0.5) * 0.45;
     let spread = roughness * roughness;
-    return mix(ground_c, sky_c, smoothstep(-0.2 - 0.6 * spread, 0.08 + 0.4 * spread, way.y)) * view.pbr.z;
+    return mix(ground_c, sky_lit, smoothstep(-0.2 - 0.6 * spread, 0.08 + 0.4 * spread, way.y)) * view.pbr.z;
 }
 #endif
 

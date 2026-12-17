@@ -77,9 +77,32 @@ pub struct Catalog {
     pub tracks: Vec<CatalogTrack>,
     pub trucks: Vec<CatalogTruck>,
     pub problems: Vec<String>,
+    /// The MTM1 trucks kept apart, set aside (with where they were listed) while "Keep MTM1 trucks apart" is off.
+    #[serde(skip)]
+    pub set_aside: Vec<(usize, CatalogTruck)>,
 }
 
 impl Catalog {
+    /// "Keep MTM1 trucks apart": on, the `MTM1:<file>` trucks are listed; off, they are set aside, as OpenMTM2's
+    /// `catalog` call filters `!truck.apart` out (worker/asset-worker.js). Either way back and forth, in the same order.
+    pub fn keep_mtm1_apart(&mut self, on: bool) {
+        if on {
+            for (i, t) in std::mem::take(&mut self.set_aside) {
+                self.trucks.insert(i.min(self.trucks.len()), t);
+            }
+        } else if self.trucks.iter().any(|t| t.apart) {
+            let mut kept = Vec::with_capacity(self.trucks.len());
+            for (i, t) in std::mem::take(&mut self.trucks).into_iter().enumerate() {
+                if t.apart {
+                    self.set_aside.push((i, t));
+                } else {
+                    kept.push(t);
+                }
+            }
+            self.trucks = kept;
+        }
+    }
+
     pub fn track(&self, file: &str) -> Option<&CatalogTrack> {
         self.tracks.iter().find(|t| t.file == file)
     }
@@ -208,6 +231,24 @@ mod tests {
         assert_eq!(bmp_stem(Some("VALPO4S.PNG")).as_deref(), Some("VALPO4S"));
         assert_eq!(bmp_stem(Some("bad name.bmp")), None);
         assert_eq!(bmp_stem(None), None);
+    }
+
+    #[test]
+    fn mtm1_trucks_kept_apart_follow_the_option() {
+        let truck = |file: &str, apart: bool| CatalogTruck { file: file.into(), apart, ..Default::default() };
+        let mut c = Catalog { trucks: vec![truck("BIGFOOT.TRK", false), truck("MTM1:BIGFOOT.TRK", true), truck("GRAVE.TRK", false), truck("MTM1:GRAVE.TRK", true)], ..Default::default() };
+        let all = c.trucks.clone();
+        let files = |c: &Catalog| c.trucks.iter().map(|t| t.file.clone()).collect::<Vec<_>>();
+        c.keep_mtm1_apart(true);
+        assert_eq!(c.trucks, all, "on: listed as built");
+        c.keep_mtm1_apart(false);
+        assert_eq!(files(&c), ["BIGFOOT.TRK", "GRAVE.TRK"], "off: the MTM2 trucks only");
+        assert!(c.truck("MTM1:BIGFOOT.TRK").is_none());
+        c.keep_mtm1_apart(false);
+        assert_eq!(c.set_aside.len(), 2, "off twice sets nothing aside twice");
+        c.keep_mtm1_apart(true);
+        assert_eq!(c.trucks, all, "on again: back where they were");
+        assert!(c.set_aside.is_empty());
     }
 
     // OpenMTM2 tests/vfs-catalog.test.mjs.

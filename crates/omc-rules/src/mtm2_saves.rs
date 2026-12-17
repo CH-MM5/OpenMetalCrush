@@ -185,6 +185,7 @@ mod tests {
                 CatalogTrack { file: "WORLD\\SUMMIT1.SIT".into(), name: "Summit Rumble 1".into(), race_type: "summit".into(), ..Default::default() },
             ],
             problems: Vec::new(),
+            set_aside: Vec::new(),
         }
     }
 

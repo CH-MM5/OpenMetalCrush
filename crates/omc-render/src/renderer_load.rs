@@ -383,7 +383,7 @@ impl Loader {
             self.cloud_noise = Some(crate::real_sky::CloudNoise::new(&self.device, &self.queue, &mut self.shaders)?);
         }
         let noise = self.cloud_noise.as_ref().ok_or("no cloud noise")?;
-        let build = crate::real_sky::SkyBuild { format: key.format, samples: key.samples, both_eyes: self.xr.is_some(), volumetric: key.defines.contains(&"VOLUMETRIC"), cloud_level: visuals.clouds, view_layout: &self.pipelines.view_layout };
+        let build = crate::real_sky::SkyBuild { format: key.format, samples: key.samples, both_eyes: self.xr.is_some(), volumetric: key.defines.contains(&"VOLUMETRIC"), cloud_level: visuals.clouds, cloud_options: visuals.cloud_options, view_layout: &self.pipelines.view_layout };
         crate::real_sky::RealSky::new(&self.device, &mut self.shaders, noise, &build)
     }
 

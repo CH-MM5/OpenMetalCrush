@@ -125,6 +125,8 @@ pub struct CameraRig {
     kept_turn: BTreeMap<u32, f64>,
     /// A view's tilt, turn or the wheel's zoom changed since `take_kept`.
     kept_changed: bool,
+    /// Look Back held on the last frame: its press and its release snap the chase camera round (`frame_with_pad_turn`).
+    held_back: bool,
     /// Each truck's Hood eye in its body frame (`cameras::evo_hood_eye`), an Evolution vehicle's; None for the others
     /// (OMC only, user 2026-12-14). The Hood view is in the Camera key's views while the watched truck has one.
     pub hood_eyes: Vec<Option<[f64; 3]>>,
@@ -146,7 +148,7 @@ impl CameraRig {
         let short = settings.short_view_cycle.as_ref().map(|list| short_views(Some(list))).unwrap_or_default();
         let view = saved_view.filter(|v| views.contains(v) || short.contains(v)).unwrap_or(views[2.min(views.len() - 1)]);
         let look = CameraLook::new(settings.look, None);
-        CameraRig { settings, view, target: 0, last_view: None, pitch_by: 0.0, heading_by: 0.0, cockpit_look: (0.0, 0.0), cockpit_back: false, chase: ChaseCamera::new(), look, fov: 60.0, replay_turn: 0.0, replay_zoom: 1.0, kept_tilt: BTreeMap::new(), kept_turn: BTreeMap::new(), kept_changed: false, hood_eyes: Vec::new() }
+        CameraRig { settings, view, target: 0, last_view: None, pitch_by: 0.0, heading_by: 0.0, cockpit_look: (0.0, 0.0), cockpit_back: false, chase: ChaseCamera::new(), look, fov: 60.0, replay_turn: 0.0, replay_zoom: 1.0, kept_tilt: BTreeMap::new(), kept_turn: BTreeMap::new(), kept_changed: false, held_back: false, hood_eyes: Vec::new() }
     }
 
     /// The tilt of each view and the wheel's zoom of each view kept from the last races (race.js `keptTilt`,
@@ -419,6 +421,15 @@ impl CameraRig {
         self.tilt(keys, pad_tilt, dt);
         self.turn(keys, pad_turn, dt);
         self.look.set_back(keys.look_back);
+        // OMC (user 2026-12-17): Look Back on a chase view is held, as in the cockpit. While it is held the view looks
+        // straight back past the truck, whichever way the view was turned (a side view too); let go, it faces as it did,
+        // its own turn untouched and nothing kept. Both ways at once, not swung round by the chase's lag.
+        if keys.look_back != self.held_back {
+            self.held_back = keys.look_back;
+            if self.view != 0 {
+                self.chase.reset();
+            }
+        }
         self.look.step(dt);
         if self.view == 0 {
             // The fallback cockpit and the 3D cockpit share exactly the same head motion.
@@ -452,8 +463,13 @@ impl CameraRig {
                 Some(s.zoom.unwrap_or(1.0) * self.look.zoom(mode)),
             ),
             None => {
+                // Held back: from the view's own forward (`select_direction`'s), the look's half turn making it straight back.
+                let turn = match camera_mode(mode).filter(|_| self.look.back()) {
+                    Some(m) => -angle(m.offset),
+                    None => self.heading_by,
+                };
                 let o = ChaseOptions {
-                    turn: self.heading_by + self.replay_turn,
+                    turn: turn + self.replay_turn,
                     scale: self.replay_zoom * self.look.zoom(mode),
                     speed_ft: p.speed,
                     pitch_by: self.pitch_by,
@@ -643,6 +659,34 @@ mod tests {
         rig.recenter_camera();
         assert_eq!(rig.look.zoom(14), 1.0);
         assert!(rig.take_kept().is_some());
+    }
+
+    /// Look Back on a chase view is held, as in the cockpit: straight back while held, as before once let go, and
+    /// nothing kept for the next race (user 2026-12-17).
+    #[test]
+    fn look_back_on_a_chase_view_is_held_not_kept() {
+        let flat = |_: f64, _: f64| 0.0;
+        let world = CameraWorld { height: &flat, straights: &[], centroid: None, surfaces: None };
+        for view in [1u32, 2] {
+            let mut rig = CameraRig::new(RigSettings { camera_system: "mtm2".into(), ..Default::default() }, Some(view));
+            assert!(camera_mode(rig.view).is_some_and(|m| m.dist > 0.0), "a chase view: {view}");
+            let ahead = rig.frame(&truck(), ViewKeys::default(), 0.0, 0.016, &world);
+            assert!(ahead.forward[2] > 0.5, "view {view} faces the way the truck does: {:?}", ahead.forward);
+            let back = rig.frame(&truck(), ViewKeys { look_back: true, ..Default::default() }, 0.0, 0.016, &world);
+            assert!(back.forward[2] < -0.5, "view {view} held back looks back: {:?}", back.forward);
+            let again = rig.frame(&truck(), ViewKeys::default(), 0.0, 0.016, &world);
+            assert!(again.forward[2] > 0.5, "view {view} let go faces ahead again: {:?}", again.forward);
+            assert!(!rig.kept_turns().contains_key(&view), "nothing kept: {:?}", rig.kept_turns());
+        }
+        // A view turned to the side looks straight back while held, and to its side again once let go.
+        let mut rig = CameraRig::new(RigSettings { camera_system: "mtm2".into(), ..Default::default() }, Some(2));
+        rig.keep_turns(BTreeMap::from([(2, std::f64::consts::FRAC_PI_2)]));
+        let side = rig.frame(&truck(), ViewKeys::default(), 0.0, 0.016, &world);
+        assert!(side.forward[2].abs() < 0.5, "turned to the side: {:?}", side.forward);
+        let back = rig.frame(&truck(), ViewKeys { look_back: true, ..Default::default() }, 0.0, 0.016, &world);
+        assert!(back.forward[2] < -0.5, "straight back from a side view: {:?}", back.forward);
+        let side_again = rig.frame(&truck(), ViewKeys::default(), 0.0, 0.016, &world);
+        assert!((side_again.forward[0] - side.forward[0]).abs() < 1e-6 && (side_again.forward[2] - side.forward[2]).abs() < 1e-6, "{side:?} {side_again:?}");
     }
 
     #[test]

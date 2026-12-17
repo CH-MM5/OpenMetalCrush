@@ -386,6 +386,7 @@ impl Game {
         let panels = self.panels.as_ref().expect("the panels");
         let vfs = mount(&self.args, &panels.settings)?;
         self.catalog = omc_assets::catalog::build_catalog(&vfs);
+        self.catalog.keep_mtm1_apart(panels.settings.mtm1_trucks_apart);
         for p in self.catalog.problems.iter().take(8) {
             eprintln!("{p}");
         }
@@ -487,6 +488,8 @@ impl Game {
     /// preview the screens asked for come back.
     fn run_menus<R>(&mut self, f: impl FnOnce(&mut Option<Menus>, &mut UiState, &mut MenuContext) -> R) -> (R, Vec<MenuAction>, Option<PreviewRequest>) {
         let panels = self.panels.as_mut().expect("the panels");
+        // "Keep MTM1 trucks apart" read each time the menus run, as OpenMTM2 reads it on every `catalog` call.
+        self.catalog.keep_mtm1_apart(panels.settings.mtm1_trucks_apart);
         let data = self.data.as_mut().expect("the player's data");
         data.settings = std::mem::take(&mut panels.settings);
         let exe = panels.ui.as_ref().and_then(|u| u.info.exe_version.clone());

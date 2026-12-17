@@ -13,7 +13,7 @@
 use crate::settings::Settings;
 use crate::weather::WEATHER_COUNT;
 
-/// The "Volumetric clouds" steps (Options, Display): none, then three qualities.
+/// The "Cloud quality" steps (Options, Display): none, then three qualities.
 pub const CLOUD_QUALITY_NAMES: [&str; 4] = ["Off", "Low", "Medium", "High"];
 /// The step Options starts at, and an unknown stored step is read as.
 pub const DEFAULT_CLOUD_QUALITY: u32 = 2;
@@ -52,6 +52,72 @@ pub fn cloud_level(settings: &Settings) -> u32 {
 /// The quality the clouds are marched at for a step, None for none.
 pub fn cloud_quality(level: u32) -> Option<CloudQuality> {
     CLOUD_QUALITIES.get((level as usize).checked_sub(1)?).copied()
+}
+
+/// "Cloud cover" and "Cloud size" where Options starts them (percent), and their ranges.
+pub const DEFAULT_CLOUD_COVER: u32 = 40;
+pub const DEFAULT_CLOUD_SIZE: u32 = 200;
+pub const CLOUD_SIZE_RANGE: (u32, u32) = (50, 400);
+
+/// How the clouds of a race are shaped against the weather's own layer: the share of the sky its heaps cover (None,
+/// the weather's own), and how big they are against the weather's (1 its own).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct CloudShape {
+    pub cover: Option<f64>,
+    pub size: f64,
+}
+
+impl Default for CloudShape {
+    fn default() -> CloudShape {
+        CloudShape { cover: None, size: 1.0 }
+    }
+}
+
+/// The clouds' options as the renderer takes them: "Random clouds", "Cloud cover" and "Cloud size" (percent).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CloudOptions {
+    pub random: bool,
+    pub cover: u32,
+    pub size: u32,
+}
+
+impl Default for CloudOptions {
+    fn default() -> CloudOptions {
+        CloudOptions { random: true, cover: DEFAULT_CLOUD_COVER, size: DEFAULT_CLOUD_SIZE }
+    }
+}
+
+impl CloudOptions {
+    pub fn of(settings: &Settings) -> CloudOptions {
+        CloudOptions { random: settings.random_clouds, cover: settings.cloud_cover, size: settings.cloud_size }
+    }
+}
+
+/// A race's cloud shape in `weather` (user, 2026-12-17): with "Random clouds", from `roll` (two numbers from 0 to 1,
+/// new each race), a cover anywhere from a few heaps to most of the sky about the weather's own, and heaps from the
+/// weather's size to three times it, more often big than small; else "Cloud cover" and "Cloud size".
+pub fn cloud_shape(options: CloudOptions, weather: i32, roll: [f64; 2]) -> CloudShape {
+    if options.random {
+        let own = sky_look(weather).clouds.coverage;
+        let (low, high) = ((own * 0.3).max(0.04), (own * 2.5 + 0.1).min(0.92));
+        let r = roll.map(|v| v.clamp(0.0, 1.0));
+        CloudShape { cover: Some(low + (high - low) * r[0]), size: 1.0 + 2.0 * r[1].powf(0.7) }
+    } else {
+        let (lo, hi) = CLOUD_SIZE_RANGE;
+        CloudShape { cover: Some(options.cover.min(100) as f64 / 100.0), size: options.size.clamp(lo, hi) as f64 / 100.0 }
+    }
+}
+
+impl CloudLayer {
+    /// The layer shaped by a race's `shape`: the heaps' cover and size; a deck (the fogs', Rain's, Snow's, Pitch
+    /// Black's, `sheet` over a half) keeps its whole cover, as those weathers are a grey sky.
+    pub fn shaped(&self, shape: CloudShape) -> CloudLayer {
+        let coverage = match shape.cover {
+            Some(c) if self.sheet < 0.5 => c.clamp(0.0, 1.0),
+            _ => self.coverage,
+        };
+        CloudLayer { coverage, size_ft: self.size_ft * shape.size.max(0.1), ..*self }
+    }
 }
 
 /// One weather's cloud layer: where it lies over the ground (feet), how much of the sky it covers, how much a deck it is
@@ -379,6 +445,28 @@ mod tests {
         assert_eq!(cloud_quality(1).map(|q| q.shrink), Some(4));
         assert!(cloud_quality(3).unwrap().steps > cloud_quality(2).unwrap().steps);
         assert_eq!(cloud_quality(4), None);
+    }
+
+    #[test]
+    fn the_clouds_shape_by_the_options() {
+        let fixed = Settings { random_clouds: false, cloud_cover: 75, cloud_size: 300, ..Default::default() };
+        let s = cloud_shape(CloudOptions::of(&fixed), 0, [0.0, 0.0]);
+        assert_eq!(s, CloudShape { cover: Some(0.75), size: 3.0 });
+        let clear = SKIES[0].clouds.shaped(s);
+        assert_eq!((clear.coverage, clear.size_ft), (0.75, SKIES[0].clouds.size_ft * 3.0));
+        // Rain's deck keeps its cover, its heaps take the size.
+        let rain = SKIES[4].clouds.shaped(s);
+        assert_eq!(rain.coverage, SKIES[4].clouds.coverage);
+        assert_eq!(rain.size_ft, SKIES[4].clouds.size_ft * 3.0);
+        assert_eq!(SKIES[1].clouds.shaped(CloudShape::default()), SKIES[1].clouds);
+        // Random: each roll inside its range, a clear day from a few heaps to more than half the sky.
+        let random = CloudOptions::of(&Settings::default());
+        assert!(random.random && random == CloudOptions::default());
+        let few = cloud_shape(random, 0, [0.0, 0.0]);
+        let most = cloud_shape(random, 0, [1.0, 1.0]);
+        assert!(few.cover.unwrap() < 0.06 && most.cover.unwrap() > 0.45);
+        assert_eq!((few.size, most.size), (1.0, 3.0));
+        assert!(cloud_shape(random, 1, [1.0, 0.5]).cover.unwrap() <= 0.92);
     }
 
     #[test]

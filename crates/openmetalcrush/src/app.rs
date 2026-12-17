@@ -845,8 +845,12 @@ impl App {
             self.rig.recenter_camera();
             return;
         }
-        if !combination && (b.is("viewForward", &name) || b.is("viewBackward", &name)) {
-            self.rig.select_direction(b.is("viewBackward", &name));
+        if !combination && b.is("viewForward", &name) {
+            self.rig.select_direction(false);
+            return;
+        }
+        // Look Back is read while held (`camera_keys`), never latched.
+        if !combination && b.is("viewBackward", &name) {
             return;
         }
         // A watched race: B the free camera, Left and Right the truck watched (not in GOLD's slew mode).
@@ -1564,8 +1568,9 @@ impl App {
                 zoom_out: camera_held("zoomOut"),
                 shift: self.keyboard.is_down("ShiftLeft") || self.keyboard.is_down("ShiftRight"),
                 look_forward: camera_held("viewForward"),
-                // External direction changes are latched on the press, not while held.
-                look_back: self.rig.view == 0 && camera_held("viewBackward"),
+                // Look Back is held on every view, the cockpit's and the external cameras' alike: let go, the camera
+                // faces where it did (user 2026-12-17). Look Forward is latched on the press (`select_direction`).
+                look_back: camera_held("viewBackward"),
             }
         } else {
             ViewKeys::default()
@@ -3513,7 +3518,7 @@ impl App {
                         match action {
                             "recenterCamera" => self.rig.recenter_camera(),
                             "viewForward" => self.rig.select_direction(false),
-                            "viewBackward" => self.rig.select_direction(true),
+                            // Held, as the keyboard's (`camera_held`).
                             _ => {}
                         }
                     }

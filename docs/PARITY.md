@@ -309,7 +309,7 @@ Code: `omc_render::rt`, `shaders/rt.wgsl`, `rt_shade.wgsl`, `rt_texels.wgsl`; Op
 ## OMC's own: realistic sky and volumetric clouds (desktop)
 
 Not in OpenMTM2, whose sky is the game's painted dome. Realistic sky puts a sky worked out from the sun and the air
-in the dome's place, with the sun's or the moon's disc and the stars, and Volumetric clouds the weather's clouds over
+in the dome's place, with the sun's or the moon's disc and the stars, and with Cloud quality the weather's clouds over
 the land; the water, the puddles, the waterfalls and Community Patch 3's shiny materials mirror it, and the lens flare
 dims as the clouds hide the sun. Off by default, settings `realisticSky` and `cloudQuality` (kept in the settings
 JSON, which OpenMTM2 leaves alone); a track with a flat sky or none keeps its own. Off, the picture is OpenMTM2's. See

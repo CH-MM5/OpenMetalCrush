@@ -2,14 +2,23 @@
 
 OpenMetalCrush's own, not in OpenMTM2, whose sky is the game's painted dome. With Realistic sky on, a track that has a
 dome has a sky worked out from the sun and the air in its place: deep blue overhead and pale at the horizon by day,
-warm at Dusk, the stars and the moon at Night, and with Volumetric clouds the weather's clouds as a layer over the
+warm at Dusk, the stars and the moon at Night, and with Cloud quality above Off the weather's clouds as a layer over the
 land, lit by the sun where it stands and drifting on the wind. Both are off by default and taken from the next race;
 off, the picture is OpenMTM2's.
 
-| Setting (settings JSON) | Options (Display, Advanced, Sky) | What it does |
+| Setting (settings JSON) | Options (Display, Standard, Sky) | What it does |
 |---|---|---|
 | `realisticSky` (bool) | Realistic sky | the sky worked out from the sun and the air in the painted one's place |
-| `cloudQuality` (0 to 3) | Volumetric clouds: Off, Low, Medium, High | the weather's clouds in it (Medium by default once the sky is on) |
+| `cloudQuality` (0 to 3) | Cloud quality: Off, Low, Medium, High | the weather's clouds in it (Medium by default once the sky is on); how finely they are marched, not how many |
+| `randomClouds` (bool, on) | Random clouds | each race rolls its own cover and heap size (below) |
+| `cloudCover` (0 to 100, 40) | Cloud cover, with Random clouds off | the share of the sky the heaps cover, percent |
+| `cloudSize` (50 to 400, 200) | Cloud size, with Random clouds off | the heaps' size against the weather's own, percent |
+
+The cover and the size (`sky::cloud_shape`, `CloudLayer::shaped`) apply to the weathers with heaps: Clear, Cloudy,
+Dusk and Night. The fogs, Rain, Snow and Pitch Black keep their whole deck's cover and take only the size. Random clouds
+rolls two numbers each race (real_sky.rs `race_roll`): a cover from 0.3 to 2.5 times the weather's own plus 0.1 (at
+least 0.04, at most 0.92), and heaps from the weather's size to three times it, more often big than small. Bigger heaps
+spread wide, not tall: their height is still read against the weather's own size (sky_model.wgsl `cloud_density`).
 
 For a run only: `--realistic-sky`, or `--clouds <0-3>`, which turns the sky on too (not stored).
 

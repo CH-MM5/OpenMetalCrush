@@ -20,7 +20,7 @@ use omc_rules::input::pad_bindings::{bind_pad_button, merge_pad_bindings, new_pr
 use omc_rules::options_lists::*;
 use omc_rules::race_setup::{cpu_names, ordinal, CPU_NAMES, CPU_NAME_MAX, START_PLACES};
 use omc_rules::settings::*;
-use omc_rules::sky::CLOUD_QUALITY_NAMES;
+use omc_rules::sky::{CLOUD_QUALITY_NAMES, CLOUD_SIZE_RANGE};
 use omc_rules::strings::{loc_name, Strings};
 use omc_rules::visuals::VISUAL_OPTIONS;
 use omc_rules::vr::seat::{SEAT_LIMIT_FT, SEAT_STEP_FT};
@@ -53,8 +53,15 @@ fn race_button(ui: &mut Ui, t: &Tr, label: &str, hint: Option<&str>, in_race: bo
 
 /// The tabs, in OpenMTM2's order.
 pub const TABS: [&str; 9] = ["Game", "Display", "Headset", "Sound", "Keys", "Multiplayer", "Extensions", "Advanced", "Data"];
+/// Display's pages (`display`).
+const DISPLAY_TABS: [&str; 4] = ["Standard", "Advanced", "Ray tracing", "PBR"];
 const KEY_TABS: [&str; 7] = ["Keyboard", "Gamepad", "Mouse", "System", "Replay", "Free Camera", "GOLD / Z-mode"];
 const CONTROL_BOLD_FONT: &str = "omc-control-bold";
+
+/// The Options dialog's largest size, the same on every page (its content; the title bar and margins are added), and
+/// how much of the window is left round it.
+const OPTIONS_MAX: egui::Vec2 = egui::vec2(1040.0, 720.0);
+const OPTIONS_EDGE: f32 = 32.0;
 
 /// How long the pad waits for a button to bind (`PAD_WAIT_MS`).
 const PAD_WAIT: Duration = Duration::from_millis(8000);
@@ -291,25 +298,28 @@ impl OptionsPanel {
         if !modal_up && !self.capturing_keys() && !recently_cancelled && ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
             self.request_close(None);
         }
-        // The ordinary Options pages keep their original size. Keys uses the available screen height (up to
-        // a comfortable desktop maximum) and a wide, compact two-column layout. Scroll remains available on
-        // small windows or with larger UI fonts.
+        // OMC (user, 2026-12-17): one size for every page, between the old pages' 820 x 560 and Keys' 1320 x 1200, so
+        // the dialog does not jump as the tabs change; Keys keeps its compact two columns in it. Within the window
+        // always, and scrolled on a small one or with larger UI fonts.
         let screen = ctx.content_rect();
         let margin = ctx.global_style().spacing.window_margin.sum();
-        let keys_page = TABS.get(self.tab).copied() == Some("Keys");
-        let (max_width, max_height, edge) = if keys_page { (1320.0, 1200.0, 24.0) } else { (820.0, 560.0, 32.0) };
         // The title bar over the content (a line of text and its padding).
         let title_h = 28.0;
         let size = egui::vec2(
-            ((screen.width() - edge).min(max_width) - margin.x).max(160.0),
-            ((screen.height() - edge - title_h).min(max_height) - margin.y).max(120.0),
+            ((screen.width() - OPTIONS_EDGE).min(OPTIONS_MAX.x) - margin.x).max(160.0),
+            ((screen.height() - OPTIONS_EDGE - title_h).min(OPTIONS_MAX.y) - margin.y).max(120.0),
         );
+        // Opened in the middle, then moved by its title bar wherever the player likes, and held inside the window. Still
+        // modal: while it is open the game and the menus take no input (openmetalcrush panels.rs `blocks_game_input`).
         egui::Window::new(t.s("Options"))
             .id(Id::unique("omc-options"))
             .collapsible(false)
             .resizable(false)
+            .movable(true)
+            .constrain(true)
             .fixed_size(size)
-            .anchor(Align2::CENTER_CENTER, [0.0, 0.0])
+            .pivot(Align2::CENTER_CENTER)
+            .default_pos(screen.center())
             .show(ctx, |ui| {
                 ui.horizontal_wrapped(|ui| {
                     for (i, name) in TABS.iter().enumerate() {
@@ -426,6 +436,19 @@ impl OptionsPanel {
     }
 
     fn display(&mut self, ui: &mut Ui, t: &Tr) {
+        // OMC (user, 2026-12-17): the page in four, as it had grown past one screen: what every player sets, then the
+        // finer picture settings, and the two desktop additions that each have a page of their own.
+        match self.subtabs(ui, t, "Display", &DISPLAY_TABS) {
+            0 => self.display_standard(ui, t),
+            1 => self.display_advanced(ui, t),
+            2 => self.display_ray_tracing(ui, t),
+            _ => self.display_pbr(ui, t),
+        }
+    }
+
+    /// Display's Standard page: the screen and the race's look, its Effects (Realistic water among them), the Sky, and
+    /// the Enhanced graphics preset.
+    fn display_standard(&mut self, ui: &mut Ui, t: &Tr) {
         // First on Display, where players look for it (a Windows player's report, 2026-12-01); it was under Advanced.
         if cfg!(windows) && choose(ui, "opt-graphics-api", &t.s("Graphics API"), &mut self.draft.graphics_api, &[(GraphicsApi::Auto, t.s("Auto")), (GraphicsApi::Dx12, t.s("Direct3D 12")), (GraphicsApi::Vulkan, t.s("Vulkan"))], Some(&t.s("Which graphics API draws the game. Auto is Vulkan. Direct3D 12 ray traces only with Microsoft's dxcompiler.dll beside openmetalcrush.exe, and does not run under Wine or Proton. If the one picked cannot open, the other is used. Not in OpenMTM2. From the next start"))) {
             // OMC's own (user 2026-12-03): the renderer is chosen as the game starts, so a change says a restart is
@@ -477,6 +500,28 @@ impl OptionsPanel {
             s.spark_amount = sparks;
             s.sparks = sparks > 0;
         }
+        // Realistic water (an OpenMetalCrush desktop addition, docs/WATER.md): with Reflective water, which it builds on.
+        toggle_enabled(ui, &t.s("Realistic water"), &mut s.realistic_water, s.enhanced_water, Some(&t.s("With Reflective water: the banks, the trucks and the clouds stand whole and upside down in the water, broken up by its waves and drawn out far off; the crests glow when the sun is behind them, the shallows show their bed with the waves' light dancing on it, and foam runs in to the shore. The water mirrors this in place of screen-space or ray-traced reflections. From the next race")));
+        // The realistic sky (an OpenMetalCrush desktop addition, docs/SKY.md): in the painted sky's place, with the
+        // weather's clouds at a quality step.
+        heading(ui, &t.s("Sky"));
+        toggle(ui, &t.s("Realistic sky"), &mut s.realistic_sky, Some(&t.s("A sky worked out from the sun and the air in place of the game's painted one: deep blue overhead and pale at the horizon by day, warm at Dusk, the stars and the moon at Night. The water, the puddles and shiny materials mirror it. From the next race")));
+        if s.realistic_sky {
+            let top = CLOUD_QUALITY_NAMES.len() as u32 - 1;
+            s.cloud_quality = s.cloud_quality.min(top);
+            slider_u32(ui, &t.s("Cloud quality"), &mut s.cloud_quality, 0, top, 1, &|v| t.s(CLOUD_QUALITY_NAMES[v as usize]), Some(&t.s("The weather's clouds in the realistic sky, lit by the sun where it stands and drifting on the wind: a few heaps on a clear day and at Dusk, broken cloud when Cloudy, a low grey deck in the fogs, Rain and Snow. Higher is finer and costs more. From the next race")));
+            if s.cloud_quality > 0 {
+                toggle(ui, &t.s("Random clouds"), &mut s.random_clouds, Some(&t.s("Each race rolls its own sky: from a few heaps to most of the sky covered, about the weather's own, and heaps from the weather's size to three times it. Off, Cloud cover and Cloud size set them. From the next race")));
+                if !s.random_clouds {
+                    let pct = |v: u32| format!("{v}%");
+                    s.cloud_cover = s.cloud_cover.min(100);
+                    slider_u32(ui, &t.s("Cloud cover"), &mut s.cloud_cover, 0, 100, 5, &pct, Some(&t.s("How much of the sky the heaps cover on a clear day, Cloudy, at Dusk and at Night. The fogs, Rain, Snow and Pitch Black keep their whole grey deck. From the next race")));
+                    let (lo, hi) = CLOUD_SIZE_RANGE;
+                    s.cloud_size = s.cloud_size.clamp(lo, hi);
+                    slider_u32(ui, &t.s("Cloud size"), &mut s.cloud_size, lo, hi, 10, &pct, Some(&t.s("How big the heaps are against the weather's own: 100% is the weather's, higher spreads them wider. From the next race")));
+                }
+            }
+        }
         heading(ui, &t.s("Enhanced graphics"));
         let presets: Vec<(GraphicsChoice, String)> = GRAPHICS_PRESETS.iter().map(|p| (*p, t.s(p.label()))).collect();
         if choose(ui, "opt-graphics", &t.s("Preset"), &mut s.graphics, &presets, Some(&t.s(GRAPHICS_HINT))) {
@@ -506,7 +551,12 @@ impl OptionsPanel {
         }
         let machine = if s.graphics == GraphicsChoice::Auto { format!("{} ", t.a("This machine: <<1>>.", &[&t.s(self.detected.label())])) } else { String::new() };
         muted(ui, &format!("{machine}{}", t.s("Changes take effect next race.")));
-        heading(ui, &t.s("Advanced"));
+    }
+
+    /// Display's Advanced page: texture size, picture size and upscaling, ambient occlusion and screen-space reflections.
+    fn display_advanced(&mut self, ui: &mut Ui, t: &Tr) {
+        let ir = self.in_race;
+        let s = &mut self.draft;
         let sizes: Vec<(u32, String)> = vec![(2048, t.s("Full")), (1024, "1024".into()), (512, "512".into()), (256, "256".into())];
         choose(
             ui,
@@ -527,30 +577,14 @@ impl OptionsPanel {
             slider_u32(ui, &t.s("RCAS sharpness"), &mut s.sharpness, SHARPNESS_MIN, SHARPNESS_MAX, SHARPNESS_STEP, &|v| format!("{v}%"), Some(&t.s("Robust Contrast Adaptive Sharpening after temporal upscaling (0% off, 50% default). From the next race")));
         }
         toggle(ui, &t.s("Ambient occlusion (GTAO)"), &mut s.ambient_occlusion, Some(&t.s("Ground-Truth Ambient Occlusion: half-resolution horizon-based contact shadows with depth-aware bilateral filtering around trucks, bridges, rocks and terrain creases. From the next race")));
-        // Realistic water (an OpenMetalCrush desktop addition, docs/WATER.md): with Reflective water, which it builds on.
-        toggle_enabled(ui, &t.s("Realistic water"), &mut s.realistic_water, s.enhanced_water, Some(&t.s("With Reflective water: the banks, the trucks and the clouds stand whole and upside down in the water, broken up by its waves and drawn out far off; the crests glow when the sun is behind them, the shallows show their bed with the waves' light dancing on it, and foam runs in to the shore. The water mirrors this in place of screen-space or ray-traced reflections. From the next race")));
         toggle(ui, &t.s("Screen-space reflections"), &mut s.screen_space_reflections, Some(&t.s("Adds local screen-space reflections of trucks, buildings and scenery onto Reflective water and Rain puddles, falling back to the sky and horizon map at screen edges. From the next race")));
-        // The realistic sky (an OpenMetalCrush desktop addition, docs/SKY.md): in the painted sky's place, with the
-        // weather's clouds at a quality step.
-        heading(ui, &t.s("Sky"));
-        toggle(ui, &t.s("Realistic sky"), &mut s.realistic_sky, Some(&t.s("A sky worked out from the sun and the air in place of the game's painted one: deep blue overhead and pale at the horizon by day, warm at Dusk, the stars and the moon at Night. The water, the puddles and shiny materials mirror it. From the next race")));
-        if s.realistic_sky {
-            let top = CLOUD_QUALITY_NAMES.len() as u32 - 1;
-            s.cloud_quality = s.cloud_quality.min(top);
-            slider_u32(ui, &t.s("Volumetric clouds"), &mut s.cloud_quality, 0, top, 1, &|v| t.s(CLOUD_QUALITY_NAMES[v as usize]), Some(&t.s("The weather's clouds in the realistic sky, lit by the sun where it stands and drifting on the wind: a few heaps on a clear day and at Dusk, broken cloud when Cloudy, a low grey deck in the fogs, Rain and Snow. Higher is finer and costs more. From the next race")));
-        }
-        // Physically based material layers (an OpenMetalCrush desktop addition, docs/PBR_MATERIALS.md): layered
-        // over stock models, trucks and terrain without touching game archives.
-        heading(ui, &t.s("Material layers (PBR)"));
-        toggle(ui, &t.s("PBR material layers"), &mut s.pbr_materials, Some(&t.s("Layers physically based roughness, metallic, automotive clearcoat, normal relief, occlusion, emissive glow and external material packs over stock trucks, track models and terrain without modifying game files. From the next race")));
-        if s.pbr_materials {
-            toggle(ui, &t.s("Synthesize maps for stock art"), &mut s.pbr_auto_maps, Some(&t.s("Generates tangent-space normal, cavity occlusion, roughness, metallic and clearcoat maps in memory from stock textures when no external material pack map is supplied. Nothing is cached to disk. From the next race")));
-            s.pbr_material_strength = s.pbr_material_strength.min(omc_rules::materials::MAX_PBR_STRENGTH);
-            slider_u32(ui, &t.s("Surface relief strength"), &mut s.pbr_material_strength, 0, omc_rules::materials::MAX_PBR_STRENGTH, 5, &|v| format!("{v}%"), Some(&t.s("How strongly surface normal relief catches the light across trucks, track models and terrain (100% default). From the next race")));
-        }
+    }
+
+    /// Display's Ray tracing page.
+    fn display_ray_tracing(&mut self, ui: &mut Ui, t: &Tr) {
+        let s = &mut self.draft;
         // Hardware ray tracing (an OpenMetalCrush desktop addition, docs/RAY_TRACING.md): each part on its own, greyed out
         // on a graphics card that cannot trace rays.
-        heading(ui, &t.s("Ray tracing"));
         let rt = self.ray_tracing;
         toggle_enabled(ui, &t.s("Ray-traced sun shadows"), &mut s.rt_shadows, rt, Some(&t.s("The sun's shadows traced as rays through the whole scene in place of shadow maps: sharp at any distance, cast by everything in every copy of the world and through the see-through parts of trees and fences. From the next race")));
         toggle_enabled(ui, &t.s("Ray-traced reflections"), &mut s.rt_reflections, rt, Some(&t.s("Reflective water, Rain puddles, glossy paint, PBR surfaces and shiny Community Patch 3 materials mirror the trucks, scenery and ground as they are, also what is off the screen, in place of screen-space reflections. From the next race")));
@@ -561,6 +595,19 @@ impl OptionsPanel {
             muted(ui, &t.s("Direct3D 12 ray traces only with Microsoft's dxcompiler.dll (DirectX Shader Compiler 1.8.2502 or later, from its GitHub releases, bin\\x64) beside openmetalcrush.exe. Or pick Vulkan in Graphics API"));
         } else if !rt {
             muted(ui, &t.s("Ray tracing needs a graphics card and driver that trace rays in hardware, through Vulkan or DirectX 12."));
+        }
+    }
+
+    /// Display's PBR page: physically based material layers.
+    fn display_pbr(&mut self, ui: &mut Ui, t: &Tr) {
+        let s = &mut self.draft;
+        // Physically based material layers (an OpenMetalCrush desktop addition, docs/PBR_MATERIALS.md): layered
+        // over stock models, trucks and terrain without touching game archives.
+        toggle(ui, &t.s("PBR material layers"), &mut s.pbr_materials, Some(&t.s("Layers physically based roughness, metallic, automotive clearcoat, normal relief, occlusion, emissive glow and external material packs over stock trucks, track models and terrain without modifying game files. From the next race")));
+        if s.pbr_materials {
+            toggle(ui, &t.s("Synthesize maps for stock art"), &mut s.pbr_auto_maps, Some(&t.s("Generates tangent-space normal, cavity occlusion, roughness, metallic and clearcoat maps in memory from stock textures when no external material pack map is supplied. Nothing is cached to disk. From the next race")));
+            s.pbr_material_strength = s.pbr_material_strength.min(omc_rules::materials::MAX_PBR_STRENGTH);
+            slider_u32(ui, &t.s("Surface relief strength"), &mut s.pbr_material_strength, 0, omc_rules::materials::MAX_PBR_STRENGTH, 5, &|v| format!("{v}%"), Some(&t.s("How strongly surface normal relief catches the light across trucks, track models and terrain (100% default). From the next race")));
         }
     }
 
@@ -1713,6 +1760,7 @@ mod tests {
             let mut panel = OptionsPanel::new();
             panel.open(&Settings::default(), &mut host, None, None);
             let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(w, h));
+            let mut first: Option<egui::Rect> = None;
             for (tab, name) in TABS.iter().enumerate() {
                 panel.tab = tab;
                 for _ in 0..3 {
@@ -1724,15 +1772,59 @@ mod tests {
                 }
                 let rect = ctx.memory(|m| m.area_rect(Id::unique("omc-options"))).expect("the dialog");
                 assert!(screen.contains_rect(rect), "{name} at {w}x{h}: {rect:?}");
-                let max_width = if *name == "Keys" { 1320.0 } else { 820.0 };
-                assert!(rect.width() <= max_width + 1.0, "{name}: {rect:?}");
-                if *name == "Keys" && w >= 1280.0 && h >= 720.0 {
-                    assert!(rect.width() > 1000.0, "Keys should use the wider dialog: {rect:?}");
-                    assert!(rect.height() >= (h - 56.0).min(1200.0), "Keys should use nearly all available height: {rect:?}");
+                // One size for every page (no jump between tabs), no wider than the one size allows.
+                assert!(rect.width() <= OPTIONS_MAX.x + 40.0, "{name}: {rect:?}");
+                let first = *first.get_or_insert(rect);
+                assert!((rect.size() - first.size()).length() < 1.0, "{name} at {w}x{h} is {:?}, the first page {:?}", rect.size(), first.size());
+                if w >= 1280.0 && h >= 800.0 {
+                    assert!(rect.width() > 1000.0 && rect.height() > 700.0, "the full size where it fits: {rect:?}");
                 }
-                assert!((rect.center().x - w / 2.0).abs() < 1.0, "{name} not centred: {rect:?}");
+                assert!((rect.center().x - w / 2.0).abs() < 1.0 && (rect.center().y - h / 2.0).abs() < 1.0, "{name} not opened centred: {rect:?}");
             }
         }
+    }
+
+    /// The dialog moves where its title bar is dragged, and stays inside the window when dragged past its edge.
+    #[test]
+    fn the_dialog_moves_by_its_title_bar() {
+        let mut host = Host::default();
+        let strings = Strings::default();
+        let ctx = Context::default();
+        OptionsPanel::install_fonts(&ctx);
+        let mut panel = OptionsPanel::new();
+        panel.open(&Settings::default(), &mut host, None, None);
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1920.0, 1080.0));
+        let mut pass = |events: Vec<egui::Event>| {
+            let input = egui::RawInput { screen_rect: Some(screen), events, ..Default::default() };
+            let mut out = ctx.run_pass(input, |ctx| {
+                panel.show(ctx, &strings, &mut host);
+            });
+            out.textures_delta.clear();
+            ctx.memory(|m| m.area_rect(Id::unique("omc-options"))).expect("the dialog")
+        };
+        pass(Vec::new());
+        let at = pass(Vec::new());
+        let grab = egui::pos2(at.center().x, at.top() + 12.0);
+        let button = |pos, pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+        let drag_to = |pass: &mut dyn FnMut(Vec<egui::Event>) -> egui::Rect, to: egui::Pos2| {
+            pass(vec![egui::Event::PointerMoved(grab), button(grab, true)]);
+            pass(vec![egui::Event::PointerMoved(grab + (to - grab) * 0.5)]);
+            pass(vec![egui::Event::PointerMoved(to)]);
+            pass(vec![button(to, false)]);
+            pass(Vec::new())
+        };
+        let moved = drag_to(&mut pass, grab + egui::vec2(-200.0, -100.0));
+        assert!((moved.left() - (at.left() - 200.0)).abs() < 2.0 && (moved.top() - (at.top() - 100.0)).abs() < 2.0, "{at:?} -> {moved:?}");
+        assert_eq!(moved.size(), at.size(), "moving keeps its size");
+        let grab = egui::pos2(moved.center().x, moved.top() + 12.0);
+        let pass_at = |pass: &mut dyn FnMut(Vec<egui::Event>) -> egui::Rect, from: egui::Pos2, to: egui::Pos2| {
+            pass(vec![egui::Event::PointerMoved(from), button(from, true)]);
+            pass(vec![egui::Event::PointerMoved(to)]);
+            pass(vec![button(to, false)]);
+            pass(Vec::new())
+        };
+        let pushed = pass_at(&mut pass, grab, grab + egui::vec2(3000.0, 3000.0));
+        assert!(screen.contains_rect(pushed), "held inside the window: {pushed:?}");
     }
 
     /// Two rows in a row on a wide page, one under the other on a narrow one; a heading between them breaks the line.
@@ -1803,7 +1895,7 @@ mod tests {
         let mut panel = OptionsPanel::new();
         panel.open(&Settings::default(), &mut host, Some("Display"), None);
         let strings = Strings::default();
-        let subs = [("Keys", KEY_TABS.len()), ("Extensions", EXTENSIONS.len()), ("Advanced", 10), ("Data", 4)];
+        let subs = [("Display", DISPLAY_TABS.len()), ("Keys", KEY_TABS.len()), ("Extensions", EXTENSIONS.len()), ("Advanced", 10), ("Data", 4)];
         for (tab, name) in TABS.iter().enumerate() {
             let n = subs.iter().find(|(page, _)| page == name).map(|(_, n)| *n).unwrap_or(1);
             for sub in 0..n {

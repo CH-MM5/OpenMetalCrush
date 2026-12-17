@@ -28,7 +28,7 @@
 #ifdef PBR
 // Physically based material layers (pbr.wgsl, docs/PBR_MATERIALS.md): Cook-Torrance GGX, automotive clearcoat,
 // mipmapped sky IBL, tangent-space normals, packed ORM+clearcoat maps, emissive maps and weather wetness.
-#import omc::pbr::{PbrSurface, pbr_perturb_normal, pbr_wet_surface, pbr_sun_light, pbr_indirect_light}
+#import omc::pbr::{PbrSurface, pbr_perturb_normal, pbr_wet_surface, pbr_sun_light, pbr_indirect_light, pbr_sky_radiance}
 #ifdef POOLS
 #import omc::pbr::pbr_pools_light
 #endif
@@ -109,8 +109,17 @@ fn pbr_env_sample(way: vec3<f32>, roughness: f32) -> vec3<f32> {
     let uv = vec2<f32>(around * 4.0, (254.0 - 252.0 * clamp(elevation / 1.1780972, 0.0, 1.0)) / 256.0);
     var sky_c = textureSampleLevel(pbr_sky, pbr_sky_sampler, uv, 0, mip).rgb;
 #endif
+    let sky_mean = textureSampleLevel(pbr_sky, pbr_sky_sampler, vec2<f32>(0.5), 0, f32(textureNumLevels(pbr_sky) - 1u)).rgb;
+    sky_c = pbr_sky_radiance(sky_c, sky_mean);
+    // OMC: no sky at all (renderer_load.rs binds a texel of white: the garage, the menus' scenes) is a room, whose
+    // walls and roof give back far less than an open sky, as an indoor track's (omc-rules `weather_pbr_params`).
+    if textureDimensions(pbr_sky).x <= 1u {
+        sky_c *= 0.35;
+    }
     let ground_c = mix(view.ground_light.rgb, view.gloss_ground.rgb, 0.5) * 0.45;
-    let hemi = mix(ground_c, sky_c, smoothstep(-0.22, 0.08, way.y));
+    // OMC: what a face sees just over the horizon is the land round the track (its hills, trees, stands), not open sky:
+    // the sky's picture only from some 15 degrees up, so a truck's side mirrors the land and its roof and hood the sky.
+    let hemi = mix(ground_c, sky_c, smoothstep(-0.05, 0.3, way.y));
     return hemi * view.pbr.z;
 }
 #endif

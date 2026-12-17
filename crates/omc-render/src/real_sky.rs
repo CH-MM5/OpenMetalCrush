@@ -1,7 +1,7 @@
 //! The realistic sky and its clouds (docs/SKY.md): OpenMetalCrush's own, not in OpenMTM2, whose sky is the game's
 //! painted dome (render/track-scene.js `createSky`, sky.rs here). With "Realistic sky" on, a track that has a sky has
 //! this one in its place: the air's colour worked out from the sun (omc-rules `sky`, sky_model.wgsl `air`), the sun's
-//! or the moon's disc, the stars at night, and with "Volumetric clouds" the weather's clouds marched through as a layer
+//! or the moon's disc, the stars at night, and with "Cloud quality" above Off the weather's clouds marched through as a layer
 //! over the land. Each frame before the world (`encode`):
 //!
 //! - the air's colour for every way, a small picture the rest reads (`fs_air`);
@@ -17,7 +17,7 @@
 use crate::shader::Shaders;
 use bytemuck::{Pod, Zeroable};
 use glam::{Mat4, Vec3};
-use omc_rules::sky::{cloud_light, cloud_quality, sky_look, sky_sun, sky_tones, sun_or_moon, sunlight_at, CloudQuality, MOON_RADIUS, SUN_RADIUS};
+use omc_rules::sky::{cloud_light, cloud_quality, cloud_shape, CloudOptions, sky_look, sky_sun, sky_tones, sun_or_moon, sunlight_at, CloudQuality, MOON_RADIUS, SUN_RADIUS};
 
 /// The shared module (shader.rs `MODULES`), the passes, the dome and the noises' maker.
 pub const SKY_MODEL: (&str, &str) = ("sky_model.wgsl", include_str!("shaders/sky_model.wgsl"));
@@ -183,9 +183,28 @@ fn picture(d: &wgpu::Device, label: &str, size: [u32; 2], mips: u32) -> wgpu::Te
     })
 }
 
+/// Two numbers from 0 to 1 for this race's clouds ("Random clouds"), from the clock: the sky is only drawn, never raced
+/// on, so nothing else need roll the same.
+fn race_roll() -> [f64; 2] {
+    let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos() as u64);
+    let mut x = nanos ^ 0x9E37_79B9_7F4A_7C15;
+    let mut next = || {
+        // splitmix64
+        x = x.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        let mut z = x;
+        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        ((z ^ (z >> 31)) >> 11) as f64 / (1u64 << 53) as f64
+    };
+    [next(), next()]
+}
+
 /// The realistic sky of a loaded track.
 pub(crate) struct RealSky {
     quality: Option<CloudQuality>,
+    /// The clouds' options and this race's roll of them (two numbers from 0 to 1, new each race).
+    cloud_options: CloudOptions,
+    cloud_roll: [f64; 2],
     hdr: bool,
     buffer: wgpu::Buffer,
     uniform: SkyUniform,
@@ -245,6 +264,8 @@ pub(crate) struct SkyBuild<'a> {
     pub both_eyes: bool,
     pub volumetric: bool,
     pub cloud_level: u32,
+    /// "Random clouds", "Cloud cover" and "Cloud size": the race's clouds are shaped by them (`sky::cloud_shape`).
+    pub cloud_options: CloudOptions,
     pub view_layout: &'a wgpu::BindGroupLayout,
 }
 
@@ -397,6 +418,8 @@ impl RealSky {
         let bytes = 8 * (AIR_SIZE[0] * AIR_SIZE[1]) as u64 + 8 * (ROUND_SIZE[0] * ROUND_SIZE[1]) as u64 * 4 / 3 + 8;
         Ok(RealSky {
             quality,
+            cloud_options: build.cloud_options,
+            cloud_roll: race_roll(),
             hdr: !build.format.is_srgb(),
             buffer,
             uniform: SkyUniform::default(),
@@ -506,7 +529,7 @@ impl RealSky {
             let fit = |c: [f64; 3]| c.map(|v| v / c.iter().cloned().fold(1.0, f64::max));
             let (zenith, horizon) = sky_tones(f.weather, sun);
             self.tones = Some((fit(zenith), fit(horizon)));
-            let c = look.clouds;
+            let c = look.clouds.shaped(cloud_shape(self.cloud_options, f.weather, self.cloud_roll));
             let v3 = |a: [f64; 3], w: f32| [a[0] as f32, a[1] as f32, a[2] as f32, w];
             let exposure = look.air.exposure;
             let lit = sun_or_moon(look).map(|v| v * exposure);
@@ -529,8 +552,9 @@ impl RealSky {
         let dt = self.last_time.map(|l| (f.time_s - l).clamp(0.0, 0.25)).unwrap_or(0.0);
         self.last_time = Some(f.time_s);
         let wind = look.clouds.wind_ft_per_s * dt;
-        // The noises repeat every 7 heaps' sizes and more: keep the drift within one repeat of the broad one.
-        let wrap = look.clouds.size_ft * 7.0 * 4.0;
+        // The noises repeat every 7 heaps' sizes and more: keep the drift within one repeat of the broad one (the heaps'
+        // size as this race shapes it, in the uniform).
+        let wrap = self.uniform.cloud[1].max(1.0) as f64 * 7.0 * 4.0;
         self.wind_ft = [0, 1].map(|i| (self.wind_ft[i] + WIND_WAY[i] * wind) % wrap);
         let ground = *self.ground_ft.get_or_insert(f.eye.y - 10.0);
         // The clouds' picture needs only the ways from the eye: its turn and lens are taken from the eye, not from where it
@@ -566,7 +590,8 @@ impl RealSky {
         let qd = quality.unwrap_or(CloudQuality { shrink: 1, steps: 0, light_steps: 0, detail: false, mirror_steps: 0 });
         u.march = [qd.steps as f32, qd.light_steps as f32, qd.detail as u32 as f32, MARCH_REACH_FT];
         u.gather = [self.restart as u32 as f32, GATHER_SHARE, qd.mirror_steps as f32, clouds_on as u32 as f32];
-        u.misc = [self.hdr as u32 as f32, MOON_PHASE, 0.0, 0.0];
+        // The weather's own heap size: the heaps' height is read against it, so bigger heaps spread wide, not tall.
+        u.misc = [self.hdr as u32 as f32, MOON_PHASE, look.clouds.size_ft as f32, 0.0];
         q.write_buffer(&self.buffer, 0, bytemuck::bytes_of(&self.uniform));
         if eye {
             self.last = Some((turn_lens, f.eye, f.forward));

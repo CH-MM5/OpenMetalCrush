@@ -487,3 +487,41 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+mod metal_rays {
+    use super::*;
+
+    /// naga's Metal output starts every ray query in a scope of its own that declares its own `RayDesc desc` (and
+    /// `ray`, `params` and others) from the shader's: a shader's ray named the same is read as itself, uninitialised,
+    /// and on a Mac every ray went nowhere (no ray-traced shadow, reflection or occlusion). Every ray-traced variant's
+    /// Metal source is checked for a local that copies itself.
+    #[test]
+    fn no_ray_reads_itself_on_metal() {
+        use wgpu::naga;
+        let mut s = Shaders::new().unwrap();
+        let variants: [((&str, &str), &[&str]); 7] = [
+            (WORLD, &["WORLD_COPIES", "RT_SHADOWS", "RT_REFLECTIONS", "RT_LAMP_SHADOWS", "POOLS"]),
+            (crate::ground::GROUND, &["RT_SHADOWS"]),
+            (WATER, &["RT_REFLECTIONS", "RT_SHADOWS"]),
+            (GLOW, &["RT_LAMP_SHADOWS"]),
+            (GTAO, &["RTAO", "RT_IN_POST", "RTAO_KEPT"]),
+            (RTGI, &["RTGI", "RT_IN_POST"]),
+            (TRACKS, &["RT_SHADOWS"]),
+        ];
+        for (file, defs) in variants {
+            let shader_defs: HashMap<String, ShaderDefValue> = defs.iter().map(|d| (d.to_string(), ShaderDefValue::Bool(true))).collect();
+            let module = s.composer.make_naga_module(NagaModuleDescriptor { source: file.1, file_path: file.0, shader_type: ShaderType::Wgsl, shader_defs, ..Default::default() }).unwrap();
+            let info = naga::valid::Validator::new(naga::valid::ValidationFlags::all(), crate::rt::shader_capabilities()).validate(&module).unwrap();
+            let options = naga::back::msl::Options { lang_version: (3, 1), fake_missing_bindings: true, ..Default::default() };
+            let (msl, _) = naga::back::msl::write_string(&module, &info, &options, &naga::back::msl::PipelineOptions::default()).unwrap();
+            assert!(msl.contains("intersection_query"), "{} {defs:?}: no ray query", file.0);
+            for line in msl.lines() {
+                let t = line.trim();
+                let Some((left, right)) = t.strip_suffix(';').and_then(|t| t.split_once(" = ")) else { continue };
+                let name = left.rsplit(' ').next().unwrap_or("");
+                assert!(!name.is_empty() && right.trim() != name, "{} {defs:?}: `{t}` reads itself", file.0);
+            }
+        }
+    }
+}

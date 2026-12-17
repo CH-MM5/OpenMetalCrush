@@ -127,7 +127,7 @@ pub fn build_catalog(vfs: &PodSet) -> Catalog {
     }
     trucks.extend(mtm1_apart_trucks(vfs));
     trucks.extend(foreign_trucks(vfs, &mut problems));
-    Catalog { tracks, trucks, problems }
+    Catalog { tracks, trucks, problems, set_aside: Vec::new() }
 }
 
 /// `cprTracks`: the CPR tracks among the mounted archives, looked up as a CPR track sees them.

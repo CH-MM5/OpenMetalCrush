@@ -8576,12 +8576,36 @@
   "text": "Un cielo calculado a partir del sol y del aire en lugar del cielo pintado del juego: azul intenso en lo alto y pálido en el horizonte de día, cálido al Atardecer, con las estrellas y la luna de Noche. El agua, los charcos y los materiales brillantes lo reflejan. Desde la próxima carrera"
  },
  {
-  "tag": "Volumetric clouds",
-  "text": "Nubes volumétricas"
+  "tag": "Cloud quality",
+  "text": "Calidad de las nubes"
  },
  {
   "tag": "The weather's clouds in the realistic sky, lit by the sun where it stands and drifting on the wind: a few heaps on a clear day and at Dusk, broken cloud when Cloudy, a low grey deck in the fogs, Rain and Snow. Higher is finer and costs more. From the next race",
   "text": "Las nubes del clima en el cielo realista, iluminadas por el sol desde donde está y arrastradas por el viento: unos pocos cúmulos en un día despejado y al Atardecer, nubes dispersas cuando está Nublado, una capa gris y baja en la niebla, la Lluvia y la Nieve. Más alto es más fino y cuesta más. Desde la próxima carrera"
+ },
+ {
+  "tag": "Random clouds",
+  "text": "Nubes al azar"
+ },
+ {
+  "tag": "Each race rolls its own sky: from a few heaps to most of the sky covered, about the weather's own, and heaps from the weather's size to three times it. Off, Cloud cover and Cloud size set them. From the next race",
+  "text": "Cada carrera sortea su propio cielo: desde unos pocos cúmulos hasta la mayor parte del cielo cubierta, en torno a lo propio del clima, y cúmulos desde el tamaño del clima hasta el triple. Desactivado, Cobertura de nubes y Tamaño de las nubes los fijan. Desde la próxima carrera"
+ },
+ {
+  "tag": "Cloud cover",
+  "text": "Cobertura de nubes"
+ },
+ {
+  "tag": "How much of the sky the heaps cover on a clear day, Cloudy, at Dusk and at Night. The fogs, Rain, Snow and Pitch Black keep their whole grey deck. From the next race",
+  "text": "Cuánto del cielo cubren los cúmulos en un día despejado, Nublado, al Atardecer y de Noche. Las nieblas, la Lluvia, la Nieve y Oscuridad total conservan su capa gris completa. Desde la próxima carrera"
+ },
+ {
+  "tag": "Cloud size",
+  "text": "Tamaño de las nubes"
+ },
+ {
+  "tag": "How big the heaps are against the weather's own: 100% is the weather's, higher spreads them wider. From the next race",
+  "text": "Qué tan grandes son los cúmulos frente a los del clima: 100% es el del clima; más alto los extiende más. Desde la próxima carrera"
  },
  {
   "tag": "Realistic water",

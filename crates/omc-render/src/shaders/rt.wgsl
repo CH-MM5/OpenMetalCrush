@@ -148,11 +148,14 @@ fn rt_cut_away(geom: u32, primitive: u32, barycentrics: vec2<f32>) -> bool {
 // unit `dir` before `t_max`, among the instances of `mask`.
 fn rt_blocked_in(moving: u32, origin: vec3<f32>, dir: vec3<f32>, t_max: f32, mask: u32) -> bool {
     var rq: ray_query;
-    let desc = RayDesc(RAY_FLAG_TERMINATE_ON_FIRST_HIT, mask, RT_T_MIN, t_max, origin, dir);
+    // Not `desc`: naga's Metal output starts each rayQueryInitialize with a scope of its own that declares
+    // `RayDesc desc = <ours>;`, which with ours named `desc` copies itself, so every ray went nowhere on a Mac (naga
+    // 30's MSL backend; `ray`, `params`, `cull_mode`, `force_opacity`, `invalid_t` and the like are its too).
+    let along = RayDesc(RAY_FLAG_TERMINATE_ON_FIRST_HIT, mask, RT_T_MIN, t_max, origin, dir);
     if moving == 0u {
-        rayQueryInitialize(&rq, rt_static, desc);
+        rayQueryInitialize(&rq, rt_static, along);
     } else {
-        rayQueryInitialize(&rq, rt_moving, desc);
+        rayQueryInitialize(&rq, rt_moving, along);
     }
     while rayQueryProceed(&rq) {
         let c = rayQueryGetCandidateIntersection(&rq);
@@ -171,11 +174,14 @@ fn rt_blocked(origin: vec3<f32>, dir: vec3<f32>, t_max: f32, mask: u32) -> bool 
 // The nearest solid hit of structure `moving` on the ray.
 fn rt_nearest_in(moving: u32, origin: vec3<f32>, dir: vec3<f32>, t_max: f32, mask: u32) -> RtHit {
     var rq: ray_query;
-    let desc = RayDesc(RAY_FLAG_NONE, mask, RT_T_MIN, t_max, origin, dir);
+    // Not `desc`: naga's Metal output starts each rayQueryInitialize with a scope of its own that declares
+    // `RayDesc desc = <ours>;`, which with ours named `desc` copies itself, so every ray went nowhere on a Mac (naga
+    // 30's MSL backend; `ray`, `params`, `cull_mode`, `force_opacity`, `invalid_t` and the like are its too).
+    let along = RayDesc(RAY_FLAG_NONE, mask, RT_T_MIN, t_max, origin, dir);
     if moving == 0u {
-        rayQueryInitialize(&rq, rt_static, desc);
+        rayQueryInitialize(&rq, rt_static, along);
     } else {
-        rayQueryInitialize(&rq, rt_moving, desc);
+        rayQueryInitialize(&rq, rt_moving, along);
     }
     while rayQueryProceed(&rq) {
         let c = rayQueryGetCandidateIntersection(&rq);

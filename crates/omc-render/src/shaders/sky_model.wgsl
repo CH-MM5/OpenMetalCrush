@@ -227,7 +227,10 @@ fn cloud_density(p: vec3<f32>, h: f32, fine: bool) -> f32 {
     let cover = clamp(coverage + (gathered - 0.5) * 1.8 * min(coverage, 1.0 - coverage), 0.0, 1.0);
     // The heaps: the noise (even from 0 to 1) over the cut at 1 - cover, the share of the sky the cover asks, rounded by
     // the layer's profile; a deck's edges softer.
-    let heaps = textureSampleLevel(shape_noise, repeat_sampler, q / vec3<f32>(size, size * 0.5, size), 0.0).r;
+    // Their height against the weather's own size (sky.misc.z): a race's bigger heaps (Cloud size, Random clouds) spread
+    // wide rather than flatten.
+    let tall = select(size, sky.misc.z, sky.misc.z > 0.0);
+    let heaps = textureSampleLevel(shape_noise, repeat_sampler, q / vec3<f32>(size, tall * 0.5, size), 0.0).r;
     let band = mix(0.18, 0.35, sky.layer.w);
     var d = clamp((heaps * profile(h, sky.layer.w) - (1.0 - cover)) / band, 0.0, 1.0);
     if d <= 0.0 {
@@ -336,15 +339,19 @@ fn march_clouds(dir: vec3<f32>, steps: i32, light_steps: i32, jitter: f32, fine:
             var k = 1.0;
             var g = 1.0;
             var e = 1.0;
-            for (var o = 0; o < 3; o++) {
+            // OMC: four octaves, each keeping more (0.6): a fair-weather heap is white through, its base a light grey,
+            // not the slate of a rain cloud the three halving octaves left it.
+            for (var o = 0; o < 4; o++) {
                 sun_lit += k * cloud_phase(mu, g) * exp(-od * e);
-                k *= 0.5;
+                k *= 0.6;
                 g *= 0.5;
                 e *= 0.4;
             }
             // Deep inside, a little less light comes back out toward the eye (the "powder" look of a heap's rim).
             let powder = 1.0 - 0.5 * exp(-od * 2.0);
-            let ambient = mix(sky.light_below.rgb, sky.light_above.rgb, clamp(h * 1.2 + 0.1, 0.0, 1.0)) * sky.cloud.w;
+            // OMC: the sky's and the ground's light bounce about inside the cloud before they come out, half as much
+            // again as they fall on it (each weather's `ambient` still dims a storm's).
+            let ambient = mix(sky.light_below.rgb, sky.light_above.rgb, clamp(h * 1.2 + 0.1, 0.0, 1.0)) * sky.cloud.w * 1.5;
             let underside = 1.0 - sky.wind.w * (1.0 - clamp(h * 2.0, 0.0, 1.0));
             let lit = (sky.light_sun.rgb * sun_lit * 4.0 * PI * powder + ambient) * underside;
             let ext = d * sigma;

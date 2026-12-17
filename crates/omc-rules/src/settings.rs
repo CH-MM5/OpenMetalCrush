@@ -615,6 +615,12 @@ pub struct Settings {
     /// the next race.
     pub realistic_sky: bool,
     pub cloud_quality: u32,
+    /// The clouds' cover and size (user, 2026-12-17): "Random clouds" rolls both afresh each race (`sky::cloud_shape`);
+    /// off, "Cloud cover" (percent of the sky, for the weathers with heaps: the decks of the fogs, Rain, Snow and Pitch
+    /// Black keep theirs) and "Cloud size" (percent of the weather's heaps).
+    pub random_clouds: bool,
+    pub cloud_cover: u32,
+    pub cloud_size: u32,
     /// OMC desktop graphics addition (not in OpenMTM2; user, 2026-12-13): with Reflective water, the water mirrors the
     /// world in its plane as a picture of its own, broken up by the waves, its wave crests let the light through, its
     /// shallows show the bed and the light the waves focus on it, and foam runs in to the shore (omc-render
@@ -844,6 +850,9 @@ impl Default for Settings {
             rt_lamp_shadows: false,
             realistic_sky: false,
             cloud_quality: crate::sky::DEFAULT_CLOUD_QUALITY,
+            random_clouds: true,
+            cloud_cover: crate::sky::DEFAULT_CLOUD_COVER,
+            cloud_size: crate::sky::DEFAULT_CLOUD_SIZE,
             realistic_water: true,
             pbr_materials: false,
             pbr_auto_maps: true,

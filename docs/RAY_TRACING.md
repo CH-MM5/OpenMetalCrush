@@ -48,6 +48,10 @@ example `ray tracing: 79 models of 449761 triangles, 2782 instances standing sti
 - The rays' bindings are the view's group 0, bindings 20 to 25, on every device that traces (an empty scene where the
   race traces nothing), and group 1 of the ambient occlusion's pass. Bindings 26 and 27 are the beams' maps and the
   frame's beams (`BEAM_BINDING`).
+- On Metal, naga writes each `rayQueryInitialize` as a scope that declares its own `RayDesc desc`, `ray`, `params`
+  and others from the shader's ray. A shader's own ray named `desc` was read as itself, uninitialised, so on a Mac no
+  ray met anything: no traced shadow, reflection or occlusion (fixed 2026-12-17). rt.wgsl's ray is `along`, and
+  shader.rs `no_ray_reads_itself_on_metal` checks every traced variant's Metal source for a local that copies itself.
 
 ## The parts
 

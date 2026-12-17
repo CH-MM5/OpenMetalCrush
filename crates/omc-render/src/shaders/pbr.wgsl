@@ -56,6 +56,19 @@ fn pbr_spec_dir(n: vec3<f32>, v: vec3<f32>, roughness: f32) -> vec3<f32> {
     return normalize(mix(n, reflect(-v, n), smooth_ * (sqrt(smooth_) + r)));
 }
 
+// The sky's picture `sky_c` brought to the light the scene's faces take from the sky. The picture is drawn as bright as
+// the eye sees the sky, while a face's own colour takes the sky as `ambient_light` (irradiance, Lambert's c / pi), so
+// reflected at the picture's brightness the sky laid a pale veil over every dark or glossy face (the paint, the
+// ground seen low), and with no sky at all (the garage) a white one. `mean` is the picture's mean light, from its most
+// blurred level: the picture is scaled until that mean is the sky's radiance (ambient / pi), keeping its hue and its
+// pattern, and what stands well over the mean (the sun's disc, already the direct light's) is held to a few times it.
+fn pbr_sky_radiance(sky_c: vec3<f32>, mean: vec3<f32>) -> vec3<f32> {
+    let luma = vec3<f32>(0.2126, 0.7152, 0.0722);
+    let sky_radiance = dot(ambient_light(vec3<f32>(0.0, 1.0, 0.0)), luma) / PBR_PI;
+    let k = sky_radiance / max(dot(mean, luma), 0.02);
+    return min(sky_c, mean * 3.0) * k;
+}
+
 // Roughness-attenuated Schlick Fresnel for IBL (prevents bright rim halos on rough surfaces).
 fn pbr_f_schlick_rough(ndv: f32, f0: vec3<f32>, roughness: f32) -> vec3<f32> {
     let x = clamp(1.0 - ndv, 0.0, 1.0);
@@ -133,7 +146,11 @@ fn pbr_direct_light(s: PbrSurface, v: vec3<f32>, l: vec3<f32>, radiance: vec3<f3
     let a2 = max(a * a, 1e-5);
     let f0 = mix(vec3<f32>(s.f0_dielectric), s.albedo, s.metallic);
 
-    let f = pbr_f_schlick(vdh, f0);
+    // OMC: the grazing Fresnel held to the surface's smoothness, as the sky's reflection has it (`pbr_f_schlick_rough`).
+    // A rough face's clumps and grains shade and hide one another where the eye and the sun both skim it, which GGX's
+    // Smith term does not know: with the full Schlick rise every rough face seen toward the sun (the ground, grass, a
+    // dusty panel) took a white sheen, the ground as if under frost; a smooth face (paint, glass, water) keeps it whole.
+    let f = pbr_f_schlick_rough(vdh, f0, r);
     let d = pbr_d_ggx(ndh, a2);
     let vis = pbr_v_smith_ggx(ndv, max(ndl, 1e-4), a2);
     let spec_base = (d * vis) * f * ndl;
