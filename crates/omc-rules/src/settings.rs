@@ -420,6 +420,8 @@ pub struct Settings {
     /// 0 Rookie, 1 Intermediate, 2 Professional.
     pub difficulty: u32,
     pub laps: u32,
+    /// OMC remembers explicit race length edits by track file (minutes for Summit Rumble).
+    pub track_lengths: BTreeMap<String, u32>,
     pub weather: WeatherChoice,
     pub opponents: u32,
     pub net: NetSettings,
@@ -667,6 +669,7 @@ impl Default for Settings {
             detail_level: 2,
             difficulty: 1,
             laps: 3,
+            track_lengths: BTreeMap::new(),
             weather: WeatherChoice::Fixed(0),
             opponents: 3,
             net: NetSettings::default(),
@@ -1007,6 +1010,10 @@ impl Settings {
         Some(if self.mouse_wheel_zoom_reverse { -delta } else { delta })
     }
 
+    pub fn track_length(&self, file: &str, race_type: &str, track_default: u32) -> u32 {
+        self.track_lengths.get(file).copied().filter(|n| (1..=99).contains(n)).unwrap_or_else(|| self.race_length(race_type, track_default))
+    }
+
     /// A race's length on a track of `race_type` whose own is `track_default` (laps, or a Summit Rumble's minutes):
     /// the one Options, Advanced, MTM2 sets for that kind of race while its switch is on (1 to 99), else the track's.
     pub fn race_length(&self, race_type: &str, track_default: u32) -> u32 {
@@ -1282,6 +1289,18 @@ mod tests {
 
     fn load(v: Value) -> Settings {
         Settings::migrate(v)
+    }
+
+    #[test]
+    fn track_lengths_survive_reload_and_leave_unedited_tracks_on_defaults() {
+        let mut s = load(json!({ "defaultCircuitLapsOn": true, "defaultCircuitLaps": 6 }));
+        s.track_lengths.insert("a.sit".into(), 2);
+        s.track_lengths.insert("b.sit".into(), 9);
+        let s = Settings::from_json(&s.to_json());
+        assert_eq!(s.track_length("a.sit", "circuit", 3), 2);
+        assert_eq!(s.track_length("b.sit", "circuit", 3), 9);
+        assert_eq!(s.track_length("c.sit", "circuit", 3), 6);
+        assert_eq!(s.track_length("d.sit", "rally", 1), 1);
     }
 
     #[test]

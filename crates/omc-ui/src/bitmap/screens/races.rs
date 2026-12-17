@@ -147,7 +147,7 @@ impl Races {
 
     /// The length box's value in the mode: an extension's declared setting, else the track's laps (`lengthFor`).
     fn length_for(&self, ctx: &MenuContext, t: &CatalogTrack) -> u32 {
-        ext::extension_length(&ctx.data.settings.extensions, self.extension()).unwrap_or_else(|| ctx.data.settings.race_length(&t.race_type, t.default_laps))
+        ext::extension_length(&ctx.data.settings.extensions, self.extension()).unwrap_or_else(|| ctx.data.settings.track_length(&t.file, &t.race_type, t.default_laps))
     }
 
     fn opponents_now(&mut self, ctx: &mut MenuContext, t: &CatalogTrack) -> Vec<String> {
@@ -165,6 +165,17 @@ impl Races {
             self.drag_opponents = Some(pick);
         }
         self.drag_opponents.clone().unwrap_or_default()
+    }
+
+    // Only an edit should override the defaults. Browsing tracks also calls remember().
+    fn edit_length(&mut self, ctx: &mut MenuContext) {
+        if self.game_mode == "default" {
+            if let Ok(length @ 1..=99) = self.laps.parse::<u32>() {
+                ctx.data.settings.track_lengths.insert(self.track.clone(), length);
+                ctx.data.dirty.settings = true;
+            }
+        }
+        self.remember(ctx);
     }
 
     /// `remember`: the choices into the settings and the race to start.
@@ -458,7 +469,7 @@ impl Screen for Races {
             let spin_r = [length_r[0] + length_r[2] - 13.0, length_r[1], 13.0, length_r[3]];
             if ui.text_field("races.laps", box_r, &mut self.laps, 2) {
                 self.laps.retain(|c| c.is_ascii_digit());
-                self.remember(ctx);
+                self.edit_length(ctx);
             }
             let step = ui.spin_buttons(spin_r);
             if art {
@@ -469,7 +480,7 @@ impl Screen for Races {
             if step != 0 && ui.editing_text("races.laps").is_none() {
                 let now = self.laps.trim().parse::<i32>().ok().filter(|&v| v >= 1).unwrap_or_else(|| self.length_for(ctx, &track) as i32);
                 self.laps = (now + step).clamp(1, 99).to_string();
-                self.remember(ctx);
+                self.edit_length(ctx);
             }
         }
         label(ui, mode_label, &ctx.tr("Mode"), false);
@@ -698,4 +709,32 @@ fn zoom_dialog(ui: &mut Ui, ctx: &mut MenuContext, map: &str, text: Option<&str>
         ui.request_focus("races.zoom.ok");
     }
     ok
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use super::super::net_kit::test_support::Harness;
+
+    #[test]
+    fn switching_tracks_restores_the_edited_length_in_the_box_and_race() {
+        let mut h = Harness::new();
+        for file in ["a.sit", "b.sit"] {
+            h.catalog.tracks.push(CatalogTrack { file: file.into(), race_type: "circuit".into(), default_laps: 3, ..Default::default() });
+        }
+        h.with(&Default::default(), |ctx| {
+            let mut menu = Races::new(ctx);
+            menu.choose_track(ctx, "a.sit");
+            ctx.data.dirty.settings = false;
+            menu.laps = "7".into();
+            menu.edit_length(ctx);
+            assert!(ctx.data.dirty.settings);
+            menu.choose_track(ctx, "b.sit");
+            assert_eq!(menu.laps, "3");
+            assert!(!ctx.data.settings.track_lengths.contains_key("b.sit"));
+            menu.choose_track(ctx, "a.sit");
+            assert_eq!(menu.laps, "7");
+            assert_eq!(ctx.race_config.as_ref().unwrap().laps, 7);
+        });
+    }
 }
