@@ -1116,6 +1116,10 @@ impl<'a> Ui<'a> {
         }
     }
 
+    fn dropdown_inset(&self) -> f32 {
+        if self.skin_is_classic() { 6.0 } else { 4.0 }
+    }
+
     fn dropdown_arrow(&mut self, r: Rect, color: [u8; 4]) {
         let (ax, ay, step, ink) = if self.skin_is_classic() {
             (r[0] + r[2] - 13.0, (r[1] + (r[3] - 4.0) / 2.0).round(), 1.0, WHITE)
@@ -1418,22 +1422,23 @@ impl<'a> Ui<'a> {
         let lh = self.line_height(FontKind::Body);
         let y = (r[1] + (r[3] - lh) / 2.0).round();
         let clip = [r[0], r[1], r[2] - if self.skin_is_classic() { 20.0 } else { 14.0 }, r[3]];
+        let text_x = r[0] + self.dropdown_inset();
         match typed {
             Some(t) if filter && t.is_empty() => {
                 // The truck kept, faded, until something is typed.
-                self.text_clipped(FontKind::Body, r[0] + 4.0, y, text, arrow, Some(clip));
+                self.text_clipped(FontKind::Body, text_x, y, text, arrow, Some(clip));
                 if (self.input.now_ms / 500.0) as i64 % 2 == 0 {
-                    self.fill([r[0] + 4.0, y, 1.0, lh], ink);
+                    self.fill([text_x, y, 1.0, lh], ink);
                 }
             }
             Some(t) => {
-                let w = self.text_clipped(FontKind::Body, r[0] + 4.0, y, &t, ink, Some(clip));
+                let w = self.text_clipped(FontKind::Body, text_x, y, &t, ink, Some(clip));
                 if (self.input.now_ms / 500.0) as i64 % 2 == 0 {
-                    self.fill([r[0] + 5.0 + w, y, 1.0, lh], ink);
+                    self.fill([text_x + 1.0 + w, y, 1.0, lh], ink);
                 }
             }
             None => {
-                self.text_clipped(FontKind::Body, r[0] + 4.0, y, text, dim(ink), Some(clip));
+                self.text_clipped(FontKind::Body, text_x, y, text, dim(ink), Some(clip));
             }
         }
         self.dropdown_arrow(r, dim(if editing { GOLD } else { arrow }));
@@ -1599,7 +1604,9 @@ impl<'a> Ui<'a> {
             self.text_in(font, [r[0] + 2.0, r[1], label_width, r[3]], text, dim(if lit && self.skin != Skin::Classic { GOLD } else { ink }), Align::Centre);
         } else if r[2] >= 40.0 {
             let label = options.get(*index).cloned().unwrap_or_default();
-            self.text_in(font, [r[0] + 2.0, r[1], label_width, r[3]], &label, dim(ink), Align::Left);
+            // text_in adds two pixels inside its rectangle. Keep the right edge clear of the arrow.
+            let left = self.dropdown_inset() - 2.0;
+            self.text_in(font, [r[0] + left, r[1], label_width + 2.0 - left, r[3]], &label, dim(ink), Align::Left);
         }
         // The arrow.
         self.dropdown_arrow(r, dim(arrow));
