@@ -196,7 +196,7 @@ pub enum MenuAction {
     OpenPodManager,
     /// The Options dialog on one extension's settings (the Races screen's Settings beside Mode).
     OpenExtensionOptions(String),
-    /// The Web Page button: openmtm2.github.io in the system's browser.
+    /// The Web Page button: mtm2.com in the system's browser.
     OpenUrl(String),
     /// The results' Instant Replay.
     InstantReplay,

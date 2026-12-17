@@ -2,6 +2,7 @@
 
 ## v0.8.0
 
+- The main menu’s **Web Page** button now opens [mtm2.com](https://mtm2.com/) in your default browser, matching OpenMTM2.
 - **Version 0.8.0**, as OpenMTM2.
 - **Free pack builds** (`tools/release/add-free-pack.sh`): each system's build again with OpenMTM2's free pack and its
   `POD.INI` beside the game (`OpenMetalCrush-<version>-<system>-freepack`), playing with no MTM2 installed. The pack

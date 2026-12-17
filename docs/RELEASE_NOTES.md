@@ -1,3 +1,7 @@
+# OpenMetalCrush 0.8.0
+
+- The main menu’s **Web Page** button now opens [mtm2.com](https://mtm2.com/) in your default browser, matching OpenMTM2.
+
 # OpenMetalCrush 0.7.5
 
 OpenMetalCrush is a desktop port of OpenMTM2, the open reimplementation of Monster Truck Madness 2. It is written
