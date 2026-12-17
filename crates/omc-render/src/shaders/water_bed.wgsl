@@ -64,7 +64,12 @@ fn caustic_light(at: vec2<f32>, c: vec4<f32>, dx: vec2<f32>, dy: vec2<f32>) -> f
     let p = vec2<f32>(dot(c.xy, at), dot(across, at)) * c.z;
     let gx = vec2<f32>(dot(c.xy, dx), dot(across, dx)) * c.z;
     let gy = vec2<f32>(dot(c.xy, dy), dot(across, dy)) * c.z;
-    return textureSampleGrad(bed_caustics, caustic_sampler, vec3<f32>(p, c.w), vec3<f32>(gx, 0.0), vec3<f32>(gy, 0.0)).r * 4.0;
+    // The level the gradients pick, worked out here: naga writes a 3D textureSampleGrad for Metal as `gradient2d`
+    // with float3 gradients, which Metal refuses, so the ground pipeline did not build on Macs. With no step along
+    // the frames (z) only the field's own footprint in texels picks the level, as the hardware does.
+    let side = f32(textureDimensions(bed_caustics, 0).x);
+    let lod = 0.5 * log2(max(max(dot(gx, gx), dot(gy, gy)) * side * side, 1e-8));
+    return textureSampleLevel(bed_caustics, caustic_sampler, vec3<f32>(p, c.w), lod).r * 4.0;
 }
 #else
 const TAKES: vec3<f32> = vec3<f32>(0.42, 0.115, 0.08);
