@@ -215,6 +215,7 @@ impl UiPanels {
     /// Over the renderer's egui context (the HUD's), for this window.
     pub fn new(window: &Window, renderer: &Renderer, storage: Storage, settings: &Settings, strings: Arc<Strings>) -> UiPanels {
         let ctx = renderer.egui_context().clone();
+        OptionsPanel::install_fonts(&ctx);
         let state = egui_winit::State::new(ctx, egui::ViewportId::ROOT, window, Some(window.scale_factor() as f32), window.theme(), None);
         UiPanels {
             state,

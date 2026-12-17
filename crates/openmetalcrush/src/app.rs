@@ -563,7 +563,7 @@ impl App {
         }
         if matches!(r, C::View(_) | C::Reset) {
             let watched = self.truck_name_of(self.rig.target);
-            let name = self.t(self.rig.view_name());
+            let name = self.rig.display_name(&self.shell.strings());
             self.caption_show(format!("{name} of {watched}"), 2.0);
         }
     }
@@ -826,7 +826,7 @@ impl App {
             } else {
                 self.rig.step_truck(if shift { 1 } else { -1 }, self.truck_count);
                 // The caption bar even with the chat box's log (race.js `stepCameraTruck`).
-                let name = format!("{} of {}", self.t(self.rig.view_name()), self.truck_name_of(self.rig.target));
+                let name = format!("{} of {}", self.rig.display_name(&self.shell.strings()), self.truck_name_of(self.rig.target));
                 self.caption_show(name, 2.0);
             }
         }
@@ -846,14 +846,14 @@ impl App {
         }
         let shortcut = if self.gold.claims(&name, chord) { None } else { self.rig.shortcut(&name, combination) };
         if b.is("camera", &name) || shortcut.is_some() {
-            let v = self.rig.next_view(shortcut, shift);
+            self.rig.next_view(shortcut, shift);
             // The view is kept for the next races (race.js `nextView`).
             self.shell.settings.view = self.rig.view;
             self.save_settings();
             // "Chase Far of Bear Foot": the view's name and the truck being watched (0x52d180). The view's name is the
             // moment's feedback, not the race's news: the caption bar, even with the chat box's log (race.js `nextView`).
             let watched = self.truck_name_of(self.rig.target);
-            self.caption_show(format!("{} of {watched}", self.t(v)), 2.0);
+            self.caption_show(format!("{} of {watched}", self.rig.display_name(&self.shell.strings())), 2.0);
         }
         if b.is("pause", &name) {
             self.set_paused(true);
@@ -1358,7 +1358,8 @@ impl App {
         let pad = self.pads.pad().filter(|_| driving_pad);
         let pad_sample = self.gamepad.sample(pad, ps.pedals, &ps.bindings, ps.dead_zone);
         let camera_input = driving_pad && self.prompt.is_none() && !self.chat.as_ref().is_some_and(|c| c.typing);
-        let pad_camera = self.gamepad.camera(pad.filter(|_| camera_input), &ps.bindings);
+        let pad_camera = self.gamepad.camera(pad.filter(|_| camera_input), &ps.bindings)
+            .with_rotation(self.shell.settings.pad_camera_rotation);
         let pad_tilt = pad_camera.tilt;
         // The pad's camera buttons are sampled independently of the keyboard bindings.
         let camera_held = |id: &str| self.keyboard.held(id) || pad.is_some_and(|p| {
@@ -1370,6 +1371,8 @@ impl App {
                 view_right: camera_held("viewRight"),
                 camera_up: camera_held("cameraUp"),
                 camera_down: camera_held("cameraDown"),
+                zoom_in: camera_held("zoomIn"),
+                zoom_out: camera_held("zoomOut"),
                 shift: self.keyboard.is_down("ShiftLeft") || self.keyboard.is_down("ShiftRight"),
                 look_forward: camera_held("viewForward"),
                 // External direction changes are latched on the press, not while held.
@@ -1676,7 +1679,7 @@ impl App {
                     let (turn, (yaw, pitch)) = self.rig.cockpit_angles();
                     let eye = layout.eye.unwrap_or(omc_rules::cockpit3d::DEFAULT_EYE);
                     let e = omc_rules::cockpit3d::cockpit_camera(&shown[target].matrix, watched_pos, eye, turn, yaw, pitch);
-                    view = omc_rules::camera_rig::CameraView { position: e.position, forward: e.forward, up: e.up, fov_deg: omc_rules::cockpit3d::layout_vertical_fov(layout) };
+                    view = omc_rules::camera_rig::CameraView { position: e.position, forward: e.forward, up: e.up, fov_deg: self.rig.cockpit_zoomed_fov(omc_rules::cockpit3d::layout_vertical_fov(layout)) };
                     seated = Some((k, turn, e));
             }
             // GOLD's Z-mode zoom (ui/gold-mode.js `setZoom`, three.js `camera.zoom`).
@@ -2519,8 +2522,13 @@ impl ApplicationHandler for App {
             // The instant replay's mouse (replay.js `onLookMove`, `onWheel`, and its free camera's).
             WindowEvent::CursorMoved { position, .. } if self.replay.is_some() => {
                 let (held, free_look) = (self.mouse_held != 0, self.shell.settings.replay_free_look);
+                let mouse_enabled = self.shell.settings.free_look;
                 if let Some(v) = self.replay.as_mut() {
-                    v.mouse_move(position.x, position.y, held, free_look);
+                    if mouse_enabled {
+                        v.mouse_move(position.x, position.y, held, free_look);
+                    } else {
+                        v.mouse_left();
+                    }
                 }
                 self.last_cursor = Some((position.x, position.y));
             }
@@ -2538,7 +2546,7 @@ impl ApplicationHandler for App {
                     self.mouse_held &= !(1 << b);
                 }
                 if let Some(v) = self.replay.as_mut() {
-                    v.mouse_button(b, pressed);
+                    if !pressed || self.shell.settings.free_look { v.mouse_button(b, pressed); }
                 }
             }
             WindowEvent::MouseWheel { delta, .. } if self.replay.is_some() => {
@@ -2546,16 +2554,18 @@ impl ApplicationHandler for App {
                     MouseScrollDelta::LineDelta(_, y) => -y as f64 * 100.0,
                     MouseScrollDelta::PixelDelta(p) => -p.y,
                 };
-                if let Some(v) = self.replay.as_mut() {
+                if let (Some(v), Some(dy)) = (self.replay.as_mut(), self.shell.settings.camera_wheel_delta(dy)) {
                     v.wheel(dy);
                 }
             }
             WindowEvent::CursorMoved { position, .. } => {
                 match self.flyer.as_mut().filter(|f| f.enabled()) {
-                    Some(f) => f.mouse_move(position.x, position.y),
+                    Some(f) => {
+                        if self.shell.settings.free_look { f.mouse_move(position.x, position.y); }
+                    },
                     None => {
                         // Not while paused nor under a panel (race.js `lookFree`): the mouse is the menu's then.
-                        if let (Some((x, y)), true) = (self.last_cursor, self.look_free()) {
+                        if let (Some((x, y)), true) = (self.last_cursor, self.look_free() && self.shell.settings.free_look) {
                             self.rig.mouse_move(position.x - x, position.y - y, self.mouse_held != 0);
                         }
                     }
@@ -2576,7 +2586,7 @@ impl ApplicationHandler for App {
                 }
                 if let Some(f) = self.flyer.as_mut().filter(|f| f.enabled()) {
                     let (x, y) = self.last_cursor.unwrap_or_default();
-                    if state == ElementState::Pressed {
+                    if state == ElementState::Pressed && self.shell.settings.free_look {
                         f.mouse_down(b, x, y);
                     } else {
                         f.mouse_up();
@@ -2594,8 +2604,10 @@ impl ApplicationHandler for App {
                     MouseScrollDelta::LineDelta(_, y) => -y as f64 * 100.0,
                     MouseScrollDelta::PixelDelta(p) => -p.y,
                 };
-                if !self.flyer.as_mut().filter(|f| f.enabled()).is_some_and(|f| f.wheel(dy)) && self.look_free() {
-                    self.rig.wheel(dy);
+                if let Some(dy) = self.shell.settings.camera_wheel_delta(dy).filter(|_| self.look_free()) {
+                    if !self.flyer.as_mut().filter(|f| f.enabled()).is_some_and(|f| f.wheel(dy)) {
+                        self.rig.wheel(dy);
+                    }
                 }
             }
             // Drawn once due under Options' frame rate limit (`FramePacer`).
@@ -3376,7 +3388,29 @@ impl App {
         crate::menu_sound::race_jukebox(&mut self.shell, self.audio.sound.as_mut(), &actions);
         for a in actions {
             if let omc_ui::panels::PanelAction::Use(_) = a {
-                // The sound sliders take effect at once; the rest applies to the next race (race.js's Options).
+                // Apply input changes immediately, without recreating the race or camera.
+                self.keyboard = KeyboardInput::new(Some(&self.shell.settings.bindings));
+                self.pad_settings.bindings = omc_rules::input::pad_bindings::merge_pad_bindings(Some(&self.shell.settings.pad_bindings));
+                self.pad_held_keys.clear();
+                self.rig.look.options.enabled = self.shell.settings.free_look;
+                self.rig.settings.look.enabled = self.shell.settings.free_look;
+                // Apply the camera-selection list on Save too; the next V/number key uses the newly selected system.
+                // Menu races carry the system in args, so keep that snapshot in sync with the saved options.
+                if self.menu_flow.is_some() {
+                    self.args.camera_system = self.shell.settings.camera_system_id().to_string();
+                }
+                let system = self.camera_system_override().unwrap_or(self.shell.settings.camera_system_id()).to_string();
+                self.rig.settings.camera_system = system;
+                self.rig.settings.short_view_cycle = self.shell.settings.short_view_cycle.then(|| self.shell.settings.short_views.clone());
+                self.last_cursor = None;
+                self.mouse_held = 0;
+                if let Some(f) = self.flyer.as_mut() {
+                    f.mouse_up();
+                }
+                if let Some(v) = self.replay.as_mut() {
+                    v.set_mouse_camera_enabled(self.shell.settings.free_look);
+                }
+                // The sound sliders take effect at once; other race settings still apply to the next race.
                 let on = self.shell.settings.fps_counter;
                 if let Some(ui) = self.shell.ui.as_mut() {
                     ui.fps.set_visible(on);

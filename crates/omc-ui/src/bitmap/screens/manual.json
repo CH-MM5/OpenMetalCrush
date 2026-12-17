@@ -157,7 +157,7 @@
     "id": "cab",
     "title": "Looking around from the cab",
     "body": [
-     "In the cockpit, the right stick or Camera keys set the head angle. Let go to look straight ahead again. Hold View Backward to look behind; let go to look forward. View Forward and Recenter Camera return the view to the centre.",
+     "In the cockpit, the right stick or Camera keys set the head angle. Let go to look straight ahead again. Hold Look Back to look behind; let go to look forward. Look Forward and Recenter Camera return the view to the centre.",
      {
       "keys": [
        [
@@ -178,7 +178,7 @@
        ],
        [
         "viewForward",
-        "Look forward"
+        "Look Forward"
        ],
        [
         "viewBackward",
@@ -199,7 +199,7 @@
     "body": [
      "Chase Near and Chase Far follow the truck from behind, nearer or farther. Chase Front, Left and Right look at it from those sides, and the two Big views fill the screen with it.",
      "BlimpCam watches from the blimp over the course. RaceCam picks the trackside camera nearest the truck, as television does.",
-     "The Camera key, or a digit, picks a view. The Camera direction keys and right stick rotate the external camera; releasing them keeps the selected angle. View Forward and View Backward switch directions, and Recenter Camera resets the angle for that camera mode.",
+     "The Camera key, or a digit, picks a view. The Camera direction keys and right stick rotate the external camera; releasing them keeps the selected angle. Look Forward and Look Back switch directions, and Recenter Camera resets the angle for that camera mode.",
      {
       "keys": [
        [
@@ -220,19 +220,19 @@
        ],
        [
         "viewForward",
-        "Look forward"
+        "Look Forward"
        ],
        [
         "viewBackward",
-        "Look backward"
+        "Look Back"
        ],
        [
         "recenterCamera",
-        "Reset camera angle"
+        "Reset camera angle and zoom"
        ]
       ]
      },
-     "The mouse looks round as well, and its wheel zooms; Options, Advanced has the switches."
+     "The mouse looks round as well. Use Camera Zoom In, Camera Zoom Out or the mouse wheel to change distance (field of view in fixed views or the cockpit). Options, Keys, Gamepad and Mouse have the camera input switches."
     ]
    },
    {

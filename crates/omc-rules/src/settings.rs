@@ -456,6 +456,8 @@ pub struct Settings {
     pub pad_rumble_strength: u32,
     pub pad_rumble_level: u8,
     pub pad_pedals: PadPedalsSetting,
+    /// Right-stick camera rotation (not camera buttons or chat).
+    pub pad_camera_rotation: bool,
     /// Key code overrides by action (`input::bindings`).
     pub bindings: BTreeMap<String, Vec<String>>,
     pub ai_behaviour: AiBehaviour,
@@ -514,6 +516,9 @@ pub struct Settings {
     pub full_autopilot: bool,
     pub cpr_skill: CprSkill,
     pub free_look: bool,
+    /// Mouse wheel zoom is independent of mouse look.
+    pub mouse_wheel_zoom: bool,
+    pub mouse_wheel_zoom_reverse: bool,
     pub free_look_invert: bool,
     pub free_look_hold: bool,
     pub free_look_drag: bool,
@@ -692,6 +697,7 @@ impl Default for Settings {
             pad_rumble_strength: 70,
             pad_rumble_level: 3,
             pad_pedals: PadPedalsSetting::Triggers,
+            pad_camera_rotation: true,
             bindings: BTreeMap::new(),
             ai_behaviour: AiBehaviour::Omtm2,
             checkpoint_heli: false,
@@ -739,6 +745,8 @@ impl Default for Settings {
             full_autopilot: false,
             cpr_skill: CprSkill::Rookie,
             free_look: true,
+            mouse_wheel_zoom: true,
+            mouse_wheel_zoom_reverse: false,
             free_look_invert: false,
             free_look_hold: false,
             free_look_drag: false,
@@ -983,6 +991,14 @@ fn truthy(v: &Value) -> bool {
 }
 
 impl Settings {
+    /// The wheel is independent of mouse rotation; positive deltas zoom out.
+    pub fn camera_wheel_delta(&self, delta: f64) -> Option<f64> {
+        if !self.mouse_wheel_zoom || !delta.is_finite() || delta == 0.0 {
+            return None;
+        }
+        Some(if self.mouse_wheel_zoom_reverse { -delta } else { delta })
+    }
+
     /// A race's length on a track of `race_type` whose own is `track_default` (laps, or a Summit Rumble's minutes):
     /// the one Options, Advanced, MTM2 sets for that kind of race while its switch is on (1 to 99), else the track's.
     pub fn race_length(&self, race_type: &str, track_default: u32) -> u32 {
@@ -1352,6 +1368,25 @@ mod tests {
         assert!(load(json!({ "version": 13, "view": 1, "groundBoxGrain": true })).ground_box_grain);
         assert_eq!(d.cpr_skill, CprSkill::Rookie);
         assert!(d.free_look);
+    }
+
+    #[test]
+    fn camera_device_options_default_and_round_trip() {
+        let old = load(json!({ "freeLook": false }));
+        assert!(!old.free_look);
+        assert!(old.pad_camera_rotation && old.mouse_wheel_zoom);
+        assert!(!old.mouse_wheel_zoom_reverse);
+        assert_eq!(old.camera_wheel_delta(100.0), Some(100.0));
+        assert_eq!(old.camera_wheel_delta(-100.0), Some(-100.0));
+        let custom = Settings { pad_camera_rotation: false, mouse_wheel_zoom: false, mouse_wheel_zoom_reverse: true, ..Default::default() };
+        let read = Settings::from_json(&custom.to_json());
+        assert!(!read.pad_camera_rotation && !read.mouse_wheel_zoom);
+        assert!(read.mouse_wheel_zoom_reverse);
+        assert_eq!(read.camera_wheel_delta(100.0), None);
+        let reversed = Settings { mouse_wheel_zoom: true, ..read };
+        assert_eq!(reversed.camera_wheel_delta(100.0), Some(-100.0));
+        assert_eq!(reversed.camera_wheel_delta(0.0), None);
+        assert_eq!(reversed.camera_wheel_delta(f64::NAN), None);
     }
 
     #[test]

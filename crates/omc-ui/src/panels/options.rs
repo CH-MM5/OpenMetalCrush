@@ -12,10 +12,10 @@ use super::{FileFilter, PanelAction, PanelHost, Screen};
 use egui::{Align2, Context, Id, Ui};
 use omc_rules::aa::{AaChoice, AA_HINT};
 use omc_rules::about::{build_kind, resolve_skin};
-use omc_rules::cameras::{short_view_choices, short_views, CAMERA_SYSTEMS};
+use omc_rules::cameras::{camera_display_name, short_view_choices, short_views, shortcut_views, CameraMode, CAMERA_SYSTEMS};
 use omc_rules::extension_settings::{clamp_number, extension_by_id, json_number, set_extension_setting, settings_for_extension, ExtKind, EXTENSIONS};
 use omc_rules::graphics::{apply_graphics, detect_graphics, GraphicsChoice, Hardware, GRAPHICS_HINT, GRAPHICS_PRESETS, RENDER_SCALES};
-use omc_rules::input::bindings::{code_label, merge_bindings, ACTIONS};
+use omc_rules::input::bindings::{code_label, merge_bindings, ActionGroup, Bindings, ACTIONS};
 use omc_rules::input::pad_bindings::{bind_pad_button, merge_pad_bindings, new_press, pad_actions, pad_button_label};
 use omc_rules::options_lists::*;
 use omc_rules::race_setup::{cpu_names, ordinal, CPU_NAMES, CPU_NAME_MAX, START_PLACES};
@@ -50,6 +50,8 @@ fn race_button(ui: &mut Ui, t: &Tr, label: &str, hint: Option<&str>, in_race: bo
 }
 
 pub const TABS: [&str; 8] = ["Game", "Display", "Sound", "Keys", "Multiplayer", "Extensions", "Advanced", "Data"];
+const KEY_TABS: [&str; 7] = ["Keyboard", "Gamepad", "Mouse", "System", "Replay", "Free Camera", "GOLD / Z-mode"];
+const CONTROL_BOLD_FONT: &str = "omc-control-bold";
 
 /// How long the pad waits for a button to bind (`PAD_WAIT_MS`).
 const PAD_WAIT: Duration = Duration::from_millis(8000);
@@ -145,6 +147,23 @@ const PAD_NOTE: &str = "The left stick steers and the triggers or the left stick
 impl OptionsPanel {
     pub fn new() -> OptionsPanel {
         OptionsPanel::default()
+    }
+
+    /// Register a real bold font in the window's egui context before the first frame.
+    /// egui's strong text alone changes emphasis colour, not font weight.
+    pub fn install_fonts(ctx: &Context) {
+        let mut fonts = egui::FontDefinitions::default();
+        fonts.font_data.insert(
+            CONTROL_BOLD_FONT.into(),
+            egui::FontData::from_static(include_bytes!("../../../../assets/fonts/open-sans-bold.ttf")).into(),
+        );
+        let mut family = vec![CONTROL_BOLD_FONT.to_string()];
+        // Fall back to the ordinary fonts for scripts not covered by the bold font.
+        if let Some(defaults) = fonts.families.get(&egui::FontFamily::Proportional) {
+            family.extend(defaults.iter().cloned());
+        }
+        fonts.families.insert(egui::FontFamily::Name(CONTROL_BOLD_FONT.into()), family);
+        ctx.set_fonts(fonts);
     }
 
     pub fn is_open(&self) -> bool {
@@ -269,14 +288,19 @@ impl OptionsPanel {
         if !modal_up && !self.capturing_keys() && !recently_cancelled && ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
             self.request_close(None);
         }
-        // styles/screens.css `.options-modal`: `width: min(820px, calc(100vw - 32px))`, `max-height: calc(100vh - 32px)`,
-        // the pages `height: min(470px, calc(100vh - 230px))` and scrolled. Fixed, and centred, it never outgrows the
-        // window; the frame's own margins come off the width.
+        // The ordinary Options pages keep their original size. Keys uses the available screen height (up to
+        // a comfortable desktop maximum) and a wide, compact two-column layout. Scroll remains available on
+        // small windows or with larger UI fonts.
         let screen = ctx.content_rect();
         let margin = ctx.global_style().spacing.window_margin.sum();
+        let keys_page = TABS.get(self.tab).copied() == Some("Keys");
+        let (max_width, max_height, edge) = if keys_page { (1320.0, 1200.0, 24.0) } else { (820.0, 560.0, 32.0) };
         // The title bar over the content (a line of text and its padding).
         let title_h = 28.0;
-        let size = egui::vec2(((screen.width() - 32.0).min(820.0) - margin.x).max(160.0), ((screen.height() - 32.0 - title_h).min(560.0) - margin.y).max(120.0));
+        let size = egui::vec2(
+            ((screen.width() - edge).min(max_width) - margin.x).max(160.0),
+            ((screen.height() - edge - title_h).min(max_height) - margin.y).max(120.0),
+        );
         egui::Window::new(t.s("Options"))
             .id(Id::unique("omc-options"))
             .collapsible(false)
@@ -297,7 +321,7 @@ impl OptionsPanel {
                 ui.allocate_ui(egui::vec2(ui.available_width(), body_h), |ui| {
                     egui::ScrollArea::vertical().auto_shrink([false, false]).id_salt(("omc-options-page", self.tab)).show(ui, |ui| {
                         // Two columns of rows where the page is wide enough (`.opt-page`).
-                        option_columns(ui, |ui| match self.tab {
+                        option_columns(ui, self.tab == 3, |ui| match self.tab {
                             0 => self.game(ui, &t, host),
                             1 => self.display(ui, &t),
                             2 => self.sound(ui, &t),
@@ -543,13 +567,56 @@ impl OptionsPanel {
     }
 
     fn keys(&mut self, ui: &mut Ui, t: &Tr, host: &mut dyn PanelHost) {
-        let page = self.subtabs(ui, t, "Keys", &["Keyboard", "Gamepad"]);
+        let page = self.subtabs(ui, t, "Keys", &KEY_TABS);
+        // A hidden binding prompt must not capture input on a different tab.
+        if page != 0 {
+            self.listening = None;
+            self.note = KEYS_NOTE.into();
+        }
+        if page != 1 {
+            self.pad = None;
+            self.pad_note = PAD_NOTE.into();
+        }
+        if page >= 3 {
+            self.shortcut_reference(ui, t, page);
+            return;
+        }
+        if page == 2 {
+            control_heading(ui, &t.s("Camera Controls"));
+            ui.checkbox(&mut self.draft.free_look, t.s("Enable Mouse Camera Control"))
+                .on_hover_text(t.s("Mouse movement rotates the race camera; does not affect menu navigation or wheel zoom."));
+            ui.checkbox(&mut self.draft.mouse_wheel_zoom, t.s("Enable Mouse Wheel Zoom"))
+                .on_hover_text(t.s("Use the mouse wheel for Camera Zoom In and Camera Zoom Out."));
+            let wheel = self.draft.mouse_wheel_zoom;
+            ui.add_enabled(wheel, egui::Checkbox::new(&mut self.draft.mouse_wheel_zoom_reverse, t.s("Reverse Mouse Wheel Zoom")));
+            let reverse = self.draft.mouse_wheel_zoom_reverse;
+            row(ui, &t.s("Camera Zoom In"), None, |ui| {
+                ui.label(t.s(if !wheel { "Disabled" } else if reverse { "Wheel down" } else { "Wheel up" }));
+            });
+            row(ui, &t.s("Camera Zoom Out"), None, |ui| {
+                ui.label(t.s(if !wheel { "Disabled" } else if reverse { "Wheel up" } else { "Wheel down" }));
+            });
+            return;
+        }
         if page == 0 {
             muted(ui, &t.s(&self.note));
             let bindings = merge_bindings(Some(&self.draft.bindings));
+            let mut group = None;
             for action in ACTIONS {
+                if group != Some(action.group) {
+                    // Fixed number-key shortcuts are listed with the camera bindings, but are not rebindable.
+                    if group == Some(ActionGroup::Camera) {
+                        let hint = t.s("Fixed camera shortcuts: 1-0 or Numpad 1-0. See Keys > System > Direct Camera Selection for the active Short Camera Cycle or Camera System slots.");
+                        row(ui, &t.s("Direct Camera Selection"), Some(&hint), |ui| {
+                            ui.add(egui::Label::new("1-0 / Numpad 1-0").truncate()).on_hover_text(hint.as_str());
+                        });
+                    }
+                    control_heading(ui, &t.s(action.group.label()));
+                    group = Some(action.group);
+                }
                 let text = if self.listening == Some(action.id) { "...".to_string() } else if bindings.keys(action.id).is_empty() { t.s("Unassigned") } else { bindings.keys(action.id).iter().map(|c| code_label(c)).collect::<Vec<_>>().join(" / ") };
-                let picked = row(ui, &t.s(action.label), None, |ui| ui.selectable_label(self.listening == Some(action.id), text).clicked());
+                let hint = (action.id == "recenter").then(|| t.s("Reserved for future VR support; currently has no effect."));
+                let picked = row(ui, &t.s(action.label), hint.as_deref(), |ui| ui.selectable_label(self.listening == Some(action.id), text).clicked());
                 if picked {
                     self.listening = Some(action.id);
                     self.note = t.a("Press a key for \"<<1>>\"...", &[&t.s(action.label)]);
@@ -561,20 +628,29 @@ impl OptionsPanel {
                 self.listening = None;
                 self.note = t.s("Keys reset.");
             }
-            let schemes: Vec<(FlyControls, String)> = FlyControls::ALL.iter().map(|f| (*f, t.s(f.label()))).collect();
-            choose(ui, "opt-fly", &t.s("Fly-by controls"), &mut self.draft.fly_controls, &schemes, None);
             return;
         }
         let s = &mut self.draft;
         let pedals = [(PadPedalsSetting::Triggers, t.s("Triggers")), (PadPedalsSetting::Stick, t.s("Left stick")), (PadPedalsSetting::Both, t.s("Triggers and left stick"))];
+        control_heading(ui, &t.s(ActionGroup::Driving.label()));
         choose(ui, "opt-pedals", &t.s("Gamepad pedals"), &mut s.pad_pedals, &pedals, None);
-        heading(ui, &t.s("Gamepad buttons"));
+        row(ui, &t.s("Steering"), None, |ui| { ui.label(t.s("Left stick")); });
         muted(ui, &t.s(&self.pad_note));
         let pad = merge_pad_bindings(Some(&s.pad_bindings));
         let listening = self.pad.as_ref().map(|p| p.action);
         let mut picked = None;
+        let mut group = Some(ActionGroup::Driving);
         for id in pad_actions() {
-            let label = pad_action_label(id);
+            let action = ACTIONS.iter().find(|a| a.id == id).expect("pad action has a shared label");
+            if group != Some(action.group) {
+                control_heading(ui, &t.s(action.group.label()));
+                if action.group == ActionGroup::Camera {
+                    ui.checkbox(&mut s.pad_camera_rotation, t.s("Enable Right Stick Camera Control"))
+                        .on_hover_text(t.s("Disables both axes of the right stick for camera rotation only. Camera buttons, zoom and quick chat still work."));
+                }
+                group = Some(action.group);
+            }
+            let label = action.label;
             let text = if listening == Some(id) {
                 "...".to_string()
             } else if pad.buttons(id).is_empty() {
@@ -582,7 +658,8 @@ impl OptionsPanel {
             } else {
                 pad.buttons(id).iter().map(|b| t.s(&pad_button_label(*b))).collect::<Vec<_>>().join(" / ")
             };
-            if row(ui, &t.s(label), None, |ui| ui.selectable_label(listening == Some(id), text).clicked()) {
+            let hint = (id == "recenter").then(|| t.s("Reserved for future VR support; currently has no effect."));
+            if row(ui, &t.s(label), hint.as_deref(), |ui| ui.selectable_label(listening == Some(id), text).clicked()) {
                 picked = Some(id);
             }
         }
@@ -597,6 +674,7 @@ impl OptionsPanel {
             self.draft.pad_bindings.clear();
             self.pad_note = t.s("Gamepad buttons reset.");
         }
+        control_heading(ui, &t.s("Gamepad Tuning"));
         let s = &mut self.draft;
         choose(ui, "opt-pad-steer", &t.s("Gamepad steering"), &mut s.pad_steering, &[(PadSteeringSetting::Analog, t.s("Analog")), (PadSteeringSetting::Digital, t.s("Digital (1998 gamepad)"))], None);
         choose(ui, "opt-steer-model", &t.s("Steering model"), &mut s.steer_model, &[(SteerModel::Original, t.s("Original (1998)")), (SteerModel::Expo, t.s("Expo"))], None);
@@ -621,6 +699,171 @@ impl OptionsPanel {
                 "no gamepad" => t.s("No gamepad connected"),
                 _ => t.s("This pad has no rumble"),
             });
+        }
+        control_heading(ui, &t.s(ActionGroup::Multiplayer.label()));
+        muted(ui, &t.s("Quick chat: hold Back (View) and point the right stick."));
+    }
+
+    /// Read-only contextual shortcuts alongside the ordinary keyboard and gamepad editors.
+    /// Reuses current bindings and the fly-by scheme rather than displaying obsolete defaults.
+    fn shortcut_reference(&mut self, ui: &mut Ui, t: &Tr, page: usize) {
+        let b = merge_bindings(Some(&self.draft.bindings));
+        let key = |id: &str| current_shortcut(&b, id, "", t);
+        let shifted = |id: &str| current_shortcut(&b, id, "Shift + ", t);
+        // Keep the purpose and activation instructions near the top of the page.
+        if let Some(description) = shortcut_description(page) {
+            ui.add(egui::Label::new(t.s(description)).wrap());
+            ui.add_space(4.0);
+        }
+        muted(ui, &t.s("Fixed shortcuts are shown for reference. Commands using your assigned keys follow the Keyboard or Gamepad bindings."));
+        match page {
+            3 => {
+                control_heading(ui, &t.s("System Controls"));
+                shortcut_rows(ui, t, &[
+                    ("Toggle fullscreen", "F11 / Alt + Enter"),
+                    ("Quit game", "Alt + F4 / Cmd + Q (Mac)"),
+                    ("Toggle console", "Backquote / ISO backslash"),
+                    ("Close console", "Esc"),
+                    ("Run console command", "Enter"),
+                    ("Console command history", "Up / Down"),
+                    ("Console autocomplete", "Tab"),
+                ]);
+                control_heading(ui, &t.s("Camera Shortcuts"));
+                shortcut_row(ui, t, "Camera Next", &key("camera"));
+                shortcut_row(ui, t, "Camera Previous", &shifted("camera"));
+                shortcut_row(ui, t, "Previous truck", &key("nextTruck"));
+                shortcut_row(ui, t, "Next truck", &shifted("nextTruck"));
+                muted(ui, &t.s("Truck switching requires an external view."));
+                control_heading(ui, &t.s("Direct Camera Selection"));
+                let short = self.draft.short_view_cycle.then_some(self.draft.short_views.as_slice());
+                let slots = shortcut_views(self.draft.camera_system_id(), short);
+                for (slot, id) in slots.iter().enumerate() {
+                    if let Some(mode) = omc_rules::cameras::camera_mode(*id) {
+                        let digit = (slot + 1) % 10;
+                        shortcut_label_row(ui, &camera_choice_label(mode, t), &format!("{digit} / Numpad {digit}"));
+                    }
+                }
+                muted(ui, &t.s(if self.draft.short_view_cycle {
+                    "Number keys select the first ten checked views in Short Camera Cycle order. V cycles through all selected views; unused slots do nothing."
+                } else {
+                    "Number keys select views from your Camera System. Enable Short Camera Cycle to choose your own slots. Unused slots do nothing."
+                }));
+                control_heading(ui, &t.s("Pause Menu"));
+                shortcut_row(ui, t, "Pause / Resume", &key("pause"));
+                shortcut_rows(ui, t, &[
+                    ("Move selection", "Up / Down / Tab"),
+                    ("Confirm selection", "Enter / Space / Num Enter"),
+                    ("Gamepad navigation", "Stick / D-pad, A"),
+                    ("Gamepad resume", "B / Start"),
+                ]);
+                control_heading(ui, &t.s("Chat Controls"));
+                shortcut_row(ui, t, "Open chat", &key("chat"));
+                shortcut_rows(ui, t, &[
+                    ("Send message", "Enter"),
+                    ("Close chat", "Esc"),
+                    ("Change chat channel", "Tab"),
+                    ("Scroll chat history", "Page Up / Page Down"),
+                    ("Quick chat (gamepad)", "Hold Back / View"),
+                    ("Choose quick message", "Right stick"),
+                ]);
+                muted(ui, &t.s("Release Back / View to send the selected quick message when chat is available."));
+            }
+            4 => {
+                control_heading(ui, &t.s("Playback Controls"));
+                shortcut_rows(ui, t, &[
+                    ("Play / Pause", "Space"),
+                    ("Previous frame", ", (Comma)"),
+                    ("Next frame", ". (Period)"),
+                    ("Slower playback", "["),
+                    ("Faster playback", "]"),
+                    ("Play backward", "R"),
+                    ("Play forward", "F"),
+                    ("Go to beginning", "Home"),
+                    ("Go to end", "End"),
+                    ("Close replay", "Esc / Gamepad B"),
+                ]);
+                control_heading(ui, &t.s("Replay Camera Controls"));
+                shortcut_rows(ui, t, &[
+                    ("Camera Left", "Left Arrow"),
+                    ("Camera Right", "Right Arrow"),
+                    ("Camera Zoom In", "Up Arrow"),
+                    ("Camera Zoom Out", "Down Arrow"),
+                    ("Look Back (hold)", "Backspace"),
+                    ("Toggle free camera", "B"),
+                    ("Next truck", "Tab"),
+                    ("Previous truck", "Shift + Tab"),
+                    ("Select MTM2 camera", "1-0 / Numpad 1-0"),
+                ]);
+                shortcut_row(ui, t, "Camera Next", &key("camera"));
+                shortcut_row(ui, t, "Camera Previous", &shifted("camera"));
+                shortcut_row(ui, t, "Names", &key("names"));
+                shortcut_row(ui, t, "FPS counter", &key("fps"));
+                muted(ui, &t.s("Replay uses the ten MTM2 camera slots and its own arrow and playback shortcuts. When flying, the selected Free Camera control scheme takes priority."));
+            }
+            5 => {
+                control_heading(ui, &t.s("Spectator / Free Camera"));
+                shortcut_rows(ui, t, &[
+                    ("Toggle free camera", "B"),
+                    ("Previous watched truck", "Left Arrow"),
+                    ("Next watched truck", "Right Arrow"),
+                ]);
+                muted(ui, &t.s("In watched races, the arrows switch trucks while the free camera is off."));
+                control_heading(ui, &t.s("Flight Controls"));
+                let schemes: Vec<(FlyControls, String)> = FlyControls::ALL.iter().map(|f| (*f, t.s(f.label()))).collect();
+                choose(ui, "opt-fly", &t.s("Fly-by controls"), &mut self.draft.fly_controls, &schemes, None);
+                // Use the same live scheme's key list as the on-screen fly-by help (O).
+                let mut lines = omc_rules::input::fly_controls::fly_key_lines(self.draft.fly_controls, false, true, t.0);
+                // Replace the fly-by help's fixed Escape note with the actual context-specific commands.
+                lines.pop(); // The last help line is "Esc: pause".
+                for line in lines {
+                    if let Some((code, action)) = line.split_once(": ") {
+                        row(ui, action, Some(&line), |ui| { ui.label(code); });
+                    } else {
+                        ui.label(line);
+                    }
+                }
+                shortcut_row(ui, t, "Course follow speed", "Up / Down");
+                shortcut_row(ui, t, "Pause watched race", &key("pause"));
+                shortcut_row(ui, t, "Close replay", "Esc");
+                muted(ui, &t.s("Course following needs a track with a course."));
+            }
+            6 => {
+                control_heading(ui, &t.s("GOLD Controls"));
+                shortcut_rows(ui, t, &[
+                    ("Toggle GOLD mode", "Type GOLD"),
+                    ("Toggle FRAME overlay", "Type FRAME"),
+                    ("Reverse course", "R"),
+                    ("Cycle autopilot", "Ctrl / Alt + T"),
+                    ("Toggle collision boxes", "Ctrl / Alt + B"),
+                    ("Cycle weather", "Ctrl / Alt + W"),
+                    ("Toggle slew mode", "Ctrl / Alt + Y"),
+                    ("Save screenshot", "0 (4 in slew too)"),
+                    ("Toggle Z-mode", "Z"),
+                ]);
+                control_heading(ui, &t.s("Legacy Z-mode Controls"));
+                muted(ui, &t.s("While GOLD is active, press Z for legacy zoom and scene statistics, including polygon and model counts."));
+                shortcut_row(ui, t, "Legacy zoom (increase)", &key("cameraUp"));
+                shortcut_row(ui, t, "Legacy zoom (decrease)", &key("cameraDown"));
+                shortcut_row(ui, t, "Increase zoom (Shift)", &shifted("cameraUp"));
+                shortcut_row(ui, t, "Decrease zoom (Shift)", &shifted("cameraDown"));
+                shortcut_rows(ui, t, &[
+                    ("Load situation", "Ctrl / Alt + L"),
+                    ("Stop / start CPU trucks", "X"),
+                ]);
+                muted(ui, &t.s("Legacy zoom uses the Camera Up / Down bindings. Hold Shift when only the Z-mode cameras option is enabled; no Shift is needed in active Z-mode. X requires active Z-mode. This is separate from the normal Camera Zoom controls."));
+                control_heading(ui, &t.s("Slew Controls"));
+                muted(ui, &t.s("Slew mode lets you reposition and rotate the truck without normal driving physics."));
+                shortcut_rows(ui, t, &[
+                    ("Move forward / back", "Up / Down"),
+                    ("Move left / right", "Left / Right"),
+                    ("Move up / down", "Q / A"),
+                    ("Yaw right / left", "Page Down / End"),
+                    ("Roll right / left", "Page Up / Home"),
+                    ("Pitch up / down", "F8 / F5"),
+                    ("Move faster (hold)", "Shift"),
+                ]);
+            }
+            _ => {}
         }
     }
 
@@ -941,9 +1184,9 @@ impl OptionsPanel {
         if choose(ui, "opt-cam-sys", &t.s("Camera system"), &mut i, &systems, None) {
             s.camera_system = CAMERA_SYSTEMS[i].id.into();
         }
-        muted(ui, &t.s("The views the Camera key (V) and the number keys step through, whatever the physics. OMTM2: the cockpit, Chase Near and Chase Far, with the standard lens. MTM2: the game's ten. MTM1: its five, with the Goodyear Blimp. EVO: 4x4 Evolution 2's cockpit, Inertia (farther back the faster you go), Sky Cam, Chase Near and Chase Far"));
+        muted(ui, &t.s("The default views for the Camera key (V) and number keys when Short Camera Cycle is off, whatever the physics. OMTM2: the cockpit, Chase Near and Chase Far, with the standard lens. MTM2: the game's ten. MTM1: its five, with the Goodyear Blimp. EVO: 4x4 Evolution 2's cockpit, Inertia (farther back the faster you go), Sky Cam, Chase Near and Chase Far"));
         toggle(ui, &t.s("Inertia widens the lens"), &mut s.inertia_lens, Some(&t.s("With Z-mode cameras: the Inertia view stays at Chase Near's distance and widens its lens as the truck speeds up, to a quarter of Chase Near's zoom, so the ground seems to rush at the screen. Off, it pulls back instead, keeping the game's lens")));
-        let open = row(ui, &t.s("Short camera cycle"), Some(&t.s("The Camera key (V) steps through the views in the list only: the cockpit, Chase Near and Chase Far unless changed")), |ui| {
+        let open = row(ui, &t.s("Short camera cycle"), Some(&t.s("The Camera key (V) cycles through all selected views. Number keys 1-0 select the first ten checked views in the same order.")), |ui| {
             // Right to left: the button, then the switch before it.
             let views = ui.button(t.s("Views...")).clicked();
             ui.checkbox(&mut s.short_view_cycle, "");
@@ -951,14 +1194,14 @@ impl OptionsPanel {
         });
         if open {
             let chosen = short_views(Some(&s.short_views));
-            self.views = Some(short_view_choices().iter().map(|v| (v.id, t.s(v.name), chosen.contains(&v.id))).collect());
+            self.views = Some(short_view_choices().into_iter().map(|v| (v.id, camera_choice_label(v, t), chosen.contains(&v.id))).collect());
         }
         let s = &mut self.draft;
         toggle(ui, &t.s("Camera clearance"), &mut s.camera_clearance, Some(&t.s("The chase camera keeps a few feet over the ground, easing back down after a crest. Off, it may touch the ground, as in the game")));
         toggle(ui, &t.s("Follow the slope"), &mut s.camera_follow_slope, Some(&t.s("The chase camera keeps its angle to the truck up and down hills, so you see the back of the truck, not its roof or its bumper. Off, it stays level with the horizon, as in the game. Not in OpenMTM2")));
         toggle(ui, &t.s("Z-mode cameras"), &mut s.z_mode_cameras, Some(&t.s("Zoom with Shift and - or + (hold them to zoom on smoothly; a gamepad's D-pad left and right), orbit with Insert and Delete, and the Inertia view, in any race without GOLD mode. The zoom is kept for the next races")));
         toggle(ui, &t.s("Reverse camera tilt"), &mut s.camera_tilt_swap, Some(&t.s("Keypad plus raises the chase camera and keypad minus lowers it; the game's keys do the opposite. A gamepad's right stick tilts it either way")));
-        toggle(ui, &t.s("Free look"), &mut s.free_look, Some(&t.s("On the external cameras the mouse looks round, easing back after two seconds; the wheel zooms either way")));
+        // The main mouse look switch now lives in Keys > Mouse (same saved freeLook setting).
         toggle(ui, &t.s("Click to look"), &mut s.free_look_drag, Some(&t.s("With Free look: the mouse looks round only while a button is held on the picture, so moving it off the screen does not turn the camera")));
         toggle(ui, &t.s("Reverse free look"), &mut s.free_look_invert, Some(&t.s("The mouse's look turns the other way, up and down and left and right")));
         toggle(ui, &t.s("Hold free look"), &mut s.free_look_hold, Some(&t.s("A look stays where the mouse leaves it, without easing back")));
@@ -1209,10 +1452,13 @@ impl OptionsPanel {
         if let Some(mut views) = self.views.take() {
             let r = egui::Modal::new(Id::unique("omc-options-views")).show(ctx, |ui| {
                 ui.heading(t.s("Short camera cycle"));
-                muted(ui, &t.s("The Camera key steps through the views ticked here, in this order."));
-                for (_, name, on) in views.iter_mut() {
-                    ui.checkbox(on, name.as_str());
-                }
+                muted(ui, &t.s("V cycles through all checked views. Number keys 1-0 select the first ten checked views in this order."));
+                let list_height = (ctx.content_rect().height() - 180.0).clamp(80.0, 540.0);
+                egui::ScrollArea::vertical().id_salt("short-camera-views").max_height(list_height).show(ui, |ui| {
+                    for (_, name, on) in views.iter_mut() {
+                        ui.checkbox(on, name.as_str());
+                    }
+                });
                 ui.add_space(6.0);
                 ok_cancel(ui, t)
             });
@@ -1243,13 +1489,61 @@ const JSON: &[FileFilter<'static>] = &[("Settings", &["json"])];
 
 const WHEELS_DAMAGE_HINT: &str = "Hard hits, bad landings and rolls wear the wheels and dent the body; a worn wheel or a violent crash knocks one off, a huge one a whole axle. The truck limps on until they come back on, or press X for the pit crew (two seconds standing still; it fixes the body too). The timing board's Wheels line shows what is left before a wheel comes off, and N shows every truck's. Needs Crash damage. Not in Combat (it has its own), a classic network game or under MTM1 physics. Online rooms race by the owner's setting. From the next race";
 
-/// A pad action's tag: the key's, or the zoom's (`PAD_ACTIONS`).
-fn pad_action_label(id: &str) -> &'static str {
-    match id {
-        "zoomOut" => "Zoom out",
-        "zoomIn" => "Zoom in",
-        _ => ACTIONS.iter().find(|a| a.id == id).map(|a| a.label).unwrap_or("?"),
+/// The Keys section headings use a separate real bold face, keeping the normal binding rows compact.
+fn control_heading(ui: &mut Ui, text: &str) {
+    ui.add_space(6.0);
+    let size = egui::TextStyle::Body.resolve(ui.style()).size + 2.0;
+    let font = egui::FontId::new(size, egui::FontFamily::Name(CONTROL_BOLD_FONT.into()));
+    ui.add(egui::Label::new(egui::RichText::new(text).font(font).strong()).wrap());
+}
+
+/// A brief explanation for each contextual controls page; also documents how to enter that mode.
+fn shortcut_description(page: usize) -> Option<&'static str> {
+    match page {
+        4 => Some("Replay: review recorded race action. Pause, rewind, step through frames, change playback speed and switch views or trucks. To open it, select Instant replay in the race pause menu."),
+        5 => Some("Free Camera: fly around the track independently of any truck to explore the scenery, watch the action or take screenshots. Press B in a watched race or replay to toggle it. Choose a flight control scheme below."),
+        6 => Some("GOLD mode: offline cheat and debug tools for testing the game. Type GOLD during a race to switch the mode on or off. Change the weather, inspect collision boxes, use autopilot or access Z-mode and slew controls."),
+        _ => None,
     }
+}
+
+/// Distinguish identical view names belonging to different camera systems. Shared views keep one ID.
+fn camera_choice_label(mode: &CameraMode, t: &Tr) -> String {
+    camera_display_name(mode, t.0)
+}
+
+/// A shortcut based on an editable race binding, including the modifier on every alternative.
+fn current_shortcut(bindings: &Bindings, action: &str, modifier: &str, t: &Tr) -> String {
+    let keys = bindings.keys(action);
+    if keys.is_empty() {
+        t.s("Unassigned")
+    } else {
+        keys.iter().map(|code| format!("{modifier}{}", code_label(code))).collect::<Vec<_>>().join(" / ")
+    }
+}
+
+/// A non-editable row, with the full label and keys available on hover at narrow resolutions.
+fn shortcut_row(ui: &mut Ui, t: &Tr, action: &str, keys: &str) {
+    shortcut_label_row(ui, &t.s(action), keys);
+}
+
+// Already translated and qualified camera labels must not go through the LOC lookup a second time.
+fn shortcut_label_row(ui: &mut Ui, label: &str, keys: &str) {
+    let hint = format!("{label}: {keys}");
+    row(ui, label, Some(&hint), |ui| {
+        ui.add(egui::Label::new(keys).truncate()).on_hover_text(hint.as_str());
+    });
+}
+
+fn shortcut_rows(ui: &mut Ui, t: &Tr, shortcuts: &[(&str, &str)]) {
+    for &(action, keys) in shortcuts {
+        shortcut_row(ui, t, action, keys);
+    }
+}
+
+/// A pad action's shared keyboard/gamepad label.
+fn pad_action_label(id: &str) -> &'static str {
+    ACTIONS.iter().find(|a| a.id == id).map(|a| a.label).unwrap_or("?")
 }
 
 /// Cancel and OK; `Some(true)` for OK.
@@ -1335,8 +1629,9 @@ mod tests {
     fn the_dialog_fits_the_window_on_every_page() {
         let mut host = Host::default();
         let strings = Strings::default();
-        for (w, h) in [(1280.0, 720.0), (900.0, 600.0), (640.0, 480.0)] {
+        for (w, h) in [(1920.0, 1080.0), (1280.0, 720.0), (900.0, 600.0), (640.0, 480.0)] {
             let ctx = Context::default();
+            OptionsPanel::install_fonts(&ctx);
             let mut panel = OptionsPanel::new();
             panel.open(&Settings::default(), &mut host, None, None);
             let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(w, h));
@@ -1351,7 +1646,12 @@ mod tests {
                 }
                 let rect = ctx.memory(|m| m.area_rect(Id::unique("omc-options"))).expect("the dialog");
                 assert!(screen.contains_rect(rect), "{name} at {w}x{h}: {rect:?}");
-                assert!(rect.width() <= 820.0 + 1.0, "{name}: {rect:?}");
+                let max_width = if *name == "Keys" { 1320.0 } else { 820.0 };
+                assert!(rect.width() <= max_width + 1.0, "{name}: {rect:?}");
+                if *name == "Keys" && w >= 1280.0 && h >= 720.0 {
+                    assert!(rect.width() > 1000.0, "Keys should use the wider dialog: {rect:?}");
+                    assert!(rect.height() >= (h - 56.0).min(1200.0), "Keys should use nearly all available height: {rect:?}");
+                }
                 assert!((rect.center().x - w / 2.0).abs() < 1.0, "{name} not centred: {rect:?}");
             }
         }
@@ -1360,7 +1660,7 @@ mod tests {
     /// Two rows in a row on a wide page, one under the other on a narrow one; a heading between them breaks the line.
     #[test]
     fn rows_go_two_to_a_line_where_the_page_is_wide() {
-        for (width, beside) in [(800.0, true), (500.0, false)] {
+        for (width, beside, compact) in [(800.0, true, false), (800.0, true, true), (500.0, false, false), (500.0, false, true)] {
             let ctx = Context::default();
             let mut rects = Vec::new();
             let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, 600.0))), ..Default::default() };
@@ -1368,7 +1668,7 @@ mod tests {
                 egui::Area::new(Id::unique("omc-rows-test")).show(ctx, |ui| {
                     ui.set_min_width(width - 20.0);
                     ui.set_max_width(width - 20.0);
-                    option_columns(ui, |ui| {
+                    option_columns(ui, compact, |ui| {
                         rects.push(row(ui, "One", None, |ui| ui.label("1").rect));
                         rects.push(row(ui, "Two", None, |ui| ui.label("2").rect));
                         super::super::widgets::heading(ui, "Heading");
@@ -1384,13 +1684,48 @@ mod tests {
     }
 
     #[test]
+    fn short_cycle_labels_are_unique_and_show_camera_systems() {
+        let strings = Strings::default();
+        let t = Tr(&strings);
+        let labels: Vec<_> = short_view_choices().into_iter().map(|v| camera_choice_label(v, &t)).collect();
+        assert_eq!(labels.len(), 20);
+        assert_eq!(labels.iter().collect::<std::collections::HashSet<_>>().len(), 20);
+        for name in ["Cockpit (OMTM2 / MTM2 / MTM1 / EVO)", "RaceCam (MTM2 / MTM1)",
+            "Chase Near (EVO)", "Chase Near (OMTM2)", "Chase Near (MTM1)", "Chase Near (MTM2)",
+            "Inertia (OMC / Z-mode)", "Inertia (EVO)"] {
+            assert!(labels.iter().any(|label| label == name), "{name}: {labels:?}");
+        }
+    }
+
+    #[test]
+    fn shortcut_reference_follows_current_bindings() {
+        let strings = Strings::default();
+        let t = Tr(&strings);
+        let mut b = merge_bindings(None);
+        assert_eq!(current_shortcut(&b, "camera", "Shift + ", &t), "Shift + V");
+        b.0.insert("camera", vec!["KeyJ".into(), "KeyP".into()]);
+        assert_eq!(current_shortcut(&b, "camera", "Shift + ", &t), "Shift + J / Shift + P");
+        b.0.insert("camera", Vec::new());
+        assert_eq!(current_shortcut(&b, "camera", "Shift + ", &t), "Unassigned");
+    }
+
+    #[test]
+    fn contextual_control_pages_explain_how_to_enter_the_mode() {
+        assert!(shortcut_description(4).unwrap().contains("Instant replay"));
+        assert!(shortcut_description(5).unwrap().contains("Press B"));
+        assert!(shortcut_description(6).unwrap().contains("Type GOLD"));
+        assert!(shortcut_description(0).is_none());
+    }
+
+    #[test]
     fn every_page_draws() {
         let ctx = Context::default();
+        OptionsPanel::install_fonts(&ctx);
         let mut host = Host::default();
         let mut panel = OptionsPanel::new();
         panel.open(&Settings::default(), &mut host, Some("Display"), None);
         let strings = Strings::default();
-        let subs = [("Keys", 2), ("Extensions", EXTENSIONS.len()), ("Advanced", 10), ("Data", 4)];
+        let subs = [("Keys", KEY_TABS.len()), ("Extensions", EXTENSIONS.len()), ("Advanced", 10), ("Data", 4)];
         for (tab, name) in TABS.iter().enumerate() {
             let n = subs.iter().find(|(page, _)| page == name).map(|(_, n)| *n).unwrap_or(1);
             for sub in 0..n {

@@ -9,8 +9,9 @@
 
 use crate::camera_look::{turned_target, CameraLook, LookOptions};
 use crate::cameras::{
-    angle, blimp_camera, blimp_camera_no_course, camera_mode, fov_base, fov_for, mode_for_shortcut, next_in_list, race_camera, short_views, system_shortcut, system_views, zoom_to_fov, ChaseCamera,
-    ChaseOptions, Look, Straight, CAMERA_CLEAR_FT, CAMERA_PITCH_MAX, CAMERA_PITCH_MIN, CAMERA_PITCH_RATE, CAMERA_TILT_RATE, COCKPIT_EYE, HOOD_MODE,
+    angle, blimp_camera, blimp_camera_no_course, camera_mode, fov_base, fov_for, mode_for_shortcut, next_in_list, race_camera,
+    short_views, shortcut_views, system_views, zoom_to_fov, ChaseCamera, ChaseOptions, Look, Straight, CAMERA_CLEAR_FT, CAMERA_PITCH_MAX,
+    CAMERA_PITCH_MIN, CAMERA_PITCH_RATE, CAMERA_TILT_RATE, COCKPIT_EYE, HOOD_MODE,
 };
 use std::collections::BTreeMap;
 use std::f64::consts::PI;
@@ -57,6 +58,8 @@ pub struct ViewKeys {
     pub view_right: bool,
     pub camera_up: bool,
     pub camera_down: bool,
+    pub zoom_in: bool,
+    pub zoom_out: bool,
     /// Shift held (Z mode's zoom takes the tilt keys then).
     pub shift: bool,
     /// View Forward held: centre the cockpit (external direction changes are press events).
@@ -196,6 +199,7 @@ impl CameraRig {
         self.cockpit_back = false;
         self.kept_tilt.remove(&self.view);
         self.kept_turn.remove(&self.view);
+        self.look.reset_zoom(self.view);
         self.look.reset();
         self.look.set_back(false);
         self.chase.reset();
@@ -261,9 +265,15 @@ impl CameraRig {
         self.view_name()
     }
 
-    /// A number key: the view it picks in the camera system, or None.
+    /// A number key: the matching view in the active short cycle, or the original system's slots.
     pub fn shortcut(&self, code: &str, combination: bool) -> Option<u32> {
-        system_shortcut(&self.settings.camera_system, mode_for_shortcut(code, combination))
+        let index = mode_for_shortcut(code, combination)?;
+        shortcut_views(&self.settings.camera_system, self.settings.short_view_cycle.as_deref()).get(index).copied()
+    }
+
+    /// The caption must name the actual selected view, including its camera system, even in a mixed short cycle.
+    pub fn display_name(&self, strings: &crate::strings::Strings) -> String {
+        camera_mode(self.view).map(|m| crate::cameras::camera_display_name(m, strings)).unwrap_or_default()
     }
 
     pub fn view_name(&self) -> &'static str {
@@ -366,11 +376,24 @@ impl CameraRig {
         }
     }
 
-    /// The wheel: zoom the view (not the cockpit).
+    /// The wheel: zoom the view, including the cockpit's lens, but not the fixed Hood view.
     pub fn wheel(&mut self, delta_y: f64) {
-        if self.view != 0 && self.view != HOOD_MODE.id && self.look.wheel(self.view, delta_y).is_some() {
+        if self.view != HOOD_MODE.id && self.look.wheel(self.view, delta_y).is_some() {
             self.kept_changed = true;
         }
+    }
+
+    /// Held keyboard/gamepad zoom: smooth, time-based, and shared with the wheel's stored zoom.
+    fn step_zoom(&mut self, keys: ViewKeys, dt: f64) {
+        let way = (keys.zoom_out as i32 - keys.zoom_in as i32) as f64;
+        if self.view != HOOD_MODE.id && dt > 0.0 && way != 0.0 && self.look.scale_zoom(self.view, 2.0_f64.powf(way * dt.min(0.1))) {
+            self.kept_changed = true;
+        }
+    }
+
+    /// Apply the cockpit zoom to either the fallback lens or a 3D layout's own field of view.
+    pub fn cockpit_zoomed_fov(&self, base_fov: f64) -> f64 {
+        zoom_to_fov(self.look.zoom(0), base_fov)
     }
 
     /// Places the camera for this frame (`placeCamera`).
@@ -392,6 +415,7 @@ impl CameraRig {
             }
             self.fov = fov_for(self.view, base_fov);
         }
+        self.step_zoom(keys, dt);
         self.tilt(keys, pad_tilt, dt);
         self.turn(keys, pad_turn, dt);
         self.look.set_back(keys.look_back);
@@ -401,7 +425,7 @@ impl CameraRig {
             self.step_cockpit(keys, pad_tilt, pad_turn, dt);
             let (turn, (yaw, pitch)) = self.cockpit_angles();
             let eye = crate::cockpit3d::cockpit_camera(&p.matrix, p.pos, COCKPIT_EYE, turn, yaw, pitch);
-            return CameraView { position: eye.position, forward: eye.forward, up: eye.up, fov_deg: self.fov };
+            return CameraView { position: eye.position, forward: eye.forward, up: eye.up, fov_deg: self.cockpit_zoomed_fov(self.fov) };
         }
         if self.view == HOOD_MODE.id {
             // The Hood (4x42.exe 0x5f3920): rigid on the body, no lag, looking along it; the cockpit's eye for a truck
@@ -481,6 +505,36 @@ mod tests {
         assert_eq!(rig.shortcut("Digit2", false), Some(19));
     }
 
+    #[test]
+    fn number_keys_follow_the_selected_short_cycle() {
+        let settings = RigSettings { short_view_cycle: Some(vec![0, 19, 14, 17, 18]), ..Default::default() };
+        let mut rig = CameraRig::new(settings, None);
+        // The list's display order, not the order in which checkboxes were clicked.
+        assert_eq!(rig.shortcut("Digit1", false), Some(0));
+        assert_eq!(rig.shortcut("Digit2", false), Some(19));
+        assert_eq!(rig.shortcut("Numpad3", false), Some(14));
+        assert_eq!(rig.shortcut("Digit4", false), Some(17));
+        assert_eq!(rig.shortcut("Numpad5", false), Some(18));
+        assert_eq!(rig.shortcut("Digit6", false), None);
+        assert_eq!(rig.shortcut("Digit4", true), None);
+        let slot = rig.shortcut("Digit4", false);
+        rig.next_view(slot, false);
+        assert_eq!(rig.view, 17);
+        assert_eq!(rig.display_name(&crate::strings::Strings::default()), "Chase Near (EVO)");
+        rig.next_view(None, true);
+        assert_eq!(rig.view, 14);
+        assert_eq!(rig.display_name(&crate::strings::Strings::default()), "Chase Far (OMTM2)");
+        rig.settings.short_view_cycle = Some(crate::cameras::short_view_choices().iter().map(|m| m.id).collect());
+        assert_eq!(rig.shortcut("Digit0", false), Some(9));
+        assert_eq!(rig.shortcut("Numpad0", false), Some(9));
+        rig.next_view(Some(9), false);
+        rig.next_view(None, false);
+        assert_eq!(rig.view, 10, "V still reaches the eleventh selected view");
+        rig.settings.short_view_cycle = None;
+        assert_eq!(rig.shortcut("Digit2", false), Some(19));
+        assert_eq!(rig.shortcut("Digit4", false), None);
+    }
+
     /// A view of the short cycle outside the system's views is the next race's view too (OpenMTM2 started Chase Far).
     #[test]
     fn the_short_cycles_view_is_kept_for_the_next_race() {
@@ -555,6 +609,40 @@ mod tests {
         next.next_view(None, false);
         next.frame(&truck(), ViewKeys::default(), 0.0, 0.016, &world);
         assert_eq!((next.pitch_by, next.look.zoom(next.view)), (0.0, 1.0));
+    }
+
+    #[test]
+    fn camera_zoom_works_with_buttons_and_wheel_and_recenters() {
+        let flat = |_: f64, _: f64| 0.0;
+        let world = CameraWorld { height: &flat, straights: &[], centroid: None, surfaces: None };
+        let mut rig = CameraRig::new(RigSettings::default(), Some(14));
+        rig.frame(&truck(), ViewKeys::default(), 0.0, 0.016, &world);
+        for _ in 0..10 {
+            rig.frame(&truck(), ViewKeys { zoom_in: true, ..Default::default() }, 0.0, 0.1, &world);
+        }
+        assert!((rig.look.zoom(14) - 0.5).abs() < 1e-8);
+        rig.wheel(100.0);
+        assert!(rig.look.zoom(14) > 0.5);
+        let zoom = rig.look.zoom(14);
+        rig.frame(&truck(), ViewKeys { zoom_in: true, zoom_out: true, ..Default::default() }, 0.0, 0.1, &world);
+        assert_eq!(rig.look.zoom(14), zoom);
+        rig.view = 0;
+        let base = rig.frame(&truck(), ViewKeys::default(), 0.0, 0.016, &world);
+        rig.wheel(-100.0);
+        let near = rig.frame(&truck(), ViewKeys::default(), 0.0, 0.016, &world);
+        assert_eq!(near.position, base.position);
+        assert!(near.fov_deg < base.fov_deg);
+        for _ in 0..100 {
+            rig.frame(&truck(), ViewKeys { zoom_in: true, ..Default::default() }, 0.0, 0.1, &world);
+        }
+        assert_eq!(rig.look.zoom(0), 0.65);
+        rig.recenter_camera();
+        assert_eq!(rig.look.zoom(0), 1.0);
+        assert_eq!(rig.look.zoom(14), zoom);
+        rig.view = 14;
+        rig.recenter_camera();
+        assert_eq!(rig.look.zoom(14), 1.0);
+        assert!(rig.take_kept().is_some());
     }
 
     #[test]

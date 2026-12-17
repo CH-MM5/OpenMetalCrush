@@ -53,6 +53,13 @@ pub struct PadCamera {
     pub turn: f64,
 }
 
+impl PadCamera {
+    /// Turning the right stick off must leave the pad's zoom buttons alone.
+    pub fn with_rotation(self, enabled: bool) -> Self {
+        if enabled { self } else { Self { tilt: 0.0, turn: 0.0, ..self } }
+    }
+}
+
 /// `padCamera`: none for a pad without the standard mapping.
 pub fn pad_camera(pad: Option<&PadState>, bindings: &PadBindings) -> PadCamera {
     let Some(pad) = pad.filter(|p| p.standard) else { return PadCamera::default() };
@@ -351,5 +358,8 @@ mod tests {
         assert_eq!(cam(0.2, 0.0, false, false, true).turn, 0.0);
         assert_eq!(cam(1.0, 0.0, false, false, true).turn, 1.0);
         assert_eq!(cam(-1.0, 0.0, false, false, true).turn, -1.0);
+        let full = cam(1.0, -1.0, false, true, true);
+        assert_eq!(full.with_rotation(false), PadCamera { tilt: 0.0, turn: 0.0, zoom: 1.0 });
+        assert_eq!(full.with_rotation(true), full);
     }
 }

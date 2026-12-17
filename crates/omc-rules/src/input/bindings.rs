@@ -4,60 +4,83 @@
 
 use std::collections::BTreeMap;
 
-/// An action and the game's own tag for it.
+/// Presentation-only groups shared by both input settings pages.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ActionGroup {
+    Driving,
+    Camera,
+    Miscellaneous,
+    Multiplayer,
+}
+
+impl ActionGroup {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Driving => "Driving Controls",
+            Self::Camera => "Camera Controls",
+            Self::Miscellaneous => "Miscellaneous Controls",
+            Self::Multiplayer => "Multiplayer & Chat",
+        }
+    }
+}
+
+/// An action, its display label and group. IDs remain stable in saved bindings.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Action {
     pub id: &'static str,
     pub label: &'static str,
+    pub group: ActionGroup,
 }
 
-const fn a(id: &'static str, label: &'static str) -> Action {
-    Action { id, label }
+const fn a(id: &'static str, label: &'static str, group: ActionGroup) -> Action {
+    Action { id, label, group }
 }
 
-/// The actions, in the order the options list them (`ACTIONS`).
+use ActionGroup::{Camera, Driving, Miscellaneous, Multiplayer};
+
+/// Display order for both input pages; custom patch groups by purpose.
 pub const ACTIONS: &[Action] = &[
-    a("accelerate", "Accelerate"),
-    a("brake", "Brake"),
-    a("left", "Turn Left"),
-    a("right", "Turn Right"),
-    a("shiftUp", "Shift Up"),
-    a("shiftDown", "Shift Down"),
-    // 4x4 Evolution's own "Emergency Brake": held, the rear brakes lock.
-    a("handbrake", "Emergency Brake"),
-    // 4x4 Evolution's own: the transfer case.
-    a("driveMode", "Drive Mode"),
-    a("helicopter", "Helicopter"),
-    a("autoStage", "Auto Stage"),
-    a("horn", "Horn"),
-    a("yeehaw", "YeeHaw"),
-    a("camera", "Camera"),
-    // The game's Camera key (MONSTER_EXE_ANALYSIS.md 11): the camera to the truck before, with Shift to the next one.
-    a("nextTruck", "Next truck"),
-    a("dashboard", "Dashboard"),
-    a("hud", "Timing display"),
-    a("fps", "FPS counter"),
-    // Separate continuous camera rotation from the forward/backward view shortcuts.
-    a("cameraUp", "Camera Up"),
-    a("cameraDown", "Camera Down"),
-    a("viewLeft", "Camera Left"),
-    a("viewRight", "Camera Right"),
-    a("viewForward", "View Forward"),
-    a("viewBackward", "View Backward"),
-    a("recenterCamera", "Recenter Camera"),
-    a("toggleMirror", "Toggle Rearview Mirror"),
-    a("map", "Map"),
-    a("mapZoomIn", "Map zoom in"),
-    a("mapZoomOut", "Map zoom out"),
-    a("names", "Names"),
-    a("finder", "Finder"),
-    a("dragBeams", "Drag beam lines"),
-    a("headlights", "Headlights"),
-    a("crashDamage", "Crash Damage"),
-    a("pause", "Pause"),
-    a("chat", "Chat"),
-    // Not one of the game's: in a headset, makes where the head is the driving position.
-    a("recenter", "Recentre VR view"),
+    a("accelerate", "Accelerate", Driving),
+    a("brake", "Brake", Driving),
+    a("left", "Turn Left", Driving),
+    a("right", "Turn Right", Driving),
+    a("shiftUp", "Shift Up", Driving),
+    a("shiftDown", "Shift Down", Driving),
+    a("handbrake", "Emergency Brake", Driving),
+    a("driveMode", "Drive Mode", Driving),
+
+    a("viewLeft", "Camera Left", Camera),
+    a("viewRight", "Camera Right", Camera),
+    a("cameraUp", "Camera Up", Camera),
+    a("cameraDown", "Camera Down", Camera),
+    a("zoomIn", "Camera Zoom In", Camera),
+    a("zoomOut", "Camera Zoom Out", Camera),
+    a("viewBackward", "Look Back", Camera),
+    a("viewForward", "Look Forward", Camera),
+    a("camera", "Camera", Camera),
+    a("recenterCamera", "Recenter Camera", Camera),
+    a("nextTruck", "Next truck", Camera),
+    a("dashboard", "Dashboard", Camera),
+    a("toggleMirror", "Toggle Rearview Mirror", Camera),
+    a("recenter", "Recentre VR view", Camera),
+
+    a("autoStage", "Auto Stage", Miscellaneous),
+    a("horn", "Horn", Miscellaneous),
+    a("headlights", "Headlights", Miscellaneous),
+    a("helicopter", "Helicopter", Miscellaneous),
+    a("crashDamage", "Crash Damage", Miscellaneous),
+    a("yeehaw", "YeeHaw", Miscellaneous),
+    a("hud", "Timing display", Miscellaneous),
+    a("fps", "FPS counter", Miscellaneous),
+    a("map", "Map", Miscellaneous),
+    a("mapZoomIn", "Map zoom in", Miscellaneous),
+    a("mapZoomOut", "Map zoom out", Miscellaneous),
+    a("names", "Names", Miscellaneous),
+    a("finder", "Finder", Miscellaneous),
+    a("dragBeams", "Drag beam lines", Miscellaneous),
+    a("pause", "Pause", Miscellaneous),
+
+    a("chat", "Chat", Multiplayer),
 ];
 
 /// The default keys of an action (`DEFAULT_BINDINGS`).
@@ -86,6 +109,8 @@ pub fn default_keys(id: &str) -> &'static [&'static str] {
         "viewLeft" => &["Insert"],
         "viewRight" => &["End"],
         "recenterCamera" => &["Delete"],
+        "zoomIn" => &["NumpadMultiply"],
+        "zoomOut" => &["NumpadDivide"],
         // Held: the chase camera tilts (cameras.rs `CAMERA_PITCH_RATE`), as the game's keypad minus and plus.
         "cameraUp" => &["Minus", "NumpadSubtract"],
         "cameraDown" => &["Equal", "NumpadAdd"],
@@ -149,8 +174,8 @@ pub fn merge_bindings(saved: Option<&BTreeMap<String, Vec<String>>>) -> Bindings
             merged.insert("toggleMirror", Vec::new());
         }
     }
-    // Do not steal a custom key from a pre-14.10 control when adding new defaults.
-    for id in ["viewForward", "viewBackward"] {
+    // New default keys must not steal a player's existing custom binding.
+    for id in ["viewForward", "viewBackward", "zoomIn", "zoomOut"] {
         if saved.is_none_or(|s| !s.contains_key(id)) {
             let available: Vec<String> = merged[id].iter().filter(|key| {
                 !merged.iter().any(|(&other, keys)| other != id && keys.contains(key))
@@ -254,6 +279,59 @@ mod tests {
         assert_eq!(migrated.keys("cameraUp"), ["Home"]);
         assert!(migrated.keys("viewForward").is_empty());
         assert_eq!(migrated.keys("viewBackward"), ["Backspace"]);
+    }
+
+    #[test]
+    fn actions_have_unique_ids_and_contiguous_groups() {
+        let mut seen = std::collections::BTreeSet::new();
+        let mut groups = Vec::new();
+        for action in ACTIONS {
+            assert!(seen.insert(action.id));
+            if groups.last() != Some(&action.group) {
+                groups.push(action.group);
+            }
+        }
+        assert_eq!(groups, [Driving, Camera, Miscellaneous, Multiplayer]);
+    }
+
+    #[test]
+    fn shift_up_and_down_share_a_row_on_both_pages() {
+        let keyboard: Vec<_> = ACTIONS.iter().filter(|a| a.group == Driving).map(|a| a.id).collect();
+        assert_eq!(keyboard, ["accelerate", "brake", "left", "right", "shiftUp", "shiftDown", "handbrake", "driveMode"]);
+        let pad_ids = super::super::pad_bindings::pad_actions();
+        let gamepad: Vec<_> = pad_ids.into_iter().filter(|id| keyboard.contains(id)).collect();
+        assert_eq!(gamepad, ["shiftUp", "shiftDown", "handbrake", "driveMode"]);
+    }
+
+    #[test]
+    fn camera_controls_are_in_opposite_pairs_on_both_pages() {
+        let expected = [
+            "viewLeft", "viewRight", "cameraUp", "cameraDown",
+            "zoomIn", "zoomOut", "viewBackward", "viewForward",
+            "camera", "recenterCamera", "nextTruck", "dashboard",
+            "toggleMirror", "recenter",
+        ];
+        let keyboard: Vec<_> = ACTIONS.iter().filter(|a| a.group == Camera).map(|a| a.id).collect();
+        assert_eq!(keyboard, expected);
+        let pad_ids = super::super::pad_bindings::pad_actions();
+        let gamepad: Vec<_> = pad_ids.into_iter().filter(|id| keyboard.contains(id)).collect();
+        assert_eq!(gamepad, expected);
+        assert_eq!(ACTIONS.iter().find(|a| a.id == "autoStage").unwrap().group, Miscellaneous);
+    }
+
+    #[test]
+    fn camera_zoom_defaults_never_steal_saved_keys() {
+        let defaults = merge_bindings(None);
+        assert_eq!(defaults.keys("zoomIn"), ["NumpadMultiply"]);
+        assert_eq!(defaults.keys("zoomOut"), ["NumpadDivide"]);
+        let mut saved = BTreeMap::new();
+        saved.insert("handbrake".into(), vec!["NumpadMultiply".into()]);
+        saved.insert("zoomOut".into(), vec!["KeyJ".into()]);
+        let migrated = merge_bindings(Some(&saved));
+        assert_eq!(migrated.keys("handbrake"), ["NumpadMultiply"]);
+        assert!(migrated.keys("zoomIn").is_empty());
+        assert_eq!(migrated.keys("zoomOut"), ["KeyJ"]);
+        assert_eq!(migrated.0.len(), ACTIONS.len());
     }
 
     #[test]
