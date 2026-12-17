@@ -12,6 +12,19 @@ use omc_sim::{Session, StepInput, STEP};
 use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HeliPathMode {
+    Off,
+    Direct,
+    Path,
+}
+
+#[derive(Debug, Clone)]
+pub enum HeliPreview {
+    Direct([f64; 3]),
+    Path(omc_sim::heli_flight::RescuePath),
+}
+
 /// What the main thread sends.
 pub enum SimCommand {
     /// This frame's controls. Held keys replace the last; one-shot presses add up until a step takes them.
@@ -22,6 +35,7 @@ pub enum SimCommand {
     /// `laps`, GOLD's reverse, autopilot and slew).
     Ask(Command, Sender<omc_sim::session::CommandResult>),
     Pause(bool),
+    HeliPathMode(HeliPathMode),
     /// The race is over: run the trucks still racing on fast for their times (`finish`).
     Finish,
     /// Record the race for its instant replay from now on, every reply (`crate::replay`).
@@ -56,6 +70,7 @@ pub struct TruckFrame {
     /// Rear brake pressure (a brake lamp lights above `truck_lights::BRAKE_ON`).
     pub brake_rear: f64,
     /// The recovery helicopter, while one flies for this truck (omc-sim `heli_flight`).
+    pub previous_heli: Option<omc_sim::heli_flight::HeliVisual>,
     pub heli: Option<omc_sim::heli_flight::HeliVisual>,
 }
 
@@ -75,6 +90,7 @@ pub struct SimFrame {
     pub time: f64,
     pub steps: u32,
     pub trucks: Vec<TruckFrame>,
+    pub heli_preview: Option<HeliPreview>,
     /// Every object moved so far, at its latest pose (a tick's moves are not lost when a frame skips it).
     pub moved: Vec<MovedObject>,
     /// The session's race clock for the keyframed models, under the CommPatch4 physics with keyframed collision
@@ -197,6 +213,7 @@ fn run(mut session: Session, rx: Receiver<SimCommand>, mut out: Writer<SimFrame>
     let mut recorder: Option<Box<omc_rules::replay::ReplayRecorder>> = None;
     // Off until the app sets the race's switch.
     let mut damage = crate::truck_damage::SimDamage::new(0, false);
+    let mut heli_path = HeliPathMode::Off;
     let mut first: Option<SimCommand> = None;
     let mut net: Option<Sender<NetReply>> = None;
     // What Wheels damage's dents and pit crews were taken so far (`dentsSeen`, `pitsSeen`).
@@ -211,6 +228,7 @@ fn run(mut session: Session, rx: Receiver<SimCommand>, mut out: Writer<SimFrame>
                 SimCommand::Ask(c, reply) => {
                     let _ = reply.send(session.command(c));
                 }
+                SimCommand::HeliPathMode(mode) => heli_path = mode,
                 SimCommand::Pause(p) => {
                     // Paused, the wall clock runs on: the catch-up starts again from the next tick (`resume`).
                     if paused && !p {
@@ -275,6 +293,11 @@ fn run(mut session: Session, rx: Receiver<SimCommand>, mut out: Writer<SimFrame>
             seq += 1;
             let f = out.back();
             f.seq = seq;
+            f.heli_preview = match heli_path {
+                HeliPathMode::Off => None,
+                HeliPathMode::Direct => session.helicopter_drop().map(HeliPreview::Direct),
+                HeliPathMode::Path => session.helicopter_path().map(HeliPreview::Path),
+            };
             f.at = Some(started);
             f.alpha = adv.alpha;
             f.time = adv.time;
@@ -292,6 +315,7 @@ fn run(mut session: Session, rx: Receiver<SimCommand>, mut out: Writer<SimFrame>
                 transfer: p.current.transfer,
                 rpm: p.current.rpm,
                 brake_rear: p.current.brake_rear,
+                previous_heli: p.previous.heli,
                 heli: p.current.heli,
             }));
             f.moved.clear();

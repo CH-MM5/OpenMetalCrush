@@ -114,7 +114,7 @@ pub fn race(args: &Args) -> Result<(Race, LoadTimes), String> {
     omc_rules::graphics::apply_graphics(&mut settings, &hardware);
     settings.rain_puddles |= args.puddles;
     let visuals = omc_rules::visuals::track_visuals(&settings, weather, None);
-    let o = TrackRace { sit: &sit, weather, truck: args.truck.as_deref(), replay: replay_file, rules: args.rules.clone().unwrap_or_else(|| "omtm2".into()), difficulty: args.difficulty.unwrap_or(2), look, install: Some(folder), tile_overlap: None, mode: args.mode.clone(), game_mode: args.game_mode.as_deref().and_then(omc_rules::extensions::extension_by_id).filter(|m| omc_rules::extensions::is_ported(m.id)).map(|m| (m, omc_rules::extension_settings::settings_for_extension(&settings.extensions, m.id))), visuals, effects: true, texture_size: settings.texture_size, normals: omc_rules::settings::cp4_normals_of(&settings), cp3_shading: (settings.reflections, settings.cp4_normal_map_strength), waterfalls: settings.cp4_waterfalls, shadow_shells: settings.cp4_shadow_shells, veg_grass: omc_rules::options_lists::grass_level(&settings) > 0, grass_level: omc_rules::options_lists::grass_level(&settings), evo_life: settings.evo_life, droplets: settings.cp4_waterfall_droplets, race_line: settings.race_line, original_backdrops: settings.original_backdrops, system_font: settings.system_font, surface_boxes: None, blimp: settings.mtm2_blimp.then_some(settings.detail_level) };
+    let o = TrackRace { heli_response: settings.heli_response, sit: &sit, weather, truck: args.truck.as_deref(), replay: replay_file, rules: args.rules.clone().unwrap_or_else(|| "omtm2".into()), difficulty: args.difficulty.unwrap_or(2), look, install: Some(folder), tile_overlap: None, mode: args.mode.clone(), game_mode: args.game_mode.as_deref().and_then(omc_rules::extensions::extension_by_id).filter(|m| omc_rules::extensions::is_ported(m.id)).map(|m| (m, omc_rules::extension_settings::settings_for_extension(&settings.extensions, m.id))), visuals, effects: true, texture_size: settings.texture_size, normals: omc_rules::settings::cp4_normals_of(&settings), cp3_shading: (settings.reflections, settings.cp4_normal_map_strength), waterfalls: settings.cp4_waterfalls, shadow_shells: settings.cp4_shadow_shells, veg_grass: omc_rules::options_lists::grass_level(&settings) > 0, grass_level: omc_rules::options_lists::grass_level(&settings), evo_life: settings.evo_life, droplets: settings.cp4_waterfall_droplets, race_line: settings.race_line, original_backdrops: settings.original_backdrops, system_font: settings.system_font, surface_boxes: None, blimp: settings.mtm2_blimp.then_some(settings.detail_level) };
     track_race(&vfs, o, times)
 }
 
@@ -130,6 +130,7 @@ pub struct TrackRace<'a> {
     /// fly-by, a replay).
     pub blimp: Option<u32>,
     pub rules: String,
+    pub heli_response: omc_rules::settings::HeliResponse,
     pub difficulty: i32,
     pub look: Look,
     pub install: Option<PathBuf>,
@@ -200,6 +201,7 @@ pub fn track_race(vfs: &PodSet, t: TrackRace, mut times: LoadTimes) -> Result<(R
     let difficulty = t.difficulty;
     let o = InitOptions { weather, fallback_truck: fallback.clone(), mode: race_type, ..Default::default() };
     let mut init = session_init(&build, &rules, difficulty, &o)?;
+    init.heli_response = t.heli_response;
     if init.trucks.is_empty() {
         return Err(format!("{sit} has no start grid."));
     }

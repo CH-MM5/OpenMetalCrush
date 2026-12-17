@@ -7,6 +7,7 @@
 //! another part of the lap. The computer trucks keep the game's own flight (MONSTER_EXE_ANALYSIS.md 8.2, 0x46ed90):
 //! `timer_visual` places the helicopter for that flight from the truck's `heli_timer`.
 
+use omc_rules::settings::HeliResponse;
 use openphotex_sim::mtm2::{hypot2, js_round, max, min, CourseSegment, Mtm2TruckState};
 use std::f64::consts::PI;
 
@@ -30,12 +31,16 @@ pub const CARRY_S: f64 = 4.0;
 pub const SET_DOWN_S: f64 = 1.5;
 pub const DEPART_S: f64 = 3.0;
 pub const APPROACH_FT: f64 = 60.0;
-/// Height above the ground at which the truck travels, and at which it is let go.
+/// Normal cruise height above the ground.
 pub const CRUISE_FT: f64 = 30.0;
-pub const DROP_FT: f64 = 6.0;
-/// The helicopter never takes the truck lower than this over the ground.
+/// Minimum ground clearance after pickup, also the release height.
 pub const CLEARANCE_FT: f64 = 8.0;
 const DEPART_RATE_FT: f64 = 40.0;
+
+/// Ease into ground clearance over the first half tile. Solid obstacles keep their full margin.
+pub fn terrain_clearance(distance_ft: f64) -> f64 {
+    CLEARANCE_FT * (distance_ft / 16.0).min(1.0)
+}
 /// The part of the course the helicopter may set a truck down on (an addition): from this many segments before the
 /// one it is on to this many after.
 pub const WINDOW_BACK: usize = 2;
@@ -230,11 +235,11 @@ pub fn course_look_ahead(course: &[CourseSegment], pos: &[f64; 3], ahead: f64, a
 pub struct Flight {
     pub t: f64,
     pub teryl: bool,
-    pub from_pos: [f64; 3],
+    pub path: RescuePath,
+    pub response: HeliResponse,
     pub from_pitch: f64,
     pub from_roll: f64,
     pub from_heading: f64,
-    pub to_pos: [f64; 3],
     pub to_heading: f64,
     pub angle: f64,
 }
@@ -244,48 +249,115 @@ pub fn create_flight(s: &Mtm2TruckState, pos: [f64; 3], heading: f64, teryl: boo
     Flight {
         t: 0.0,
         teryl,
-        from_pos: s.pos,
+        response: HeliResponse::Fast,
+        path: RescuePath { start: s.pos, drop: pos, bends: Vec::new() },
         from_pitch: s.euler[0],
         from_roll: s.euler[1],
         from_heading: s.euler[2],
-        to_pos: pos,
         to_heading: heading,
         angle: (s.pos[0] - pos[0]).atan2(s.pos[2] - pos[2]),
     }
 }
 
-pub fn flight_seconds() -> f64 {
-    APPROACH_S + CARRY_S + SET_DOWN_S
+/// Based on CH's observations of helicopter routes in MTM2. OMC joins obstacle tops
+/// with sloping segments and eases pickup and release to avoid sudden height changes.
+/// The bends are [horizontal fraction, height in feet], in travel order.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RescuePath {
+    pub start: [f64; 3],
+    pub drop: [f64; 3],
+    bends: Vec<[f64; 2]>,
+}
+
+impl RescuePath {
+    /// The helicopter lets go above the surface. Gravity handles the last eight feet.
+    fn release(&self) -> [f64; 3] {
+        let [x, y, z] = self.drop;
+        [x, y + CLEARANCE_FT, z]
+    }
+
+    pub(crate) fn fit(&mut self, mut points: Vec<[f64; 2]>) {
+        // At a shared distance only the highest obstacle can support the hull.
+        points.retain(|&[u, y]| u > 0.0 && u < 1.0 && y.is_finite());
+        points.sort_unstable_by(|a, b| a[0].total_cmp(&b[0]).then_with(|| b[1].total_cmp(&a[1])));
+        points.dedup_by(|a, b| a[0] == b[0]);
+        let mut hull = vec![[0.0, self.start[1]]];
+        for p in points.into_iter().chain([[1.0, self.release()[1]]]) {
+            // Slopes must strictly decrease. Discard any bend on or below the new chord.
+            while let [.., a, b] = hull.as_slice() {
+                if (b[1] - a[1]) * (p[0] - a[0]) > (p[1] - a[1]) * (b[0] - a[0]) {
+                    break;
+                }
+                hull.pop();
+            }
+            hull.push(p);
+        }
+        hull.pop();
+        hull.remove(0);
+        self.bends = hull;
+    }
+
+    fn position(&self, [u, height]: [f64; 2]) -> [f64; 3] {
+        [lerp(self.start[0], self.drop[0], u), height, lerp(self.start[2], self.drop[2], u)]
+    }
+
+    pub fn vertices(&self) -> impl Iterator<Item = [f64; 3]> + '_ {
+        std::iter::once(self.start).chain(self.bends.iter().map(|&p| self.position(p))).chain([self.release()])
+    }
+
+    /// Allocate time by distance along the hull so steep legs don't rush past.
+    fn travel(&self, fraction: f64) -> [f64; 3] {
+        let legs = || self.vertices().zip(self.vertices().skip(1)).map(|(a, b)| {
+            let length = (b[0] - a[0]).hypot(b[2] - a[2]).hypot(b[1] - a[1]);
+            (a, b, length)
+        });
+        let mut remaining = fraction * legs().map(|(_, _, length)| length).sum::<f64>();
+        for (a, b, length) in legs() {
+            if length > 0.0 && remaining < length {
+                return std::array::from_fn(|i| lerp(a[i], b[i], remaining / length));
+            }
+            remaining -= length;
+        }
+        self.release()
+    }
+}
+
+impl Flight {
+    /// Seconds to reach the truck and then carry it. Only the clock changes, never the route.
+    fn timing(&self) -> (f64, f64) {
+        match self.response {
+            HeliResponse::Fast => (APPROACH_S, CARRY_S + SET_DOWN_S),
+            HeliResponse::Classic => (5.0, 10.0),
+        }
+    }
 }
 
 /// Move the frozen truck for one step of the flight; returns true when it is set down. `ground_at(x, z, y)` is the
 /// ground under a truck at height y.
 pub fn step_flight(f: &mut Flight, s: &mut Mtm2TruckState, dt: f64, ground_at: impl Fn(f64, f64, f64) -> f64) -> bool {
     f.t += dt;
-    let carry_end = APPROACH_S + CARRY_S;
-    let end = carry_end + SET_DOWN_S;
-    if f.t < APPROACH_S {
+    let (approach, carry) = f.timing();
+    if f.t < approach {
         return false;
     }
-    let (x, z, y, u);
-    if f.t < carry_end {
-        u = smooth((f.t - APPROACH_S) / CARRY_S);
-        x = lerp(f.from_pos[0], f.to_pos[0], u);
-        z = lerp(f.from_pos[2], f.to_pos[2], u);
-        y = lerp(f.from_pos[1], f.to_pos[1] + CRUISE_FT, u);
-    } else {
-        u = 1.0;
-        x = f.to_pos[0];
-        z = f.to_pos[2];
-        y = lerp(f.to_pos[1] + CRUISE_FT, f.to_pos[1] + DROP_FT, smooth(min(1.0, (f.t - carry_end) / SET_DOWN_S)));
-    }
-    s.pos[0] = x;
-    s.pos[2] = z;
-    s.pos[1] = max(y, ground_at(x, z, y) + CLEARANCE_FT);
+    let u = smooth(((f.t - approach) / carry).min(1.0));
+    let [x, y, z] = f.path.travel(u);
+    let distance = (x - f.path.start[0]).hypot(z - f.path.start[2]);
+    let floor = ground_at(x, z, y) + terrain_clearance(distance);
+    s.pos = [x, y.max(floor), z];
     s.euler[0] = f.from_pitch * (1.0 - u);
     s.euler[1] = f.from_roll * (1.0 - u);
     s.euler[2] = f.from_heading + wrap_pi(f.to_heading - f.from_heading) * u;
-    f.t >= end
+    f.t >= approach + carry
+}
+
+impl HeliVisual {
+    // Keep the airframe clear of the waves (OpenMTM2 heli-flight.js clearWater).
+    pub fn clear_water(&mut self, level: Option<f64>) {
+        if let Some(level) = level {
+            self.pos[1] = self.pos[1].max(level + 4.0);
+        }
+    }
 }
 
 /// Where the helicopter is drawn.
@@ -298,8 +370,9 @@ pub struct HeliVisual {
 
 /// Where the helicopter is for a flight at its present time (`s` is the truck).
 pub fn flight_visual(f: &Flight, s: &Mtm2TruckState) -> HeliVisual {
-    if f.t < APPROACH_S {
-        let u = smooth(f.t / APPROACH_S);
+    let (approach, _) = f.timing();
+    if f.t < approach {
+        let u = smooth(f.t / approach);
         let (r, a) = (APPROACH_FT * (1.0 - u), f.angle + 0.5 * PI * u);
         let (x, z) = (s.pos[0] + a.sin() * r, s.pos[2] + a.cos() * r);
         return HeliVisual { pos: [x, s.pos[1] + HANG_FT + r, z], heading: (s.pos[0] - x).atan2(s.pos[2] - z), teryl: f.teryl };
@@ -345,6 +418,74 @@ pub fn timer_visual(timer: f64, pos: &[f64; 3], heading: f64) -> Option<HeliVisu
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn underwater_rescue_clears_water() {
+        let truck = [10.0, 140.0, 20.0];
+        let mut heli = timer_visual(9.0, &truck, 0.0).unwrap();
+        heli.clear_water(None);
+        assert_eq!(heli.pos[1], 152.0);
+        heli.clear_water(Some(185.0));
+        assert_eq!(heli.pos, [10.0, 189.0, 20.0]);
+        let mut high = timer_visual(14.0, &truck, 0.0).unwrap();
+        high.clear_water(Some(185.0));
+        assert_eq!(high.pos[1], 312.0);
+    }
+
+    #[test]
+    fn both_responses_synchronise_pickup_and_release_on_the_same_path() {
+        let flat = |_, _, _| 0.0;
+        for (response, approach, carry) in [(HeliResponse::Fast, 1.5, 5.5), (HeliResponse::Classic, 5.0, 10.0)] {
+            let mut s = openphotex_sim::mtm2::create_truck_state(&[0.0, 8.0, 0.0], 0.0, 1, None);
+            let mut f = create_flight(&s, [100.0, 0.0, 0.0], 0.0, false);
+            f.response = response;
+            f.path.fit(vec![[0.5, 30.0]]);
+            assert!(!step_flight(&mut f, &mut s, approach / 2.0, flat));
+            assert_eq!(flight_visual(&f, &s).pos[1], 8.0 + HANG_FT + APPROACH_FT / 2.0);
+            assert!(!step_flight(&mut f, &mut s, approach / 2.0, flat));
+            assert_eq!(s.pos, [0.0, 8.0, 0.0]);
+            assert_eq!(flight_visual(&f, &s).pos, [0.0, 8.0 + HANG_FT, 0.0]);
+            assert!(!step_flight(&mut f, &mut s, carry / 2.0, flat));
+            assert_eq!(s.pos, [50.0, 30.0, 0.0]);
+            assert!(step_flight(&mut f, &mut s, carry / 2.0, flat));
+            assert_eq!(s.pos, [100.0, 8.0, 0.0]);
+        }
+    }
+
+    #[test]
+    fn pickup_and_release_move_forward_without_a_height_jump() {
+        assert_eq!(terrain_clearance(0.0), 0.0);
+        assert_eq!(terrain_clearance(8.0), 4.0);
+        assert_eq!(terrain_clearance(16.0), 8.0);
+        assert_eq!(terrain_clearance(100.0), 8.0);
+
+        let mut s = openphotex_sim::mtm2::create_truck_state(&[0.0, 3.0, 0.0], 0.0, 1, None);
+        let mut flight = create_flight(&s, [128.0, 0.0, 0.0], 0.0, false);
+        flight.path.fit(vec![[0.5, 30.0]]);
+        let flat = |_, _, _| 0.0;
+        step_flight(&mut flight, &mut s, APPROACH_S, flat);
+        assert_eq!(s.pos, [0.0, 3.0, 0.0]);
+        let mut previous = s.pos;
+        for _ in 0..330 {
+            step_flight(&mut flight, &mut s, 1.0 / 60.0, flat);
+            assert!(s.pos[0] > previous[0]);
+            assert!((s.pos[1] - previous[1]).abs() < 1.0);
+            if s.pos[0] >= 16.0 {
+                assert!(s.pos[1] >= CLEARANCE_FT);
+            }
+            previous = s.pos;
+        }
+        assert!((s.pos[0] - 128.0).abs() < 1e-8);
+        assert!((s.pos[1] - 8.0).abs() < 1e-8);
+    }
+
+    #[test]
+    fn steep_and_shallow_legs_take_time_in_proportion_to_their_lengths() {
+        let mut path = RescuePath { start: [0.0; 3], drop: [13.0, -4.0, 0.0], bends: Vec::new() };
+        path.fit(vec![[3.0 / 13.0, 4.0]]); // A five-foot climb along the diagonal, then ten feet across.
+        assert_eq!(path.travel(1.0 / 3.0), [3.0, 4.0, 0.0]);
+        assert_eq!(path.travel(2.0 / 3.0), [8.0, 4.0, 0.0]);
+    }
 
     #[test]
     fn window_wraps() {

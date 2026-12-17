@@ -61,6 +61,10 @@ crate::choice_enum! {
     pub enum AiBehaviour { Omtm2 = "omtm2", Physics = "physics", Mtm2 = "mtm2", Mtm1 = "mtm1", Evo = "evo" }
 }
 crate::choice_enum! {
+    /// Player rescue timing. Both choices follow the same route.
+    pub enum HeliResponse { Fast = "fast", Classic = "classic" }
+}
+crate::choice_enum! {
     /// The course map: OpenMTM2's strip or MTM2's own.
     pub enum MapStyle { Openmtm2 = "openmtm2", Classic = "classic" }
 }
@@ -456,6 +460,7 @@ pub struct Settings {
     pub bindings: BTreeMap<String, Vec<String>>,
     pub ai_behaviour: AiBehaviour,
     pub checkpoint_heli: bool,
+    pub heli_response: HeliResponse,
     /// The Camera key's views: an id of `cameras::CAMERA_SYSTEMS`.
     pub camera_system: String,
     pub inertia_lens: bool,
@@ -690,6 +695,7 @@ impl Default for Settings {
             bindings: BTreeMap::new(),
             ai_behaviour: AiBehaviour::Omtm2,
             checkpoint_heli: false,
+            heli_response: HeliResponse::Fast,
             camera_system: "omtm2".into(),
             inertia_lens: false,
             map_checkpoint: true,
@@ -945,6 +951,10 @@ pub fn migrate_map(stored: &mut Map<String, Value>) {
             }
         }
     }
+    // Older MTM2 Classic saves predate the response setting. Keep any explicit override.
+    if stored.get("physics").and_then(Value::as_str) == Some("mtm2") {
+        stored.entry("heliResponse").or_insert_with(|| "classic".into());
+    }
     if !is_preset(stored.get("graphics")) {
         stored.remove("graphics");
     }
@@ -1124,6 +1134,7 @@ pub fn no_cp4_rules(s: &mut Settings) {
 pub fn apply_mtm2_classic(s: &mut Settings) {
     no_mtm1(s);
     s.physics = Physics::Mtm2;
+    s.heli_response = HeliResponse::Classic;
     s.original_backdrops = true;
     s.grey_dust = true;
     s.hd_weather = false;
@@ -1155,6 +1166,7 @@ pub fn apply_mtm2_classic(s: &mut Settings) {
 
 /// The "OpenMTM2 preset" (Options, Advanced, and Setup's Enhanced graphics; `applyOpenMtm2`): the port's own picture.
 pub fn apply_open_mtm2(s: &mut Settings) {
+    s.heli_response = HeliResponse::Fast;
     no_mtm1(s);
     s.mtm1_trucks_apart = true;
     s.original_backdrops = false;
@@ -1198,7 +1210,7 @@ pub const ENHANCED_KEYS: &[&str] = &[
     "waterReflections", "truckReflections", "backdrops", "tireTracks", "waterSplash", "dustAmount", "dustEffects", "sparkAmount", "sparks",
     "terrainSmoothing", "enhancedWater", "volumetricWeather", "rainPuddles", "snowCover", "groundDetail", "naturalLight", "glossyPaint",
     "lensEffects", "truckLamps", "richParticles", "replayEffects", "weatherAmount", "graphics", "look", "terrainDetail", "hdWeather",
-    "reflections", "cameraClearance", "groundBoxGrain", "cameraSystem", "aiBehaviour", "shiftInAuto", "mapCheckpoint",
+    "reflections", "cameraClearance", "groundBoxGrain", "cameraSystem", "aiBehaviour", "shiftInAuto", "mapCheckpoint", "heliResponse",
     "commentaryTruckNames", "mapTransparency", "captionBar", "soloChat", "mapStyle", "nameTransparency",
 ];
 
@@ -1363,6 +1375,22 @@ mod tests {
         assert!(!old.water_reflections && !old.truck_reflections && !old.mtm1_earth_sky);
         let kept = load(json!({ "version": 9, "waterReflections": true, "truckReflections": true, "mtm1EarthSky": true }));
         assert!(kept.water_reflections && kept.truck_reflections && kept.mtm1_earth_sky);
+    }
+
+    #[test]
+    fn helicopter_response_follows_presets_and_keeps_manual_overrides() {
+        let mut s = Settings::default();
+        assert_eq!(s.heli_response, HeliResponse::Fast);
+        apply_mtm2_classic(&mut s);
+        assert_eq!(s.heli_response, HeliResponse::Classic);
+        let mut old = s.to_value();
+        old.as_object_mut().unwrap().remove("heliResponse");
+        assert_eq!(load(old).heli_response, HeliResponse::Classic);
+        s.heli_response = HeliResponse::Fast;
+        assert_eq!(Settings::from_json(&s.to_json()).heli_response, HeliResponse::Fast);
+        apply_mtm2_classic(&mut s);
+        apply_open_mtm2(&mut s);
+        assert_eq!(s.heli_response, HeliResponse::Fast);
     }
 
     #[test]

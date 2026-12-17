@@ -752,6 +752,9 @@ impl OptionsPanel {
                 toggle(ui, &t.s("MTM2 Blimp"), &mut s.mtm2_blimp, h("MTM2's blimp flying the course on Circuit and Rally tracks at High detail, with its engine's hum. Off, it is not there. From the next race").as_deref());
                 toggle(ui, &t.s("Commentary truck names"), &mut s.commentary_truck_names, h("The text commentary names the trucks, as the game's does, in place of their drivers. From the next race").as_deref());
                 toggle(ui, &t.s("MTM2 Caption bar"), &mut s.caption_bar, h("The race's messages and the text commentary in the game's caption bar at the bottom of the screen, as MTM2 shows them. Turns off the chat box in single-player races. From the next race").as_deref());
+                choose(ui, "opt-heli-response", &next_race(t, "Helicopter response", ir), &mut s.heli_response,
+                    &[(HeliResponse::Fast, t.s("Fast (7 s)")), (HeliResponse::Classic, t.s("Classic (15 s)"))],
+                    h("Fast takes 1.5 seconds to arrive and 5.5 seconds to carry the truck. Classic takes 5 seconds to arrive and 10 seconds to carry it. Both follow the same route.").as_deref());
                 toggle(ui, &t.s("Full Autopilot"), &mut s.full_autopilot, h("The truck drives itself").as_deref());
                 toggle(ui, &t.s("Show hidden tracks"), &mut s.show_hidden_tracks, None);
                 toggle(ui, &t.s("Kooky horn"), &mut s.kooky_horn, h("Three horns instead of one").as_deref());

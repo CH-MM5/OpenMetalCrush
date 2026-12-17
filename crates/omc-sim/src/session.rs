@@ -36,7 +36,7 @@ use crate::drag_race::{
 };
 use crate::heli_flight::{
     course_look_ahead, course_window, create_flight, depart_visual, flight_visual, nearest_course_spot, spot_on_segment, step_flight,
-    timer_visual, Exit, Flight, HeliVisual,
+    terrain_clearance, timer_visual, Exit, Flight, HeliVisual, RescuePath, CLEARANCE_FT, CRUISE_FT,
 };
 use crate::init::{SessionInit, TruckInit};
 use crate::mesh_ground::{create_mesh_ground, mesh_obstacles, MeshGround};
@@ -57,7 +57,7 @@ use crate::evo_paths::{create_evo_path_runner, EvoPathRunner, PathGround};
 use crate::{ai_speed, cpr_anchors, loading_bar};
 use openphotex_sim::cpr::{self, CprState, CprTruckParams, CprTruckState};
 use openphotex_sim::evo::{self, EvoRules, EvoState, EvoTruckParams, EvoTruckState};
-use openphotex_sim::cp4::coll_shape::{build_coll_shape, CollShape};
+use openphotex_sim::cp4::coll_shape::{build_coll_shape, shape_tris, shape_usable, CollShape};
 use openphotex_sim::cp4::kf_shape::{build_keyframed_shape, pose_keyframed_shape, KF_TICK};
 use openphotex_sim::cp4::rules::{cp4_rules, cp4_substeps, is_cp4_rules, CP4_TRIANGLES};
 use openphotex_sim::cp4::surface_mesh::{register_surface_boxes, with_surface_meshes, SurfaceMeshGround};
@@ -1153,6 +1153,7 @@ pub struct World {
     steer_expo: f64,
     steer_speed_sens: f64,
     checkpoint_heli: bool,
+    heli_response: omc_rules::settings::HeliResponse,
     /// Community Patch 4 beta 0.55's race rules (docs/CP4_EXE_ANALYSIS.md 24 in OpenMTM2).
     cp4_rules_055: crate::init::Cp4Rules055,
     has_extension: bool,
@@ -1399,6 +1400,118 @@ fn box_top_under(b: &SimBox, x: f64, z: f64, limit: f64) -> Option<f64> {
         }
     }
     (enter >= 0.0 && enter <= leave).then_some(limit - enter)
+}
+
+// sim-worker.js raiseHeliDrop. Cast down from above each solid box once per rescue.
+fn raise_heli_drop(pos: &mut [f64; 3], b: &SimBox, world_ft: f64) {
+    let dx = wrap_delta(pos[0] - b.pos[0], world_ft);
+    let dz = wrap_delta(pos[2] - b.pos[2], world_ft);
+    if dx.abs() > b.radius || dz.abs() > b.radius {
+        return;
+    }
+    if let Some(top) = box_top_under(b, b.pos[0] + dx, b.pos[2] + dz, b.pos[1] + b.radius + 1.0) {
+        pos[1] = pos[1].max(top);
+    }
+}
+
+/// OMC rescue clearance. Project obstacles onto the length and width of the swept path.
+/// A continuous test catches even a thin wall between two simulation ticks.
+struct RescueCorridor {
+    centre: [f64; 2],
+    along: [f64; 2],
+    half: f64,
+    pad: f64,
+    world: f64,
+}
+
+impl RescueCorridor {
+    fn new(a: [f64; 3], b: [f64; 3], pad: f64, world: f64) -> Self {
+        let (dx, dz) = (b[0] - a[0], b[2] - a[2]);
+        let len = dx.hypot(dz);
+        let along = if len > 0.0 { [dx / len, dz / len] } else { [1.0, 0.0] };
+        Self { centre: [a[0] + dx * 0.5, a[2] + dz * 0.5], along, half: len * 0.5, pad, world }
+    }
+
+    /// Both ends of a solid span must be cleared. Taper the margin near pickup
+    /// and release so padding alone never forces a vertical leg at either end.
+    fn clear(&self, points: &mut Vec<[f64; 2]>, lo: f64, hi: f64, top: f64) {
+        let length = 2.0 * self.half;
+        if length == 0.0 {
+            points.push([0.5, top + self.pad]);
+            return;
+        }
+        let inset = |gap: f64| {
+            let gap = gap.clamp(0.0, length);
+            (gap - self.pad).max(length.min(8.0) * 0.25) / length
+        };
+        let height = top + self.pad;
+        points.push([inset(self.half + lo), height]);
+        points.push([1.0 - inset(self.half - hi), height]);
+    }
+
+    fn include(&self, b: &SimBox, points: &mut Vec<[f64; 2]>) {
+        let [x, z] = self.along;
+        let dx = wrap_delta(b.pos[0] - self.centre[0], self.world);
+        let dz = wrap_delta(b.pos[2] - self.centre[1], self.world);
+        let (u, v) = (dx * x + dz * z, dz * x - dx * z);
+        let reach = self.half + self.pad;
+        if u.abs() > reach + b.radius || v.abs() > self.pad + b.radius {
+            return;
+        }
+        let m = b.matrix;
+        let along = std::array::from_fn(|k| x * m[k] + z * m[k + 6]);
+        let across = std::array::from_fn(|k| x * m[k + 6] - z * m[k]);
+        let up = [m[3], m[4], m[5]];
+        let extent = |axis: [f64; 3]| (0..3).map(|k| axis[k].abs() * b.half[k]).sum::<f64>();
+        if let Some(shape) = b.shape.as_deref().filter(|s| shape_usable(Some(s))) {
+            // A single collision mesh can span several streets. Only count faces over this route.
+            for tri in shape_tris(shape).chunks_exact(9) {
+                let span = |axis: [f64; 3]| {
+                    let project = |i: usize| axis[0] * tri[i] + axis[1] * tri[i + 1] + axis[2] * tri[i + 2];
+                    let (a, b, c) = (project(0), project(3), project(6));
+                    (a.min(b).min(c), a.max(b).max(c))
+                };
+                let (lo, hi) = span(across);
+                if v + lo > self.pad || v + hi < -self.pad {
+                    continue;
+                }
+                let (lo, hi) = span(along);
+                if u + lo <= reach && u + hi >= -reach {
+                    self.clear(points, u + lo, u + hi, b.pos[1] + span(up).1);
+                }
+            }
+        } else if u.abs() <= reach + extent(along) && v.abs() <= self.pad + extent(across) {
+            self.clear(points, u - extent(along), u + extent(along), b.pos[1] + extent(up));
+        }
+    }
+
+    fn ground_clearance(&self, w: &World, points: &mut Vec<[f64; 2]>) {
+        let [dx, dz] = self.along;
+        // Sample the terrain every eight feet. Expand by half a step so no grid cell slips between samples.
+        let count = (self.half / 4.0).ceil().max(1.0) as usize;
+        let r = self.pad + 4.0;
+        let n = w.world_cells as i64;
+        for i in 0..=count {
+            let d = self.half * (2.0 * i as f64 / count as f64 - 1.0);
+            let (x, z) = (self.centre[0] + d * dx, self.centre[1] + d * dz);
+            let terrain = w.ground.height(x, z);
+            if i > 0 && i < count {
+                points.push([i as f64 / count as f64, terrain + terrain_clearance(d + self.half)]);
+            }
+            if let Some((lo, hi)) = &w.ra {
+                let cells = |p: f64| ((p - r) / 32.0).floor() as i64..=((p + r) / 32.0).floor() as i64;
+                for row in cells(z) {
+                    for col in cells(x) {
+                        let k = (row.rem_euclid(n) * n + col.rem_euclid(n)) as usize;
+                        if lo[k] != hi[k] {
+                            let top = w.ground_box_base_ft + f64::from(hi[k]) * w.ground_box_step_ft;
+                            self.clear(points, d - 4.0, d + 4.0, top);
+                        }
+                    }
+                }
+            }
+        }
+    }
 }
 
 /// The session's ground as a path follows it (`{ height, normal }` over `ground`).
@@ -1826,6 +1939,7 @@ impl Session {
             steer_expo: num(init.steer_expo, 100.0, 0.0, 100.0),
             steer_speed_sens: num(init.steer_speed_sens, 35.0, 0.0, 100.0),
             checkpoint_heli: init.checkpoint_heli,
+            heli_response: init.heli_response,
             cp4_rules_055: init.cp4_rules_055,
             has_extension: extension_payload.is_some(),
             rink_ground: crate::extensions::extension_rink_ground(extension_payload.as_ref()),
@@ -4102,23 +4216,49 @@ impl Session {
     /// point of the part of the course it has reached; pressed again, it lets go where it is. Every third call brings
     /// the pterodactyl instead (`callHelicopter`).
     fn call_helicopter(&mut self, i: usize) {
-        let racing_now = self.race.as_ref().map_or(true, race_started);
-        if self.trucks[i].recovery.summit || !racing_now || self.gold.slew || self.drag_no_heli() {
+        if !self.can_call_helicopter(i) {
             return;
         }
         if self.trucks[i].flight.is_some() {
             self.release_truck(i);
             return;
         }
-        // A truck on its roof is counting down to the game's own reset (a negative timer): the call still goes through.
-        if self.trucks[i].state.heli_timer > 0.0 {
-            return;
-        }
-        // An extension may refuse the call (Cops & Robbers: the robber, out of deep water).
-        if self.extension.as_ref().and_then(|e| e.heli_allowed(self, i)) == Some(false) {
-            return;
-        }
         self.heli_calls = (self.heli_calls + 1) % 3;
+        let flight = self.plan_helicopter(i);
+        let t = &mut self.trucks[i];
+        t.flight = Some(flight);
+        t.state.heli_timer = 1.0;
+        t.exit = None;
+    }
+
+    fn can_call_helicopter(&self, i: usize) -> bool {
+        let t = &self.trucks[i];
+        if t.recovery.summit || self.race.as_ref().is_some_and(|r| !race_started(r)) || self.gold.slew || self.drag_no_heli() {
+            return false;
+        }
+        // A second press releases the truck. A negative timer is a pending reset and allows a new call.
+        t.flight.is_some() || (t.state.heli_timer <= 0.0 && self.extension.as_ref().and_then(|e| e.heli_allowed(self, i)) != Some(false))
+    }
+
+    /// Direct mode only needs the drop, so it skips the obstacle sweep.
+    pub fn helicopter_drop(&self) -> Option<[f64; 3]> {
+        let t = self.trucks.first()?;
+        if let Some(flight) = &t.flight {
+            return Some(flight.path.drop);
+        }
+        self.can_call_helicopter(0).then(|| self.plan_drop(0).path.drop)
+    }
+
+    /// OMC's full preview stays locked to the original route during a rescue.
+    pub fn helicopter_path(&self) -> Option<RescuePath> {
+        let t = self.trucks.first()?;
+        if let Some(flight) = &t.flight {
+            return Some(flight.path.clone());
+        }
+        self.can_call_helicopter(0).then(|| self.plan_helicopter(0).path)
+    }
+
+    fn plan_drop(&self, i: usize) -> Flight {
         let w = &self.world;
         let t = &self.trucks[i];
         let here = t.state.pos;
@@ -4132,11 +4272,60 @@ impl Session {
                     .map(|s| (s.pos, s.heading))
             })
             .unwrap_or(([here[0], w.course_ground(here[0], here[2], here[1]), here[2]], t.state.euler[2]));
-        let flight = create_flight(&t.state, spot.0, spot.1, self.heli_calls == 2);
-        let t = &mut self.trucks[i];
-        t.flight = Some(flight);
-        t.state.heli_timer = 1.0;
-        t.exit = None;
+        let mut target = spot.0;
+        for k in [0, 2] {
+            target[k] = here[k] + w.wrap_delta(target[k] - here[k]);
+        }
+        let mut flight = create_flight(&t.state, target, spot.1, self.heli_calls == 2);
+        let drop = &mut flight.path.drop;
+        if let Some((lo, hi)) = &w.ra {
+            let mut boxes = Vec::new();
+            ground_boxes_around(lo, hi, drop[0], drop[2], &mut boxes, w.ground_box_step_ft, w.world_cells, w.ground_box_base_ft)
+                .expect("at most nine ground boxes");
+            for b in &boxes {
+                raise_heli_drop(drop, b, w.world_ft);
+            }
+        }
+        let mut walls = Vec::new();
+        w.walls_around(drop[0], drop[2], 0.0, &mut walls);
+        for k in walls {
+            if w.wall_tree[k].is_none() {
+                raise_heli_drop(drop, &w.walls[k], w.world_ft);
+            }
+        }
+        for (b, meta) in self.level_boxes.iter().zip(&self.box_meta) {
+            if meta.inert && !meta.ghost && b.shape.is_none() {
+                raise_heli_drop(drop, b, w.world_ft);
+            }
+        }
+        flight
+    }
+
+    fn plan_helicopter(&self, i: usize) -> Flight {
+        let mut flight = self.plan_drop(i);
+        flight.response = self.world.heli_response;
+        let w = &self.world;
+        let t = &self.trucks[i];
+        let here = flight.path.start;
+        let drop = flight.path.drop;
+        // Include the truck and the rotor disc in the horizontal sweep.
+        let corridor = RescueCorridor::new(here, drop, t.radius.max(11.0), w.world_ft);
+        // Keep a diagonal descent on open ground without climbing 30 feet for a short hop.
+        let cruise = if corridor.half == 0.0 { CRUISE_FT } else { (CLEARANCE_FT + corridor.half * 0.5).min(CRUISE_FT) };
+        let mut points = vec![[0.5, drop[1] + cruise]];
+        corridor.ground_clearance(w, &mut points);
+        for (b, tree) in w.walls.iter().zip(&w.wall_tree) {
+            if tree.is_none() {
+                corridor.include(b, &mut points);
+            }
+        }
+        for (b, meta) in self.level_boxes.iter().zip(&self.box_meta) {
+            if !meta.ghost {
+                corridor.include(b, &mut points);
+            }
+        }
+        flight.path.fit(points);
+        flight
     }
 
     /// In a drag under CP4 beta 0.55's "stay crashed" (`dragNoRecovery`): no truck is reset, counted as stuck or lifted.
@@ -4239,6 +4428,10 @@ impl Session {
                 }
             } else if t.flight.is_none() {
                 t.heli_visual = timer_visual(t.state.heli_timer, &t.state.pos, t.state.euler[2]);
+            }
+            if let Some(heli) = &mut t.heli_visual {
+                let [x, _, z] = heli.pos;
+                heli.clear_water(self.world.ground.terrain_ground().water_level_at(x, z));
             }
         }
     }
@@ -6753,5 +6946,124 @@ mod mesh_limit_tests {
         let mut mixed = at(0.5);
         mixed[2][1] = -0.4;
         assert_eq!(mesh_limit_drop(&mixed), 0.4);
+    }
+}
+
+#[cfg(test)]
+mod heli_drop_tests {
+    use super::*;
+
+    fn rescue_session() -> Session {
+        let init = serde_json::json!({
+            "heights": vec![50u8; 65536], "clr": vec![0u16; 65536], "textureValues": vec![0i32; 64],
+            "weather": 0, "difficulty": 1,
+            "trucks": [{ "truck": {}, "start": { "pos": [500, 110, 500], "heading": 0 }, "autopilot": false }],
+        });
+        Session::new(serde_json::from_value(init).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn preview_tracks_the_player_without_calling_and_locks_at_pickup() {
+        let mut s = rescue_session();
+        assert_eq!(s.helicopter_drop(), Some([500.0, 100.0, 500.0]));
+        s.trucks[0].state.pos[0] += 40.0;
+        s.gold.slew = true;
+        assert_eq!(s.helicopter_drop(), None);
+        s.gold.slew = false;
+        let predicted = s.helicopter_drop().unwrap();
+        assert_eq!(predicted, [540.0, 100.0, 500.0]);
+        assert_eq!(s.heli_calls, 0);
+        s.call_helicopter(0);
+        assert_eq!(s.trucks[0].flight.as_ref().unwrap().path.drop, predicted);
+        s.trucks[0].state.pos[0] += 40.0;
+        assert_eq!(s.helicopter_drop(), Some(predicted));
+    }
+
+    #[test]
+    fn rescue_passes_over_a_thin_model_and_matches_the_preview() {
+        let mut s = rescue_session();
+        s.world.course = vec![CourseSegment::Straight(CourseStraight {
+            ctype: 1, cspeed_type: 0, start: [700.0, 100.0, 400.0], end: [700.0, 100.0, 600.0],
+            dec_point: 0.0, speed: 0.0, speed_limit: 0.0, track_width: 0.0, last_entry: false,
+        })];
+        let mut model = create_box(&[603.0, 150.0, 500.0], &[0.2, 100.0, 40.0], 0.0, &[0.0, 0.0, 0.2]);
+        s.world.walls.push(model.clone());
+        s.world.wall_tree.push(None);
+        // A taller model outside the sweep cannot raise the path.
+        model.pos = [600.0, 500.0, 600.0];
+        s.world.walls.push(model);
+        s.world.wall_tree.push(None);
+        let path = s.helicopter_path().unwrap();
+        assert_eq!(s.helicopter_drop(), Some(path.drop));
+        let vertices: Vec<_> = path.vertices().collect();
+        assert_eq!(vertices[0], [500.0, 110.0, 500.0]);
+        assert_eq!(vertices.last(), Some(&[700.0, 108.0, 500.0]));
+        assert!((208.0..235.0).contains(&vertices[1][1]));
+        s.call_helicopter(0);
+        let mut crossed = false;
+        for _ in 0..2000 {
+            if s.trucks[0].flight.is_none() {
+                break;
+            }
+            assert_eq!(s.helicopter_path().as_ref(), Some(&path));
+            s.fly_truck(0);
+            let [x, h, _] = s.trucks[0].state.pos;
+            if (588.0..=618.0).contains(&x) {
+                assert!(h >= 208.0);
+                crossed = true;
+            }
+        }
+        assert!(crossed);
+        assert_eq!(s.trucks[0].state.pos, [700.0, 108.0, 500.0]);
+    }
+
+    #[test]
+    fn hull_clears_nearby_obstacles_without_vertical_legs() {
+        let s = rescue_session();
+        let mut flight = create_flight(&s.trucks[0].state, [700.0, 100.0, 500.0], 0.0, false);
+        let corridor = RescueCorridor::new(flight.path.start, flight.path.drop, 11.0, 8192.0);
+        let mut points = Vec::new();
+        for x in [520.0, 680.0] {
+            let wall = create_box(&[x, 150.0, 500.0], &[2.0, 100.0, 40.0], 0.0, &[0.0; 3]);
+            corridor.include(&wall, &mut points);
+        }
+        flight.path.fit(points);
+        let path = flight.path;
+        let vertices: Vec<_> = path.vertices().collect();
+        assert_eq!(vertices.len(), 4);
+        assert!(vertices.windows(2).all(|w| w[1][0] > w[0][0]));
+        assert_eq!(vertices[1], [508.0, 211.0, 500.0]);
+        assert_eq!(vertices[2], [692.0, 211.0, 500.0]);
+    }
+
+    #[test]
+    fn upper_hull_keeps_only_supporting_corners_in_route_order() {
+        let s = rescue_session();
+        let mut path = create_flight(&s.trucks[0].state, [700.0, 100.0, 500.0], 0.0, false).path;
+        path.fit(vec![[0.75, 150.0], [0.25, 125.0], [0.5, 130.0], [0.25, 170.0], [0.5, 160.0]]);
+        assert_eq!(path.vertices().collect::<Vec<_>>(), [
+            [500.0, 110.0, 500.0], [550.0, 170.0, 500.0], [650.0, 150.0, 500.0], [700.0, 108.0, 500.0],
+        ]);
+    }
+
+    #[test]
+    fn ground_box_and_rotated_model_across_the_seam() {
+        let mut lo = vec![0u16; 256 * 256];
+        let mut hi = lo.clone();
+        lo[0] = 10;
+        hi[0] = 20;
+        let mut boxes = Vec::new();
+        ground_boxes_around(&lo, &hi, 2.0, 16.0, &mut boxes, 2.0, 256, 0.0).unwrap();
+        let mut drop = [2.0, 0.0, 16.0];
+        for b in &boxes {
+            raise_heli_drop(&mut drop, b, 8192.0);
+        }
+        assert_eq!(drop[1], 40.0);
+        let deck = create_box(&[8190.0, 50.0, 16.0], &[4.0, 8.0, 30.0], 0.0, &[0.0, 0.0, std::f64::consts::FRAC_PI_2]);
+        raise_heli_drop(&mut drop, &deck, 8192.0);
+        assert_eq!(drop[1], 54.0);
+        let mut beside = [2.0, 40.0, 20.0];
+        raise_heli_drop(&mut beside, &deck, 8192.0);
+        assert_eq!(beside[1], 40.0);
     }
 }

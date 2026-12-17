@@ -9,6 +9,7 @@ use crate::race_hud::{self, HudState};
 use crate::sim_thread::{self, SimCommand, SimFrame, SimHandle, TruckFrame};
 use omc_render::fog::track_fog;
 use omc_render::frame::nearest_copy;
+use omc_sim::heli_flight::HeliVisual;
 use omc_render::{interpolate_pose, CameraInput, FrameInput, Light, RenderOptions, Renderer, TrackScene, TruckDraw, TruckModel};
 use omc_rules::camera_rig::{CameraRig, CameraWorld, RigSettings, ViewKeys, WatchedTruck};
 use omc_rules::cameras::{course_centroid, Straight};
@@ -1882,7 +1883,7 @@ impl App {
         let size = run.renderer.size();
         let strings = self.shell.strings();
         let tr = |s: &str| strings.tr(s);
-        let hud = self.race_hud.build(&HudState {
+        let mut hud = self.race_hud.build(&HudState {
             race,
             results: frame.results.as_ref(),
             settings: &self.shell.settings,
@@ -1919,6 +1920,18 @@ impl App {
             cockpit3d: looks.cockpit3d,
             mirror: looks.hud_mirror,
         });
+        if let (Some(preview), Some(player)) = (&frame.heli_preview, shown.first()) {
+            use crate::sim_thread::HeliPreview;
+            let size = [size.0 as f64, size.1 as f64];
+            let near = |p| nearest_copy(p, player.pos, w);
+            match preview {
+                HeliPreview::Direct(drop) => race_hud::heli_path(&mut hud, size, &camera, &[player.pos, near(*drop)]),
+                HeliPreview::Path(path) => {
+                    let points: Vec<_> = path.vertices().map(near).collect();
+                    race_hud::heli_path(&mut hud, size, &camera, &points);
+                }
+            }
+        }
         let draw_ft = crate::race_settings::draw_distance_ft(&self.shell.settings);
         // After the camera is placed: the arrow faces it, and what the mode draws as the race runs (race.js).
         if let Some(rs) = self.race_scene.as_mut().filter(|_| !fly_by) {
@@ -2135,7 +2148,7 @@ impl App {
         let flights: Vec<Option<omc_render::heli::HeliDraw>> = frame
             .trucks
             .iter()
-            .map(|t| t.heli.map(|h| omc_render::heli::HeliDraw { pos: watched.map_or(h.pos, |at| nearest_copy(h.pos, at, w)), heading: h.heading, teryl: h.teryl }))
+            .map(|t| heli_draw(t.previous_heli, t.heli, alpha, w, watched))
             .collect();
         run.renderer.update_helis(&flights, if self.paused { 0.0 } else { dt });
         // The blimp at the copy nearest the camera, not drawn from its own BlimpCam (race.js `blimpObject`).
@@ -2291,6 +2304,49 @@ const SIM_WAIT_MS: u64 = 4;
 
 /// How long the camera's keys and the wheel rest before each view's tilt and zoom are written (race.js `zoomSave`).
 const KEEP_CAMERA_S: f64 = 0.4;
+
+/// Use the truck's draw time, including its one step of extrapolation, so the airframe
+/// stays above the load between ticks. Visibility follows the current tick.
+fn heli_draw(previous: Option<HeliVisual>, current: Option<HeliVisual>, alpha: f64, world_ft: f64, watched: Option<[f64; 3]>) -> Option<omc_render::heli::HeliDraw> {
+    use std::f64::consts::{PI, TAU};
+
+    let mut h = current?;
+    if let Some(prev) = previous {
+        let t = alpha.clamp(0.0, 2.0);
+        let from = nearest_copy(prev.pos, h.pos, world_ft);
+        h.pos = std::array::from_fn(|i| from[i] + (h.pos[i] - from[i]) * t);
+        let turn = (h.heading - prev.heading + PI).rem_euclid(TAU) - PI;
+        h.heading = prev.heading + turn * t;
+    }
+    let pos = watched.map_or(h.pos, |at| nearest_copy(h.pos, at, world_ft));
+    Some(omc_render::heli::HeliDraw { pos, heading: h.heading, teryl: h.teryl })
+}
+
+#[cfg(test)]
+mod heli_tests {
+    use super::{heli_draw, HeliVisual};
+
+    #[test]
+    fn follows_truck_across_seam_and_on_late_ticks() {
+        let a = HeliVisual { pos: [99.0, 12.0, 4.0], heading: 179_f64.to_radians(), teryl: false };
+        let b = HeliVisual { pos: [1.0, 14.0, 6.0], heading: -179_f64.to_radians(), teryl: false };
+        let draw = |alpha| heli_draw(Some(a), Some(b), alpha, 100.0, Some(a.pos)).unwrap();
+        assert_eq!(draw(0.5).pos, [100.0, 13.0, 5.0]);
+        assert!((draw(0.5).heading.to_degrees() - 180.0).abs() < 1e-9);
+        assert_eq!(draw(1.5).pos, [102.0, 15.0, 7.0]);
+        assert_eq!(draw(3.0).pos, [103.0, 16.0, 8.0]);
+    }
+
+    #[test]
+    fn visibility_follows_current_tick() {
+        let h = HeliVisual { pos: [5.0, 9.0, 1.0], heading: 0.7, teryl: true };
+        let first = heli_draw(None, Some(h), 0.5, 100.0, None).unwrap();
+        assert_eq!(first.pos, h.pos);
+        assert_eq!(first.heading, h.heading);
+        assert!(first.teryl);
+        assert!(heli_draw(Some(h), None, 0.5, 100.0, None).is_none());
+    }
+}
 
 /// A race message (race.js `say`): a notice in a single-player race's chat box when it has one (`soloChat.notice`),
 /// else the caption bar's (`caption.show`). The fields apart, for the frame's code that holds the running race.

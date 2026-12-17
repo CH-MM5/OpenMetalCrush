@@ -133,6 +133,26 @@ fixes are done.
   cover dulls the paint's shine (the film at most 0.9 of the body's art and 0.78 of a tire's). Replays draw clean trucks for now. OpenMTM2 to follow. Tests: `truck_grime` (7), the
   presets'.
 
+### Helicopter response and landing preview (OMC only)
+
+Options → Advanced → MTM2 → Helicopter response changes the timing of manual rescues from the next race.
+OpenMTM2 defaults to Fast (1.5 seconds to arrive, 5.5 seconds to carry the truck). MTM2 Classic defaults
+to Classic (5 seconds to arrive, 10 seconds to carry the truck). Both use the same route.
+
+Based on CH's observations of helicopter flight routes in MTM2, OMC connects pickup and release with
+straight segments over terrain, ground boxes and solid models. OMC adds a little smoothing to avoid
+instantaneous height changes. The truck eases into motion and the minimum terrain clearance rises to
+8 ft over the first 16 ft of horizontal travel. Solid obstacles keep their full clearance.
+
+The upper convex hull joins the points needed to clear the route. The last segment ends 8 ft above
+the landing surface, where gravity takes over. The truck moves forward during ascent and descent unless
+pickup and landing coincide. Obstacles are checked at pickup, so moving objects can change position later.
+
+In the race console, `helipath` cycles from off to direct to full path and back to off. Each race starts off.
+`helipath 1` (direct, on) connects the current truck position to the landing surface. `helipath 2` (path)
+shows the planned segments, keeping the full route visible after pickup. Both draw through scenery
+and mark the landing surface with a ring. `helipath 0` (off) disables the preview.
+
 ### A console command for the camera (OMC only)
 
 - **OpenMTM2:** the race console has no camera command; the views, the cycle and the free look are the Camera key's

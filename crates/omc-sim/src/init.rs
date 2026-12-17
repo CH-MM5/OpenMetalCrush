@@ -600,6 +600,8 @@ pub struct SessionInit {
     pub shift_in_auto: bool,
     #[serde(default)]
     pub checkpoint_heli: bool,
+    #[serde(default)]
+    pub heli_response: omc_rules::settings::HeliResponse,
     #[serde(default, rename = "cp4Rules055")]
     pub cp4_rules_055: Cp4Rules055,
     /// How the computer trucks drive: "omtm2", "mtm2", "mtm1" or "evo".
