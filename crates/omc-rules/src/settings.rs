@@ -621,6 +621,10 @@ pub struct Settings {
     pub evo_grass_range: u32,
     pub terrain_detail: bool,
     pub reflections: bool,
+    pub track_filter: String,
+    pub track_type: Option<String>,
+    pub track_filter_open: bool,
+    pub track_type_open: bool,
     pub show_hidden_tracks: bool,
     pub graphics: GraphicsChoice,
     pub terrain_smoothing: bool,
@@ -827,6 +831,10 @@ impl Default for Settings {
             evo_grass_range: 2,
             terrain_detail: true,
             reflections: true,
+            track_filter: String::new(),
+            track_type: None,
+            track_filter_open: false,
+            track_type_open: false,
             show_hidden_tracks: true,
             graphics: GraphicsChoice::Off,
             terrain_smoothing: false,
@@ -1274,6 +1282,20 @@ mod tests {
 
     fn load(v: Value) -> Settings {
         Settings::migrate(v)
+    }
+
+    #[test]
+    fn track_filters_keep_their_values_independently_of_visibility() {
+        let mut settings = load(json!({}));
+        assert!(!settings.track_filter_open && !settings.track_type_open);
+        settings.track_filter = "Mud".into();
+        settings.track_type = Some("Rally Race".into());
+        settings.track_type_open = true;
+        let restored = Settings::from_json(&settings.to_json());
+        assert_eq!(restored.track_filter, "Mud");
+        assert!(!restored.track_filter_open);
+        assert_eq!(restored.track_type.as_deref(), Some("Rally Race"));
+        assert!(restored.track_type_open);
     }
 
     #[test]

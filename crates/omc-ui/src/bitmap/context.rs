@@ -191,6 +191,7 @@ pub enum MenuAction {
     OpenOptions,
     /// The window button between Options and the X (OMC only, user 2026-12-14): full screen or windowed.
     ToggleFullscreen,
+    Minimize,
     /// The POD Manager button where Options was (OMC only, user 2026-12-14).
     OpenPodManager,
     /// The Options dialog on one extension's settings (the Races screen's Settings beside Mode).

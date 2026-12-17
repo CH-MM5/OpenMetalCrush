@@ -764,6 +764,11 @@ impl Game {
     fn menu_action(&mut self, a: MenuAction, event_loop: &ActiveEventLoop) {
         match a {
             MenuAction::StartRace(req) => self.start_loading(req),
+            MenuAction::Minimize => {
+                if let Some(w) = &self.window {
+                    w.set_minimized(true);
+                }
+            }
             MenuAction::ToggleFullscreen => {
                 if let Some(w) = &self.window {
                     w.set_fullscreen(if w.fullscreen().is_some() { None } else { Some(winit::window::Fullscreen::Borderless(None)) });

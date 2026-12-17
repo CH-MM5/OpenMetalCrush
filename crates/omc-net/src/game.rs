@@ -95,6 +95,7 @@ pub struct GameChat {
     pub text: String,
     pub private: bool,
     pub team: bool,
+    pub priority: bool,
     pub quick: bool,
     pub own: bool,
 }
@@ -296,6 +297,13 @@ impl NetGame {
         match self {
             NetGame::Rooms(s) => s.chat(text, to),
             NetGame::Classic(s) => s.chat(text, to),
+        }
+    }
+    pub fn priority_chat(&mut self, text: &str, to: Option<u32>) {
+        match self {
+            // Rooms relay plain text, so older clients see the priority marker.
+            NetGame::Rooms(s) => s.chat(&format!("[!] {text}"), to),
+            NetGame::Classic(s) => s.chat_priority(text, to, true),
         }
     }
     pub fn quick(&mut self, text: &str) {
@@ -504,7 +512,7 @@ impl NetGame {
 fn room_event(e: SessionEvent) -> Option<GameEvent> {
     Some(match e {
         SessionEvent::Change(_) => GameEvent::Change,
-        SessionEvent::Chat(c) => GameEvent::Chat(GameChat { from: c.from, name: c.name, text: c.text, private: c.private, team: c.team, quick: false, own: c.own }),
+        SessionEvent::Chat(c) => GameEvent::Chat(GameChat { from: c.from, name: c.name, priority: c.text.starts_with("[!] "), text: c.text.strip_prefix("[!] ").unwrap_or(&c.text).to_owned(), private: c.private, team: c.team, quick: false, own: c.own }),
         SessionEvent::Notice(n) => GameEvent::Notice { code: n.code, text: n.text, name: n.name },
         SessionEvent::Start(s) => GameEvent::Start(GameStart {
             sit: s.sit,
@@ -531,7 +539,7 @@ fn room_event(e: SessionEvent) -> Option<GameEvent> {
 fn classic_event(e: LegacyEvent) -> Option<GameEvent> {
     Some(match e {
         LegacyEvent::Change => GameEvent::Change,
-        LegacyEvent::Chat(c) => GameEvent::Chat(GameChat { from: c.from, name: c.name, text: c.text, private: c.private, team: false, quick: c.quick, own: c.own }),
+        LegacyEvent::Chat(c) => GameEvent::Chat(GameChat { from: c.from, name: c.name, text: c.text, private: c.private, team: false, priority: c.priority, quick: c.quick, own: c.own }),
         LegacyEvent::Notice(n) => GameEvent::Notice { code: n.code, text: n.text, name: n.name },
         LegacyEvent::Start(s) => GameEvent::Start(GameStart {
             track_name: s.track.as_ref().map(|t| t.name.clone()),

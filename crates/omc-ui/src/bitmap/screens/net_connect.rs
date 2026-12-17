@@ -266,7 +266,7 @@ impl Screen for NetConnect {
             Self::net(ctx, NetRequest::SetView(!classic));
         }
         let r = if out.art { CLASSIC_REGION } else { MODERN_REGION };
-        ui.panel(r);
+        if out.art { ui.fill(r, [16, 20, 28, 255]); } else { ui.panel(r); }
         let (x, y, w) = (r[0] + 10.0, r[1] + 8.0, r[2] - 20.0);
         let end = if classic { self.classic_card(ui, ctx, x, y, w, r[1] + r[3] - 30.0) } else { self.rooms_card(ui, ctx, x, y, w) };
         let my = (end + 8.0).min(r[1] + r[3] - 22.0);

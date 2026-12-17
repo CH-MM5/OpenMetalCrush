@@ -233,6 +233,7 @@ pub struct UiState {
     scroll: HashMap<Id, f32>,
     last_click: Option<(Id, f64, usize)>,
     drag: Option<Id>,
+    ignition: Option<Id>,
     /// Where the pointer was on the last frame of a `drag_area` drag.
     drag_at: Option<[f32; 2]>,
     /// The focus ring is drawn once the keyboard or a pad moves it (`pad-nav`).
@@ -242,10 +243,6 @@ pub struct UiState {
     /// Where an open drop-down's list is (`select`, `combo`): the wheel over it scrolls the list alone, not what lies
     /// under it (the Driver Check-in's garage zoomed with the truck list, user 2026-12-15).
     popup_list: Option<Rect>,
-    /// The button the pointer was over last frame, and the one the keyboard or a pad last brought the focus to: each
-    /// says MOUSEON once as it is reached (`audio/menu-sounds.js`, `ui/gamepad-nav.js`).
-    hover: Option<Id>,
-    focus_sounded: Option<Id>,
     /// The menu sounds the controls asked for this frame, with their gain, for the app to play
     /// (`omc_audio::menu::play_menu_sound`).
     pub sounds: Vec<(&'static str, f32)>,
@@ -254,8 +251,8 @@ pub struct UiState {
 impl UiState {
     /// A new screen: no focus, nothing edited, lists back at their tops.
     pub fn reset(&mut self) {
-        let (keyboard, hover, sounds) = (self.keyboard, self.hover, std::mem::take(&mut self.sounds));
-        *self = UiState { keyboard, hover, sounds, ..Default::default() };
+        let (keyboard, sounds) = (self.keyboard, std::mem::take(&mut self.sounds));
+        *self = UiState { keyboard, sounds, ..Default::default() };
     }
 }
 
@@ -312,6 +309,9 @@ pub enum ButtonStyle {
     Bar { current: bool, go: bool, primary: bool },
     /// Invisible over the art's own button (`.stage-hotspot`).
     Hotspot,
+    AnimatedGo,
+    Ignition,
+    ToggleArt { selected: bool },
     /// Text only, as a link (the manual's contents).
     Link { current: bool },
     /// A button in the stage's top corner (`.stage-utility`, `.stage-back`, `.stage-event`); see `utility_rect`.
@@ -395,14 +395,11 @@ pub struct Ui<'a> {
     consumed_click: bool,
     /// The edit B put back this frame.
     cancelled: Option<Edit>,
-    /// The button under the pointer this frame.
-    hover_now: Option<Id>,
 }
 
 const FOCUS_RING: [u8; 4] = [0xf2, 0xc1, 0x4e, 255];
-/// An ordinary button's press, and the pointer or the focus coming onto a button (`audio/menu-sounds.js`).
+/// An ordinary button's press (`audio/menu-sounds.js`).
 pub const PRESS_SOUND: &str = "CONOPTUP";
-pub const HOVER_SOUND: &str = "MOUSEON";
 
 impl<'a> Ui<'a> {
     pub fn new(input: &'a Input, state: &'a mut UiState, out: &'a mut DrawList, fonts: &'a Fonts, map: StageMap, skin: Skin) -> Ui<'a> {
@@ -431,7 +428,6 @@ impl<'a> Ui<'a> {
             moved: None,
             consumed_click: false,
             cancelled: None,
-            hover_now: None,
         };
         if let Some(id) = ui.state.want_focus.take() {
             ui.state.focus = Some(id);
@@ -511,7 +507,6 @@ impl<'a> Ui<'a> {
                 self.out.use_image(&atlas);
             }
         }
-        self.state.hover = self.hover_now;
         // A focus no control has any more is let go.
         if let Some(f) = self.state.focus {
             if !self.focusables.iter().any(|(id, _)| *id == f) && !self.focusables.is_empty() {
@@ -682,6 +677,7 @@ impl<'a> Ui<'a> {
 
     /// The window button, left of the X (OMC only): as tall as the X, square.
     pub fn window_rect(&self) -> Rect {
+        if self.skin_is_classic() { return [566.0, 13.0, 20.0, 20.0]; }
         let q = self.quit_rect();
         [q[0] - Self::CORNER_GAP - q[3], q[1], q[3], q[3]]
     }
@@ -694,6 +690,7 @@ impl<'a> Ui<'a> {
 
     /// The X that quits the game, in the top corner 10 stage pixels from the right (OMC only).
     pub fn quit_rect(&self) -> Rect {
+        if self.skin_is_classic() { return [610.0, 13.0, 20.0, 20.0]; }
         let h = self.line_height(FontKind::Body) + 10.0 + 2.0;
         [640.0 - 10.0 - h, 10.0, h, h]
     }
@@ -882,27 +879,32 @@ impl<'a> Ui<'a> {
 
     /// A button with its own sound when pressed (`data-menu-sound`: STARTOFF, GOOFF, or "none" for silence).
     pub fn button_sound(&mut self, key: &str, r: Rect, label: &str, style: ButtonStyle, enabled: bool, sound: &'static str) -> bool {
+        self.button_art(key, r, label, style, enabled, sound, None)
+    }
+
+    pub fn button_art(&mut self, key: &str, r: Rect, label: &str, style: ButtonStyle, enabled: bool, sound: &'static str, sheet: Option<&Image>) -> bool {
+        self.button_art_hit(key, r, r, label, style, enabled, sound, sheet)
+    }
+
+    /// A separate pointer rectangle lets a painted label share its button's actions and hover state.
+    #[allow(clippy::too_many_arguments)]
+    pub fn button_art_hit(&mut self, key: &str, r: Rect, hit: Rect, label: &str, style: ButtonStyle, enabled: bool, sound: &'static str, sheet: Option<&Image>) -> bool {
         // The tests read a button by its label (a hotspot's is the art's, not drawn).
         #[cfg(test)]
         self.out.texts.push(label.to_string());
         let id = Id::of(key);
         let focused = enabled && self.focusable(id, r);
-        let hover = enabled && self.hovered(r);
-        let clicked = enabled && self.click_in(r);
-        let pressed = clicked || (enabled && self.accepted(id));
-        // The pointer coming onto the button, or the keyboard's or pad's focus coming to it: MOUSEON, once.
-        if hover {
-            self.hover_now = Some(id);
-            if self.state.hover != Some(id) {
-                self.state.sounds.push((HOVER_SOUND, 0.35));
-            }
+        let hover = enabled && self.hovered(hit);
+        let clicked = enabled && self.click_in(hit);
+        // Hold the key turned until release. Dragging off the switch cancels activation.
+        let ignition = style == ButtonStyle::Ignition;
+        if ignition && clicked && self.input.down {
+            self.state.ignition = Some(id);
         }
-        if focused && self.state.keyboard && self.state.focus_sounded != Some(id) {
-            self.state.focus_sounded = Some(id);
-            if !hover {
-                self.state.sounds.push((HOVER_SOUND, 0.35));
-            }
-        }
+        let held = ignition && self.state.ignition == Some(id);
+        let released = held && !self.input.down;
+        if released { self.state.ignition = None; }
+        let pressed = (clicked && !held) || (released && hover) || (enabled && self.accepted(id));
         if pressed && sound != "none" {
             self.state.sounds.push((sound, 0.6));
         }
@@ -910,8 +912,35 @@ impl<'a> Ui<'a> {
             self.state.focus = Some(id);
         }
         let dim = |c: [u8; 4]| if enabled { c } else { [c[0], c[1], c[2], (c[3] as f32 * 0.45) as u8] };
+        // The longer strips carry extra animation below the four control states.
+        let height = r[3];
+        let sheet = sheet.filter(|img| img.height as f32 >= height * 4.0);
         match style {
-            ButtonStyle::Hotspot => {
+            ButtonStyle::ToggleArt { selected } => {
+                let lit = hover || (focused && self.state.keyboard);
+                if let Some(img) = sheet {
+                    let frame = u8::from(selected) + 2 * u8::from(lit);
+                    self.image(img, [0.0, height * frame as f32, img.width as f32, height], r, false);
+                } else if selected || lit {
+                    let c = if lit { [0, 255, 0, 255] } else { WHITE };
+                    self.round_box([r[0] + 5.0, r[1] + 5.0, 15.0, 15.0], 7.5, 1.0, c, c, WHITE, None);
+                }
+            }
+            ButtonStyle::Hotspot | ButtonStyle::AnimatedGo | ButtonStyle::Ignition if sheet.is_some() => {
+                let img = sheet.unwrap();
+                let lit = hover || (focused && self.state.keyboard);
+                let frame = if !enabled {
+                    3
+                } else if pressed || (hover && self.input.down && (!ignition || held)) {
+                    1
+                } else if style == ButtonStyle::AnimatedGo && img.height as f32 >= height * 12.0 {
+                    // Both sweeps use the same clock so hovering preserves the stripe's position.
+                    let start = if lit { 8 } else { 4 };
+                    start + (self.input.now_ms / 240.0) as usize % 4
+                } else if lit { 2 } else { 0 };
+                self.image(img, [0.0, height * frame as f32, img.width as f32, height], r, false);
+            }
+            ButtonStyle::Hotspot | ButtonStyle::AnimatedGo | ButtonStyle::Ignition => {
                 // `.stage-hotspot`: 16 px corners; disabled, darkened with a grey 2 px ring inside.
                 if !enabled {
                     self.round_box(r, 16.0, 2.0, [0, 0, 0, 153], [0, 0, 0, 153], [120, 120, 120, 179], None);
@@ -1027,7 +1056,7 @@ impl<'a> Ui<'a> {
                 self.text_in(FontKind::Body, r, label, dim(c), Align::Left);
             }
         }
-        if focused {
+        if focused && sheet.is_none() {
             self.focus_ring(r);
         }
         pressed
@@ -1058,6 +1087,51 @@ impl<'a> Ui<'a> {
                     _ => {}
                 }
             }
+        }
+    }
+
+    pub fn field_border(&mut self, r: Rect, edge: [u8; 4]) {
+        if self.skin != Skin::Classic {
+            self.frame_rect(r, edge);
+            return;
+        }
+        let [x, y, w, h] = r;
+        for (i, dark, light) in [(0.0, 17, 255), (1.0, 119, 221)] {
+            let a = [dark, dark, dark, 255];
+            let b = [light, light, light, 255];
+            self.fill([x + i, y + i, w - i * 2.0, 1.0], a);
+            self.fill([x + i, y + i, 1.0, h - i * 2.0], a);
+            self.fill([x + i, y + h - i - 1.0, w - i * 2.0, 1.0], b);
+            self.fill([x + w - i - 1.0, y + i, 1.0, h - i * 2.0], b);
+        }
+    }
+
+    fn option_color(&self, lit: bool) -> [u8; 4] {
+        if self.skin_is_classic() {
+            if lit { [255, 255, 0, 255] } else { WHITE }
+        } else if lit {
+            [0x1a, 0x12, 0x06, 255]
+        } else {
+            TEXT
+        }
+    }
+
+    fn dropdown_arrow(&mut self, r: Rect, color: [u8; 4]) {
+        let (ax, ay, step, ink) = if self.skin_is_classic() {
+            (r[0] + r[2] - 13.0, (r[1] + (r[3] - 4.0) / 2.0).round(), 1.0, WHITE)
+        } else {
+            (r[0] + r[2] - 10.0, r[1] + r[3] / 2.0 - 1.0, 0.5, color)
+        };
+        for k in 0..4 {
+            self.fill([ax + k as f32, ay + k as f32 * step, 7.0 - 2.0 * k as f32, 1.0], ink);
+        }
+    }
+
+    fn field_colors(&self, bg: [u8; 4], lit: bool) -> ([u8; 4], [u8; 4], [u8; 4]) {
+        if self.skin == Skin::Classic {
+            ([0, 0, 0, 255], if lit { [255, 255, 0, 255] } else { WHITE }, [180, 180, 180, 255])
+        } else {
+            (bg, colors::TEXT, colors::MUTED)
         }
     }
 
@@ -1108,14 +1182,15 @@ impl<'a> Ui<'a> {
             Some(Edit::Text { id: e, buffer }) if *e == id => buffer.clone(),
             _ => value.clone(),
         };
-        self.fill(r, bg);
-        self.frame_rect(r, if editing { GOLD } else { edge });
+        let (paper, ink, _) = self.field_colors(bg, editing || focused || self.hovered(r));
+        self.fill(r, paper);
+        self.field_border(r, if editing { GOLD } else { edge });
         let k = font;
         let lh = self.line_height(k);
         let y = (r[1] + (r[3] - lh) / 2.0).round();
-        let w = self.text_clipped(k, r[0] + pad, y, &shown, TEXT, Some(r));
+        let w = self.text_clipped(k, r[0] + pad, y, &shown, ink, Some(r));
         if editing && (self.input.now_ms / 500.0) as i64 % 2 == 0 {
-            self.fill([r[0] + pad + 1.0 + w, y, 1.0, lh], TEXT);
+            self.fill([r[0] + pad + 1.0 + w, y, 1.0, lh], ink);
         }
         if focused {
             self.focus_ring(r);
@@ -1137,14 +1212,15 @@ impl<'a> Ui<'a> {
                 self.state.sounds.push((PRESS_SOUND, 0.6));
             }
             let edge = if hover { [0xf2, 0xa5, 0x16, 255] } else { [0x2a, 0x32, 0x3a, 255] };
-            self.fill(b, [0x17, 0x1c, 0x21, 255]);
-            self.frame_rect(b, edge);
+            let (paper, ink, _) = self.field_colors([0x17, 0x1c, 0x21, 255], hover);
+            self.fill(b, paper);
+            if !self.skin_is_classic() { self.field_border(b, edge); }
             // A small triangle, 1 px rows: 7 wide at its base, 4 rows high, centred.
             let cx = (b[0] + b[2] / 2.0).floor();
             let top = (b[1] + (b[3] - 4.0) / 2.0).round();
             for row in 0..4 {
                 let w = if k == 0 { row } else { 3 - row } as f32;
-                self.fill([cx - w, top + row as f32, w * 2.0 + 1.0, 1.0], if hover { GOLD } else { TEXT });
+                self.fill([cx - w, top + row as f32, w * 2.0 + 1.0, 1.0], if hover { GOLD } else { ink });
             }
         }
         let wheel = self.wheel_over(r);
@@ -1293,7 +1369,7 @@ impl<'a> Ui<'a> {
                 let mut q = Vec::new();
                 let map = self.map;
                 let fill = |q: &mut Vec<Quad>, rr: Rect, c: [u8; 4]| q.push(Quad { image: SOLID, src: [0.0, 0.0, 1.0, 1.0], dst: map.to_window(rr), color: c, smooth: false, clip: None });
-                fill(&mut q, list, [0x10, 0x14, 0x1c, 250]);
+                fill(&mut q, list, if self.skin_is_classic() { [0, 0, 0, 255] } else { [0x10, 0x14, 0x1c, 250] });
                 fill(&mut q, [list[0], list[1], list[2], 1.0], GOLD);
                 fill(&mut q, [list[0], list[1] + list[3] - 1.0, list[2], 1.0], GOLD);
                 fill(&mut q, [list[0], list[1], 1.0, list[3]], GOLD);
@@ -1312,11 +1388,11 @@ impl<'a> Ui<'a> {
                 for (k, &opt) in rows.iter().enumerate().skip(top).take(shown) {
                     let rr = [list[0] + 1.0, list[1] + 1.0 + (k - top) as f32 * row_h, rows_w - 2.0, row_h];
                     let lit = h == Some(k);
-                    if lit {
+                    if lit && !self.skin_is_classic() {
                         fill(&mut q, rr, [0xf2, 0xa5, 0x16, 255]);
                     }
                     let before = self.out.over.len();
-                    self.text_in(FontKind::Body, [rr[0] + 2.0, rr[1], rr[2] - 4.0, rr[3]], &options[opt], if lit { [0x1a, 0x12, 0x06, 255] } else { TEXT }, Align::Left);
+                    self.text_in(FontKind::Body, [rr[0] + 2.0, rr[1], rr[2] - 4.0, rr[3]], &options[opt], self.option_color(lit), Align::Left);
                     q.extend(self.out.over.drain(before..));
                 }
                 self.popup.extend(q);
@@ -1336,33 +1412,31 @@ impl<'a> Ui<'a> {
                 [c[0], c[1], c[2], c[3] / 2]
             }
         };
-        self.fill(r, dim([0x0d, 0x10, 0x13, 230]));
-        self.frame_rect(r, dim(if editing { GOLD } else { [0x2a, 0x32, 0x3a, 255] }));
+        let (paper, ink, arrow) = self.field_colors([0x0d, 0x10, 0x13, 230], open || focused || self.hovered(r));
+        self.fill(r, dim(paper));
+        self.field_border(r, dim(if editing { GOLD } else { [0x2a, 0x32, 0x3a, 255] }));
         let lh = self.line_height(FontKind::Body);
         let y = (r[1] + (r[3] - lh) / 2.0).round();
-        let clip = [r[0], r[1], r[2] - 14.0, r[3]];
+        let clip = [r[0], r[1], r[2] - if self.skin_is_classic() { 20.0 } else { 14.0 }, r[3]];
         match typed {
             Some(t) if filter && t.is_empty() => {
                 // The truck kept, faded, until something is typed.
-                self.text_clipped(FontKind::Body, r[0] + 4.0, y, text, MUTED, Some(clip));
+                self.text_clipped(FontKind::Body, r[0] + 4.0, y, text, arrow, Some(clip));
                 if (self.input.now_ms / 500.0) as i64 % 2 == 0 {
-                    self.fill([r[0] + 4.0, y, 1.0, lh], TEXT);
+                    self.fill([r[0] + 4.0, y, 1.0, lh], ink);
                 }
             }
             Some(t) => {
-                let w = self.text_clipped(FontKind::Body, r[0] + 4.0, y, &t, TEXT, Some(clip));
+                let w = self.text_clipped(FontKind::Body, r[0] + 4.0, y, &t, ink, Some(clip));
                 if (self.input.now_ms / 500.0) as i64 % 2 == 0 {
-                    self.fill([r[0] + 5.0 + w, y, 1.0, lh], TEXT);
+                    self.fill([r[0] + 5.0 + w, y, 1.0, lh], ink);
                 }
             }
             None => {
-                self.text_clipped(FontKind::Body, r[0] + 4.0, y, text, dim(TEXT), Some(clip));
+                self.text_clipped(FontKind::Body, r[0] + 4.0, y, text, dim(ink), Some(clip));
             }
         }
-        let (ax, ay) = (r[0] + r[2] - 10.0, r[1] + r[3] / 2.0 - 1.0);
-        for k in 0..4 {
-            self.fill([ax + k as f32, ay + k as f32 * 0.5, 7.0 - 2.0 * k as f32, 1.0], dim(if editing { GOLD } else { MUTED }));
-        }
+        self.dropdown_arrow(r, dim(if editing { GOLD } else { arrow }));
         if focused {
             self.focus_ring(r);
         }
@@ -1381,6 +1455,25 @@ impl<'a> Ui<'a> {
         self.select_in(key, r, options, index, enabled, caption, FontKind::Body)
     }
 
+    pub fn begin_text(&mut self, key: &str, rect: Rect, value: &str) {
+        let id = Id::of(key);
+        // Register the newly opened field now so finish() retains focus until its first draw.
+        self.focusable(id, rect);
+        self.state.focus = Some(id);
+        self.state.edit = Some(Edit::Text { id, buffer: value.to_owned() });
+    }
+
+    pub fn funnel(&mut self, r: Rect, active: bool) {
+        let ink = if active || self.hovered(r) { [255, 255, 0, 255] } else { WHITE };
+        let x = r[0] + r[2] / 2.0;
+        for i in 0..5 {
+            let half = 6.0 - i as f32;
+            self.fill([x - half, r[1] + 3.0 + i as f32, half * 2.0, 1.0], ink);
+        }
+        self.fill([x - 1.5, r[1] + 8.0, 3.0, 5.0], ink);
+        self.fill([x - 1.5, r[1] + 13.0, 1.5, 1.0], ink);
+    }
+
     /// `select_captioned` in its own font, for its box and its list (OMC: the CPR garage's choices in the size of their
     /// labels, user 2026-12-14).
     #[allow(clippy::too_many_arguments)]
@@ -1395,7 +1488,13 @@ impl<'a> Ui<'a> {
         let shown = n.min(14);
         let list_h = shown as f32 * row_h + 2.0;
         let below = r[1] + r[3] + list_h <= 478.0;
-        let list = [r[0], if below { r[1] + r[3] } else { r[1] - list_h }, r[2].max(120.0), list_h];
+        let track_types = key == "races.type" && self.skin_is_classic();
+        let list = if track_types {
+            let width = options.iter().map(|s| self.text_width(font, s) + 20.0).fold(122.0, f32::max).min(440.0);
+            [r[0], r[1] + r[3], width, list_h]
+        } else {
+            [r[0], if below { r[1] + r[3] } else { r[1] - list_h }, r[2].max(120.0), list_h]
+        };
         let mut changed = false;
         if open && !self.blocked {
             let Some(Edit::Select { highlight, top: kept, dragging: held, .. }) = self.state.edit.clone() else { unreachable!() };
@@ -1461,7 +1560,7 @@ impl<'a> Ui<'a> {
                 let mut q = Vec::new();
                 let map = self.map;
                 let fill = |q: &mut Vec<Quad>, rr: Rect, c: [u8; 4]| q.push(Quad { image: SOLID, src: [0.0, 0.0, 1.0, 1.0], dst: map.to_window(rr), color: c, smooth: false, clip: None });
-                fill(&mut q, list, [0x10, 0x14, 0x1c, 250]);
+                fill(&mut q, list, if self.skin_is_classic() { [0, 0, 0, 255] } else { [0x10, 0x14, 0x1c, 250] });
                 fill(&mut q, [list[0], list[1], list[2], 1.0], GOLD);
                 fill(&mut q, [list[0], list[1] + list[3] - 1.0, list[2], 1.0], GOLD);
                 fill(&mut q, [list[0], list[1], 1.0, list[3]], GOLD);
@@ -1473,11 +1572,11 @@ impl<'a> Ui<'a> {
                 }
                 for (k, opt) in options.iter().enumerate().skip(top).take(shown) {
                     let rr = [list[0] + 1.0, list[1] + 1.0 + (k - top) as f32 * row_h, rows_w - 2.0, row_h];
-                    if k == h {
+                    if k == h && !self.skin_is_classic() {
                         fill(&mut q, rr, [0xf2, 0xa5, 0x16, 255]);
                     }
                     let before = self.out.over.len();
-                    self.text_in(font, [rr[0] + 2.0, rr[1], rr[2] - 4.0, rr[3]], opt, if k == h { [0x1a, 0x12, 0x06, 255] } else { TEXT }, Align::Left);
+                    self.text_in(font, [rr[0] + 2.0, rr[1], rr[2] - 4.0, rr[3]], opt, self.option_color(k == h), Align::Left);
                     q.extend(self.out.over.drain(before..));
                 }
                 self.popup.extend(q);
@@ -1491,20 +1590,19 @@ impl<'a> Ui<'a> {
             self.state.edit = Some(Edit::Select { id, highlight: h, count: n, top, dragging: false });
         }
         let dim = |c: [u8; 4]| if enabled { c } else { [c[0], c[1], c[2], c[3] / 2] };
-        self.fill(r, dim([0x0d, 0x10, 0x13, 230]));
-        self.frame_rect(r, dim(if open { GOLD } else { [0x2a, 0x32, 0x3a, 255] }));
+        let (paper, ink, arrow) = self.field_colors([0x0d, 0x10, 0x13, 230], open || focused || self.hovered(r));
+        self.fill(r, dim(paper));
+        self.field_border(r, dim(if open { GOLD } else { [0x2a, 0x32, 0x3a, 255] }));
+        let label_width = r[2] - if self.skin_is_classic() { 20.0 } else { 14.0 };
         // A narrow one is the arrow alone (a text box's list of names beside it).
         if let Some((text, lit)) = caption {
-            self.text_in(font, [r[0] + 2.0, r[1], r[2] - 14.0, r[3]], text, dim(if lit { GOLD } else { TEXT }), Align::Centre);
+            self.text_in(font, [r[0] + 2.0, r[1], label_width, r[3]], text, dim(if lit && self.skin != Skin::Classic { GOLD } else { ink }), Align::Centre);
         } else if r[2] >= 40.0 {
             let label = options.get(*index).cloned().unwrap_or_default();
-            self.text_in(font, [r[0] + 2.0, r[1], r[2] - 14.0, r[3]], &label, dim(TEXT), Align::Left);
+            self.text_in(font, [r[0] + 2.0, r[1], label_width, r[3]], &label, dim(ink), Align::Left);
         }
         // The arrow.
-        let (ax, ay) = (r[0] + r[2] - 10.0, r[1] + r[3] / 2.0 - 1.0);
-        for k in 0..4 {
-            self.fill([ax + k as f32, ay + k as f32 * 0.5, 7.0 - 2.0 * k as f32, 1.0], dim(MUTED));
-        }
+        self.dropdown_arrow(r, dim(arrow));
         if focused {
             self.focus_ring(r);
         }
@@ -1546,6 +1644,20 @@ impl<'a> Ui<'a> {
             if *e == id {
                 *value = *v;
             }
+        }
+        if self.skin_is_classic() && key == "garage.transfer" {
+            let [x, y, w, h] = r;
+            let t = ((*value - min) / (max - min)).clamp(0.0, 1.0) as f32;
+            let pos = (t * (w - 6.0)).round();
+            let green = [0, 255, 0, 255];
+            let blue = [0, 0, 255, 255];
+            self.fill(r, blue);
+            self.fill([x, y + 3.0, w, h - 6.0], [0, 0, 0, 255]);
+            self.fill([x, y + 3.0, pos, h - 6.0], green);
+            self.fill([x + pos, y, 6.0, h], blue);
+            self.fill([x + pos + 1.0, y, 4.0, h], if editing { WHITE } else { green });
+            if focused && self.state.keyboard { self.frame_rect(r, WHITE); }
+            return *value != before;
         }
         let track = [r[0], r[1] + r[3] / 2.0 - 2.0, r[2], 4.0];
         let dim = |c: [u8; 4]| if enabled { c } else { [c[0], c[1], c[2], c[3] / 2] };
@@ -1598,10 +1710,17 @@ impl<'a> Ui<'a> {
     /// `list` written in `font`.
     #[allow(clippy::too_many_arguments)]
     pub fn list_in(&mut self, font: FontKind, key: &str, r: Rect, rows: &[Vec<String>], cols: &[f32], selected: Option<usize>, enabled: bool) -> ListEvent {
+        self.list_rows(font, key, r, rows, cols, selected, enabled, false, None)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn list_rows(&mut self, font: FontKind, key: &str, r: Rect, rows: &[Vec<String>], cols: &[f32], selected: Option<usize>,
+        enabled: bool, reveal: bool, mut icon: Option<&mut dyn FnMut(usize) -> Option<Image>>) -> ListEvent {
+        let illustrated = icon.is_some();
         let id = Id::of(key);
         let mut ev = ListEvent::default();
         let focused = enabled && self.focusable(id, r);
-        let row_h = self.line_height(font) + 3.0;
+        let row_h = if illustrated { 25.0 } else { self.line_height(font) + 3.0 };
         let visible = ((r[3] / row_h).floor() as usize).max(1);
         let n = rows.len();
         let max_top = n.saturating_sub(visible) as f32;
@@ -1610,7 +1729,7 @@ impl<'a> Ui<'a> {
         // Not while a drop-down's list is open: the wheel is its own then.
         let select_open = self.state.edit_blocks_clicks();
         if enabled && !self.blocked && !select_open && self.pointer.is_some_and(|p| inside(r, p)) && self.input.wheel != 0.0 {
-            top += self.input.wheel * 3.0;
+            top += if illustrated { self.input.wheel.signum() } else { self.input.wheel * 3.0 };
         }
         if focused && !self.blocked {
             if let Some(d) = self.moved {
@@ -1640,7 +1759,7 @@ impl<'a> Ui<'a> {
                 ev.activated = selected;
             }
         }
-        if let Some(k) = ev.clicked {
+        if let Some(k) = ev.clicked.or(selected.filter(|_| reveal)) {
             if (k as f32) < top {
                 top = k as f32;
             } else if k as f32 >= top + visible as f32 {
@@ -1650,7 +1769,8 @@ impl<'a> Ui<'a> {
         let p = self.pointer;
         // The scroll bar, with more rows than are shown: pressed (a little wider than drawn), its thumb follows the
         // pointer while held, and a press on the bar off the thumb jumps it there (a browser's scroll bar).
-        let bar_hit = [r[0] + r[2] - 10.0, r[1], 10.0, r[3]];
+        let gutter = 10.0;
+        let bar_hit = [r[0] + r[2] - gutter, r[1], gutter, r[3]];
         let thumb_h = (r[3] * visible as f32 / n.max(1) as f32).max(8.0);
         if enabled && n > visible && self.click_in(bar_hit) {
             self.state.focus = Some(id);
@@ -1666,7 +1786,9 @@ impl<'a> Ui<'a> {
                 None => self.state.drag = None,
             }
         }
-        if enabled && self.click_in(r) {
+        top = top.clamp(0.0, max_top);
+        let body = [r[0], r[1], r[2] - if illustrated && n > visible { gutter } else { 0.0 }, r[3]];
+        if enabled && self.click_in(body) {
             self.state.focus = Some(id);
             if let Some(p) = p {
                 let k = top.floor() as usize + ((p[1] - r[1]) / row_h).floor().max(0.0) as usize;
@@ -1682,25 +1804,46 @@ impl<'a> Ui<'a> {
                 }
             }
         }
-        top = top.clamp(0.0, max_top);
         self.state.scroll.insert(id, top);
         // Drawn.
         let first = top.floor() as usize;
-        for (vis, k) in (first..n).take(visible).enumerate() {
-            let rr = [r[0], r[1] + vis as f32 * row_h, r[2], row_h];
-            if Some(k) == selected {
+        let drawn = if illustrated { (r[3] / row_h).ceil() as usize } else { visible };
+        for (vis, k) in (first..n).take(drawn).enumerate() {
+            let start = self.out.over.len();
+            let rr = [r[0], r[1] + vis as f32 * row_h, body[2], row_h];
+            if illustrated && Some(k) == selected {
+                self.fill(rr, [0, 0, 0, 255]);
+            } else if Some(k) == selected {
                 self.fill(rr, [0xf2, 0xc1, 0x4e, 70]);
                 self.frame_rect(rr, [0xf2, 0xc1, 0x4e, 160]);
             } else if self.hovered(rr) {
                 self.fill(rr, [255, 255, 255, 24]);
             }
             let mut x = rr[0] + 3.0;
+            if let Some(load) = icon.as_mut() {
+                let dst = [rr[0] + 1.0, rr[1], 32.0, 24.0];
+                if let Some(img) = load(k) {
+                    self.picture(&img, dst);
+                } else {
+                    self.fill(dst, [90, 90, 90, 255]);
+                    self.text_in(font, dst, "?", WHITE, Align::Centre);
+                }
+                x = rr[0] + 38.0;
+            }
             let last = rows[k].len().saturating_sub(1);
             for (c, cell) in rows[k].iter().enumerate() {
-                let w = if c == last { rr[0] + rr[2] - x - 8.0 } else { cols.get(c).copied().unwrap_or(80.0) };
-                let color = if Some(k) == selected { WHITE } else { TEXT };
+                let w = if c == last { rr[0] + rr[2] - x - if illustrated { 1.0 } else { 8.0 } } else { cols.get(c).copied().unwrap_or(80.0) };
+                let color = if Some(k) == selected { WHITE } else if illustrated { [0, 0, 0, 255] } else { TEXT };
                 self.text_in(font, [x, rr[1], w, rr[3]], cell, color, Align::Left);
                 x += w;
+            }
+            // Clip the partial last row, including the icon, to the bottom of the art.
+            if vis >= visible {
+                let clip = self.map.to_window(body);
+                for quad in &mut self.out.over[start..] {
+                    let c = quad.clip.get_or_insert(clip);
+                    c[3] = c[3].min(clip[1] + clip[3] - c[1]).max(0.0);
+                }
             }
         }
         // The scroll bar.
@@ -1773,6 +1916,129 @@ mod tests {
         assert_eq!(m.offset, [160.0, 0.0]);
         assert_eq!(m.to_window([0.0, 0.0, 640.0, 480.0]), [160.0, 0.0, 960.0, 720.0]);
         assert_eq!(m.to_stage([160.0, 0.0]), [0.0, 0.0]);
+    }
+
+    #[test]
+    fn classic_buttons_draw_one_state_even_on_extended_sheets() {
+        let fonts = Fonts::default();
+        let rect = [10.0, 10.0, 115.0, 40.0];
+        let map = StageMap::fit(640.0, 480.0);
+        for height in [160, 480] {
+            let img = Image::new(5, 115, height, vec![0; 115 * height as usize * 4]);
+            for (hover, down, enabled, y) in [
+                (false, false, true, 0.0), (true, true, true, 40.0),
+                (true, false, true, 80.0), (true, true, false, 120.0),
+            ] {
+                let mut state = UiState::default();
+                let mut out = DrawList::default();
+                let input = Input { pointer: hover.then_some([20.0, 20.0]), down, ..Default::default() };
+                let mut ui = Ui::new(&input, &mut state, &mut out, &fonts, map, Skin::Classic);
+                ui.button_art("go", rect, "Ready", ButtonStyle::Hotspot, enabled, PRESS_SOUND, Some(&img));
+                ui.finish();
+                assert_eq!(out.over.len(), 1);
+                assert_eq!(out.over[0].src, [0.0, y, 115.0, 40.0]);
+                assert_eq!(out.over[0].dst, rect);
+            }
+        }
+    }
+
+    #[test]
+    fn ignition_turns_on_press_and_activates_on_release_inside() {
+        let mut state = UiState::default();
+        let fonts = Fonts::default();
+        let img = Image::new(8, 50, 200, vec![0; 50 * 200 * 4]);
+        for (x, pressed, down, row, activate) in [
+            (80.0, false, false, 2, false),
+            (80.0, true, true, 1, false),
+            (80.0, false, true, 1, false),
+            (150.0, false, false, 0, false),
+            (80.0, true, true, 1, false),
+            (80.0, false, false, 1, true),
+        ] {
+            let input = Input { pointer: Some([x, 430.0]), pressed, down, ..Default::default() };
+            let mut out = DrawList::default();
+            let mut ui = Ui::new(&input, &mut state, &mut out, &fonts, StageMap::fit(640.0, 480.0), Skin::Classic);
+            assert_eq!(ui.button_art("key", [62.0, 405.0, 50.0, 50.0], "", ButtonStyle::Ignition, true, PRESS_SOUND, Some(&img)), activate);
+            ui.finish();
+            assert_eq!(out.over[0].src[1], row as f32 * 50.0);
+        }
+    }
+
+    #[test]
+    fn go_keeps_the_sweep_phase_when_hovered() {
+        let fonts = Fonts::default();
+        let map = StageMap::fit(640.0, 480.0);
+        let img = Image::new(5, 115, 480, vec![0; 115 * 480 * 4]);
+        for step in 0..8 {
+            for hover in [false, true] {
+                let mut state = UiState::default();
+                let mut out = DrawList::default();
+                let input = Input { now_ms: step as f64 * 240.0, pointer: hover.then_some([20.0, 20.0]), ..Default::default() };
+                let mut ui = Ui::new(&input, &mut state, &mut out, &fonts, map, Skin::Classic);
+                ui.button_art("go", [10.0, 10.0, 115.0, 40.0], "GO", ButtonStyle::AnimatedGo, true, PRESS_SOUND, Some(&img));
+                ui.finish();
+                let first = if hover { 8 } else { 4 };
+                assert_eq!(out.over[0].src[1], ((first + step % 4) * 40) as f32);
+            }
+        }
+    }
+
+    #[test]
+    fn the_track_list_reveals_a_late_selection_and_loads_only_visible_icons() {
+        let fonts = Fonts::default();
+        let mut state = UiState::default();
+        let mut out = DrawList::default();
+        let input = Input::default();
+        let mut ui = Ui::new(&input, &mut state, &mut out, &fonts, StageMap::fit(640.0, 480.0), Skin::Classic);
+        let rows = vec![vec!["Track".to_string()]; 30];
+        let mut seen = Vec::new();
+        ui.list_rows(FontKind::Px(12), "tracks", [42.0, 141.0, 274.0, 189.0], &rows, &[], Some(22), true, true,
+            Some(&mut |k| { seen.push(k); None }));
+        ui.finish();
+        assert_eq!(seen, [16, 17, 18, 19, 20, 21, 22, 23]);
+        let last = out.over.iter().find(|q| q.dst == [43.0, 316.0, 32.0, 24.0]).unwrap();
+        assert_eq!(last.clip, Some([42.0, 141.0, 264.0, 189.0]));
+        assert!(out.over.iter().any(|q| q.dst == [311.0, 141.0, 4.0, 189.0]));
+    }
+
+    #[test]
+    fn menu_hover_and_focus_are_silent_but_press_plays_once() {
+        let fonts = Fonts::default();
+        for skin in [Skin::Classic, Skin::Modern] {
+            let mut state = UiState::default();
+            for (keyboard, pressed) in [(false, false), (true, false), (false, true)] {
+                state.keyboard = keyboard;
+                state.focus = Some(Id::of("test"));
+                let input = Input { pointer: (!keyboard).then_some([15.0, 15.0]), pressed, ..Default::default() };
+                let mut out = DrawList::default();
+                let mut ui = Ui::new(&input, &mut state, &mut out, &fonts, StageMap::fit(640.0, 480.0), skin);
+                ui.button("test", [10.0, 10.0, 40.0, 20.0], "Test", ButtonStyle::Normal, true);
+                ui.finish();
+                assert_eq!(state.sounds, if pressed { vec![(PRESS_SOUND, 0.6)] } else { vec![] });
+            }
+        }
+    }
+
+    #[test]
+    fn opening_the_filter_keeps_focus_for_immediate_typing() {
+        let fonts = Fonts::default();
+        let mut state = UiState::default();
+        let mut out = DrawList::default();
+        let map = StageMap::fit(640.0, 480.0);
+        let rect = [42.0, 98.0, 152.0, 22.0];
+        let click = Input { pointer: Some([180.0, 130.0]), pressed: true, ..Default::default() };
+        let mut ui = Ui::new(&click, &mut state, &mut out, &fonts, map, Skin::Classic);
+        assert!(ui.button("search", [171.0, 124.0, 22.0, 17.0], "", ButtonStyle::Hotspot, true));
+        ui.begin_text("filter", rect, "");
+        ui.finish();
+        let mut value = String::new();
+        for (letter, expected) in [("M", "M"), ("u", "Mu")] {
+            let input = Input { text: letter.into(), ..Default::default() };
+            let mut ui = Ui::new(&input, &mut state, &mut out, &fonts, map, Skin::Classic);
+            ui.text_field("filter", rect, &mut value, 40);
+            assert_eq!(ui.editing_text("filter"), Some(expected));
+            ui.finish();
+        }
     }
 
     #[test]
