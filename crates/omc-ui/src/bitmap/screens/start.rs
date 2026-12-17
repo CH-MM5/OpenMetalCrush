@@ -23,7 +23,7 @@ impl Screen for Start {
         let out = frame(ui, ctx, &FrameSpec { title: &title, plain_title: true, backdrop: Some("START"), bar: Bar::Start, ..Default::default() });
         if out.art {
             let help = ctx.art.ui_image("HELPBTN");
-            let style = if help.is_some() { ButtonStyle::Hotspot } else { ButtonStyle::Normal };
+            let style = if help.is_some() { ButtonStyle::ReleaseHotspot } else { ButtonStyle::Normal };
             if ui.button_art("start.help", [522.0, 13.0, 20.0, 20.0], "?", style, true, PRESS_SOUND, help.as_ref()) {
                 self.joke = true;
                 self.details = true;

@@ -81,7 +81,18 @@ impl ArtCache {
 
 impl Art for ArtCache {
     fn ui_image(&mut self, name: &str) -> Option<Image> {
-        self.image(format!("ui:{}", name.to_uppercase()), |v| ui_art::ui_image(v, name))
+        self.image(format!("ui:{}", name.to_uppercase()), |v| {
+            let image = ui_art::ui_image(v, name);
+            // Prefer custom POD strips, with built-in art for the extra window controls.
+            let bundled: &[u8] = match name {
+                "MAXBTN" => include_bytes!("../../../assets/ui/MAXBTN.png"),
+                "RESTBTN" => include_bytes!("../../../assets/ui/RESTBTN.png"),
+                "GEARBTN" => include_bytes!("../../../assets/ui/GEARBTN.png"),
+                _ => return image,
+            };
+            image.filter(|i| i.width == 20 && i.height >= 80)
+                .or_else(|| omc_assets::image::decode_png_rgba(bundled).ok())
+        })
     }
     fn track_picture(&mut self, stem: &str) -> Option<Image> {
         self.image(format!("track:{}", stem.to_uppercase()), |v| ui_art::track_picture(v, stem))

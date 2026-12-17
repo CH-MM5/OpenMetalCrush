@@ -233,7 +233,7 @@ pub struct UiState {
     scroll: HashMap<Id, f32>,
     last_click: Option<(Id, f64, usize)>,
     drag: Option<Id>,
-    ignition: Option<Id>,
+    held_button: Option<Id>,
     /// Where the pointer was on the last frame of a `drag_area` drag.
     drag_at: Option<[f32; 2]>,
     /// The focus ring is drawn once the keyboard or a pad moves it (`pad-nav`).
@@ -310,7 +310,7 @@ pub enum ButtonStyle {
     /// Invisible over the art's own button (`.stage-hotspot`).
     Hotspot,
     AnimatedGo,
-    Ignition,
+    ReleaseHotspot,
     ToggleArt { selected: bool },
     /// Text only, as a link (the manual's contents).
     Link { current: bool },
@@ -896,14 +896,14 @@ impl<'a> Ui<'a> {
         let focused = enabled && self.focusable(id, r);
         let hover = enabled && self.hovered(hit);
         let clicked = enabled && self.click_in(hit);
-        // Hold the key turned until release. Dragging off the switch cancels activation.
-        let ignition = style == ButtonStyle::Ignition;
-        if ignition && clicked && self.input.down {
-            self.state.ignition = Some(id);
+        // Corner buttons and ignition switches activate only on release over the original control.
+        let on_release = style == ButtonStyle::ReleaseHotspot;
+        if on_release && clicked && self.input.down {
+            self.state.held_button = Some(id);
         }
-        let held = ignition && self.state.ignition == Some(id);
+        let held = on_release && self.state.held_button == Some(id);
         let released = held && !self.input.down;
-        if released { self.state.ignition = None; }
+        if released { self.state.held_button = None; }
         let pressed = (clicked && !held) || (released && hover) || (enabled && self.accepted(id));
         if pressed && sound != "none" {
             self.state.sounds.push((sound, 0.6));
@@ -926,12 +926,12 @@ impl<'a> Ui<'a> {
                     self.round_box([r[0] + 5.0, r[1] + 5.0, 15.0, 15.0], 7.5, 1.0, c, c, WHITE, None);
                 }
             }
-            ButtonStyle::Hotspot | ButtonStyle::AnimatedGo | ButtonStyle::Ignition if sheet.is_some() => {
+            ButtonStyle::Hotspot | ButtonStyle::AnimatedGo | ButtonStyle::ReleaseHotspot if sheet.is_some() => {
                 let img = sheet.unwrap();
                 let lit = hover || (focused && self.state.keyboard);
                 let frame = if !enabled {
                     3
-                } else if pressed || (hover && self.input.down && (!ignition || held)) {
+                } else if (pressed && !released) || (hover && self.input.down && (!on_release || held)) {
                     1
                 } else if style == ButtonStyle::AnimatedGo && img.height as f32 >= height * 12.0 {
                     // Both sweeps use the same clock so hovering preserves the stripe's position.
@@ -940,7 +940,7 @@ impl<'a> Ui<'a> {
                 } else if lit { 2 } else { 0 };
                 self.image(img, [0.0, height * frame as f32, img.width as f32, height], r, false);
             }
-            ButtonStyle::Hotspot | ButtonStyle::AnimatedGo | ButtonStyle::Ignition => {
+            ButtonStyle::Hotspot | ButtonStyle::AnimatedGo | ButtonStyle::ReleaseHotspot => {
                 // `.stage-hotspot`: 16 px corners; disabled, darkened with a grey 2 px ring inside.
                 if !enabled {
                     self.round_box(r, 16.0, 2.0, [0, 0, 0, 153], [0, 0, 0, 153], [120, 120, 120, 179], None);
@@ -1943,6 +1943,31 @@ mod tests {
     }
 
     #[test]
+    fn corner_buttons_hover_blue_and_activate_only_on_release_inside() {
+        let mut state = UiState::default();
+        let fonts = Fonts::default();
+        let img = Image::new(8, 20, 80, vec![0; 20 * 80 * 4]);
+        for (x, pressed, down, row, activate) in [
+            (576.0, false, false, 2, false),
+            (576.0, true, true, 1, false),
+            (576.0, false, true, 1, false),
+            (598.0, false, false, 0, false),
+            (576.0, true, true, 1, false),
+            (576.0, false, false, 2, true),
+            (576.0, false, false, 2, false),
+        ] {
+            let input = Input { pointer: Some([x, 23.0]), pressed, down, ..Default::default() };
+            let mut out = DrawList::default();
+            let mut ui = Ui::new(&input, &mut state, &mut out, &fonts, StageMap::fit(640.0, 480.0), Skin::Classic);
+            let hit = ui.button_art("frame.window", ui.window_rect(), "", ButtonStyle::ReleaseHotspot, true, PRESS_SOUND, Some(&img));
+            assert_eq!(hit, activate);
+            ui.finish();
+            assert_eq!(out.over[0].src[1], row as f32 * 20.0);
+            assert_eq!(std::mem::take(&mut state.sounds).len(), usize::from(activate));
+        }
+    }
+
+    #[test]
     fn ignition_turns_on_press_and_activates_on_release_inside() {
         let mut state = UiState::default();
         let fonts = Fonts::default();
@@ -1953,12 +1978,12 @@ mod tests {
             (80.0, false, true, 1, false),
             (150.0, false, false, 0, false),
             (80.0, true, true, 1, false),
-            (80.0, false, false, 1, true),
+            (80.0, false, false, 2, true),
         ] {
             let input = Input { pointer: Some([x, 430.0]), pressed, down, ..Default::default() };
             let mut out = DrawList::default();
             let mut ui = Ui::new(&input, &mut state, &mut out, &fonts, StageMap::fit(640.0, 480.0), Skin::Classic);
-            assert_eq!(ui.button_art("key", [62.0, 405.0, 50.0, 50.0], "", ButtonStyle::Ignition, true, PRESS_SOUND, Some(&img)), activate);
+            assert_eq!(ui.button_art("key", [62.0, 405.0, 50.0, 50.0], "", ButtonStyle::ReleaseHotspot, true, PRESS_SOUND, Some(&img)), activate);
             ui.finish();
             assert_eq!(out.over[0].src[1], row as f32 * 50.0);
         }

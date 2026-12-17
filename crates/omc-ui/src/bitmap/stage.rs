@@ -222,7 +222,7 @@ pub fn frame(ui: &mut Ui, ctx: &mut MenuContext, spec: &FrameSpec) -> FrameOut {
             }.and_then(|name| ctx.art.ui_image(name))
         } else { None };
         let style = if art && ignition.is_some() {
-            ButtonStyle::Ignition
+            ButtonStyle::ReleaseHotspot
         } else if art && matches!(*button, "go" | "startDriver") {
             ButtonStyle::AnimatedGo
         } else if art {
@@ -257,26 +257,30 @@ pub fn frame(ui: &mut Ui, ctx: &mut MenuContext, spec: &FrameSpec) -> FrameOut {
     // The X that quits the game at the corner of every screen, Options left of it (OMC only, user 2026-11-30 and
     // 2026-12-03): `ui.quit` makes the menus ask whether to quit.
     let exit = art.then(|| ctx.art.ui_image("EXITBTN")).flatten();
-    let style = if exit.is_some() { ButtonStyle::Hotspot } else { ButtonStyle::Close };
+    let style = if exit.is_some() { ButtonStyle::ReleaseHotspot } else { ButtonStyle::Close };
     if ui.button_art("frame.quit", ui.quit_rect(), "X", style, true, super::ui::PRESS_SOUND, exit.as_ref()) {
         ui.quit = true;
     }
     if art {
         if let Some(img) = ctx.art.ui_image("MINIMIZE") {
-            if ui.button_art("frame.minimize", [588.0, 13.0, 20.0, 20.0], &ctx.tr("Minimize"), ButtonStyle::Hotspot, true, super::ui::PRESS_SOUND, Some(&img)) {
+            if ui.button_art("frame.minimize", [588.0, 13.0, 20.0, 20.0], &ctx.tr("Minimize"), ButtonStyle::ReleaseHotspot, true, super::ui::PRESS_SOUND, Some(&img)) {
                 ctx.actions.push(MenuAction::Minimize);
             }
         }
     }
     // Between Options and the X on every screen (OMC only, user 2026-12-14): full screen or windowed, as F11.
     let window_label = ctx.tr(if ctx.fullscreen { "Windowed" } else { "Fullscreen" });
-    if ui.button("frame.window", ui.window_rect(), &window_label, ButtonStyle::Window { fullscreen: ctx.fullscreen }, true) {
+    let window = art.then(|| ctx.art.ui_image(if ctx.fullscreen { "RESTBTN" } else { "MAXBTN" })).flatten();
+    let style = if window.is_some() { ButtonStyle::ReleaseHotspot } else { ButtonStyle::Window { fullscreen: ctx.fullscreen } };
+    if ui.button_art("frame.window", ui.window_rect(), &window_label, style, true, super::ui::PRESS_SOUND, window.as_ref()) {
         ctx.actions.push(MenuAction::ToggleFullscreen);
     }
     // Options is the gear left of the window button, and POD Manager takes Options' old place (OMC only, user
     // 2026-12-14).
     let options = ctx.tr("Options");
-    if spec.options && ui.button("frame.options", ui.gear_rect(), &options, ButtonStyle::Gear, true) {
+    let gear = (art && spec.options).then(|| ctx.art.ui_image("GEARBTN")).flatten();
+    let style = if gear.is_some() { ButtonStyle::ReleaseHotspot } else { ButtonStyle::Gear };
+    if spec.options && ui.button_art("frame.options", ui.gear_rect(), &options, style, true, super::ui::PRESS_SOUND, gear.as_ref()) {
         ctx.actions.push(MenuAction::OpenOptions);
     }
     let pods = ctx.tr("POD Manager");
