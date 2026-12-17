@@ -1,5 +1,22 @@
 # Changelog
 
+## Unreleased
+
+### Classic menus
+
+- **Races** now shows track icons and keeps the selected track in view. Click either funnel to show a filter
+  above its column. You can type immediately after opening the name filter. Hiding a filter pauses it without
+  clearing it. Both filters remember their values and visibility when you restart the game.
+- **Multiplayer** shows a single Ready button with transparent corners. Chat uses black for regular messages,
+  red with a green exclamation badge for high priority, and blue for private messages. The priority checkbox
+  has separate check and uncheck sounds. Room controls have a solid background for readability.
+- **Garage** lets you click the tire and suspension labels as well as the buttons. Selections show a wheel nut
+  and play an air wrench sound. The transfer gear slider and readout are bright green.
+- **Classic menus** use the original button states and animated highlights. Hovering is silent. Driver Check-in
+  and Races controls fit their artwork more closely. Black fields use white text that turns yellow on hover or focus.
+- **Window controls** now match the original close button and activate on release. Drag off a button before
+  releasing to cancel. The new artwork is included with the game.
+
 ## v0.8.0
 
 - The main menu’s **Web Page** button now opens [mtm2.com](https://mtm2.com/) in your default browser, matching OpenMTM2.
