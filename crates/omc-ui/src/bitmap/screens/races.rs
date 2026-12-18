@@ -554,9 +554,12 @@ impl Screen for Races {
         match &picture {
             Some(img) => {
                 ui.picture(img, preview_r);
-                // The track's place (the SIT's Race Track Locale), left of Zoom in the picture's bottom corner.
                 let locale = track.locale.trim();
-                if !locale.is_empty() {
+                if art && !locale.is_empty() {
+                    let side = [607.0, preview_r[1], 21.0, preview_r[3]];
+                    ui.round_box(side, 3.0, 0.0, [0, 0, 0, 191], [0, 0, 0, 191], [0; 4], None);
+                    ui.vertical_label(FontKind::PxBold(13), [side[0], side[1] + 4.0, side[2], side[3] - 8.0], locale, colors::WHITE);
+                } else if !locale.is_empty() {
                     let right = zoom_r.map(|z| z[0] - 6.0).unwrap_or(preview_r[0] + preview_r[2] - 4.0);
                     let w = (ui.text_width(FontKind::Bold, locale) + 12.0).min(right - preview_r[0] - 4.0);
                     let h = lh + 2.0;

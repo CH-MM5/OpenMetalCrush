@@ -1586,7 +1586,7 @@ fn result_rows(view: &omc_sim::session::RaceView, built: &Built, catalog: &Catal
 
 /// The menus' frame as the renderer's 2D layer.
 fn to_layer(d: &DrawList) -> Layer2d {
-    let q = |x: &omc_ui::bitmap::draw::Quad| Sprite { image: x.image, src: x.src, dst: x.dst, color: x.color, smooth: x.smooth, clip: x.clip };
+    let q = |x: &omc_ui::bitmap::draw::Quad| Sprite { rotate_ccw: x.rotate_ccw, image: x.image, src: x.src, dst: x.dst, color: x.color, smooth: x.smooth, clip: x.clip };
     Layer2d {
         images: d.images.iter().map(|i| SpriteImage { id: i.id, width: i.width, height: i.height, rgba: i.rgba.clone() }).collect(),
         under: d.under.iter().map(q).collect(),
@@ -1775,7 +1775,7 @@ mod tests {
 
     #[test]
     fn idle_menus_draw_only_a_new_picture() {
-        let quad = omc_ui::bitmap::draw::Quad { image: 1, src: [0.0; 4], dst: [0.0, 0.0, 10.0, 10.0], color: [255; 4], smooth: false, clip: None };
+        let quad = omc_ui::bitmap::draw::Quad { rotate_ccw: false, image: 1, src: [0.0; 4], dst: [0.0, 0.0, 10.0, 10.0], color: [255; 4], smooth: false, clip: None };
         let image = Image::new(1, 1, 1, vec![0; 4]);
         let list = |dst_x: f32, img: &Image| {
             let mut d = DrawList::default();

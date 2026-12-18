@@ -598,7 +598,7 @@ impl<'a> Ui<'a> {
     /// A flat rectangle in stage pixels.
     pub fn fill(&mut self, r: Rect, color: [u8; 4]) {
         let dst = self.map.to_window(r);
-        self.push(Quad { image: SOLID, src: [0.0, 0.0, 1.0, 1.0], dst, color, smooth: false, clip: None });
+        self.push(Quad { rotate_ccw: false, image: SOLID, src: [0.0, 0.0, 1.0, 1.0], dst, color, smooth: false, clip: None });
     }
 
     /// A one-pixel frame.
@@ -614,7 +614,7 @@ impl<'a> Ui<'a> {
     pub fn image(&mut self, img: &Image, src: Rect, dst: Rect, smooth: bool) {
         self.out.use_image(img);
         let d = self.map.to_window(dst);
-        self.push(Quad { image: img.id, src, dst: d, color: WHITE, smooth, clip: None });
+        self.push(Quad { rotate_ccw: false, image: img.id, src, dst: d, color: WHITE, smooth, clip: None });
     }
 
     /// The whole image in `dst`.
@@ -657,7 +657,7 @@ impl<'a> Ui<'a> {
         let look = BoxLook { radius: radius * s, border: (border * s).max(if border > 0.0 { 1.0 } else { 0.0 }), top, bottom, edge, highlight: (highlight.unwrap_or([0; 4]), if highlight.is_some() { s.max(1.0) } else { 0.0 }) };
         let img = rounded_box((x1 - x0) as u32, (y1 - y0) as u32, &look);
         self.out.use_image(&img);
-        self.push(Quad { image: img.id, src: [0.0, 0.0, img.width as f32, img.height as f32], dst: [x0, y0, x1 - x0, y1 - y0], color: WHITE, smooth: false, clip: None });
+        self.push(Quad { rotate_ccw: false, image: img.id, src: [0.0, 0.0, img.width as f32, img.height as f32], dst: [x0, y0, x1 - x0, y1 - y0], color: WHITE, smooth: false, clip: None });
     }
 
     /// Where a top-corner button goes (`.stage-utility`, `.stage-back`, `.stage-event`): its right edge `right`
@@ -774,7 +774,7 @@ impl<'a> Ui<'a> {
             }
             let Some(g) = font.glyph(ch) else { continue };
             let dst = [self.map.offset[0] + cx * self.map.scale, self.map.offset[1] + y * self.map.scale, g.w as f32 * s, g.h as f32 * s];
-            quads.push(Quad { image: sheet.id, src: [g.x as f32, g.y as f32, g.w as f32, g.h as f32], dst, color, smooth, clip });
+            quads.push(Quad { rotate_ccw: false, image: sheet.id, src: [g.x as f32, g.y as f32, g.w as f32, g.h as f32], dst, color, smooth, clip });
             cx += (g.w + gap) as f32 * k_scale;
         }
         self.out.use_image(&sheet);
@@ -818,6 +818,18 @@ impl<'a> Ui<'a> {
     /// Text in a box: aligned across it, centred down it, cut with "..." when too long.
     pub fn text_in(&mut self, k: FontKind, r: Rect, text: &str, color: [u8; 4], align: Align) {
         self.text_in_with(k, r, text, color, align, None);
+    }
+
+    /// Lay out and ellipsize a single line horizontally, then turn it bottom-to-top.
+    pub fn vertical_label(&mut self, k: FontKind, r: Rect, text: &str, color: [u8; 4]) {
+        let [left, top, _, height] = self.map.to_window(r);
+        let start = self.out.over.len();
+        self.text_in(k, [r[0], r[1], r[3], r[2]], text, color, Align::Centre);
+        for glyph in &mut self.out.over[start..] {
+            let [x, y, w, h] = glyph.dst;
+            glyph.dst = [left + (y - top), top + height - (x - left) - w, h, w];
+            glyph.rotate_ccw = true;
+        }
     }
 
     fn text_in_with(&mut self, k: FontKind, r: Rect, text: &str, color: [u8; 4], align: Align, shadow: Option<Shadow>) {
@@ -1372,7 +1384,7 @@ impl<'a> Ui<'a> {
                 let was_under = std::mem::replace(&mut self.under, false);
                 let mut q = Vec::new();
                 let map = self.map;
-                let fill = |q: &mut Vec<Quad>, rr: Rect, c: [u8; 4]| q.push(Quad { image: SOLID, src: [0.0, 0.0, 1.0, 1.0], dst: map.to_window(rr), color: c, smooth: false, clip: None });
+                let fill = |q: &mut Vec<Quad>, rr: Rect, c: [u8; 4]| q.push(Quad { rotate_ccw: false, image: SOLID, src: [0.0, 0.0, 1.0, 1.0], dst: map.to_window(rr), color: c, smooth: false, clip: None });
                 fill(&mut q, list, if self.skin_is_classic() { [0, 0, 0, 255] } else { [0x10, 0x14, 0x1c, 250] });
                 fill(&mut q, [list[0], list[1], list[2], 1.0], GOLD);
                 fill(&mut q, [list[0], list[1] + list[3] - 1.0, list[2], 1.0], GOLD);
@@ -1564,7 +1576,7 @@ impl<'a> Ui<'a> {
                 // The open list, drawn over everything.
                 let mut q = Vec::new();
                 let map = self.map;
-                let fill = |q: &mut Vec<Quad>, rr: Rect, c: [u8; 4]| q.push(Quad { image: SOLID, src: [0.0, 0.0, 1.0, 1.0], dst: map.to_window(rr), color: c, smooth: false, clip: None });
+                let fill = |q: &mut Vec<Quad>, rr: Rect, c: [u8; 4]| q.push(Quad { rotate_ccw: false, image: SOLID, src: [0.0, 0.0, 1.0, 1.0], dst: map.to_window(rr), color: c, smooth: false, clip: None });
                 fill(&mut q, list, if self.skin_is_classic() { [0, 0, 0, 255] } else { [0x10, 0x14, 0x1c, 250] });
                 fill(&mut q, [list[0], list[1], list[2], 1.0], GOLD);
                 fill(&mut q, [list[0], list[1] + list[3] - 1.0, list[2], 1.0], GOLD);
@@ -1915,6 +1927,28 @@ impl UiState {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn vertical_label_reads_upwards_in_a_letterboxed_window() {
+        let glyph = crate::bitmap::font::Glyph { x: 0, y: 0, w: 5, h: 9 };
+        let font = Font::new(1, 5, 9, 9, [('A' as u32, glyph)], &[255; 45]);
+        let fonts = Fonts { body: Some(font), ..Default::default() };
+        let (mut state, mut out, input) = (UiState::default(), DrawList::default(), Input::default());
+        let map = StageMap::fit(1280.0, 720.0);
+        let rect = [607.0, 127.0, 21.0, 200.0];
+        let [x, y, w, h] = map.to_window(rect);
+        let mut ui = Ui::new(&input, &mut state, &mut out, &fonts, map, Skin::Classic);
+        ui.vertical_label(FontKind::Bold, rect, "AA", WHITE);
+        ui.finish();
+        let letters: Vec<_> = out.over.iter().filter(|q| q.color == WHITE).collect();
+        assert_eq!(letters.len(), 2);
+        assert!(letters[0].dst[1] > letters[1].dst[1]);
+        for q in letters {
+            let [l, t, width, height] = q.dst;
+            assert!(q.rotate_ccw && width > height);
+            assert!(l >= x && t >= y && l + width <= x + w && t + height <= y + h);
+        }
+    }
 
     #[test]
     fn the_stage_fits_the_window() {
