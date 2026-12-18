@@ -301,8 +301,8 @@ impl NetGame {
     }
     pub fn priority_chat(&mut self, text: &str, to: Option<u32>) {
         match self {
-            // Rooms relay plain text, so older clients see the priority marker.
-            NetGame::Rooms(s) => s.chat(&format!("[!] {text}"), to),
+            // Room protocol v1 carries plain text and recipients only.
+            NetGame::Rooms(s) => s.chat(text, to),
             NetGame::Classic(s) => s.chat_priority(text, to, true),
         }
     }
@@ -512,7 +512,7 @@ impl NetGame {
 fn room_event(e: SessionEvent) -> Option<GameEvent> {
     Some(match e {
         SessionEvent::Change(_) => GameEvent::Change,
-        SessionEvent::Chat(c) => GameEvent::Chat(GameChat { from: c.from, name: c.name, priority: c.text.starts_with("[!] "), text: c.text.strip_prefix("[!] ").unwrap_or(&c.text).to_owned(), private: c.private, team: c.team, quick: false, own: c.own }),
+        SessionEvent::Chat(c) => GameEvent::Chat(GameChat { from: c.from, name: c.name, priority: false, text: c.text, private: c.private, team: c.team, quick: false, own: c.own }),
         SessionEvent::Notice(n) => GameEvent::Notice { code: n.code, text: n.text, name: n.name },
         SessionEvent::Start(s) => GameEvent::Start(GameStart {
             sit: s.sit,
@@ -640,6 +640,16 @@ pub fn race_out(e: &NetEvent) -> Option<RaceOut> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn room_chat_keeps_literal_prefixes() {
+        let event = SessionEvent::Chat(crate::room_session::ChatEvent {
+            from: 2, name: "Ben".into(), text: "[!] hello".into(), private: true, team: false, own: false,
+        });
+        let Some(GameEvent::Chat(line)) = room_event(event) else { panic!("expected chat") };
+        assert_eq!(line.text, "[!] hello");
+        assert!(line.private && !line.priority);
+    }
 
     #[test]
     fn a_classic_state_reads_as_net_race_s_and_goes_back_as_the_game_s() {
