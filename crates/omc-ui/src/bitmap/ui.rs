@@ -1736,6 +1736,7 @@ impl<'a> Ui<'a> {
     pub fn list_rows(&mut self, font: FontKind, key: &str, r: Rect, rows: &[Vec<String>], cols: &[f32], selected: Option<usize>,
         enabled: bool, reveal: bool, mut icon: Option<&mut dyn FnMut(usize) -> Option<Image>>) -> ListEvent {
         let illustrated = icon.is_some();
+        let standings = illustrated && matches!(key, "results.table" | "hall.table");
         let id = Id::of(key);
         let mut ev = ListEvent::default();
         let focused = enabled && self.focusable(id, r);
@@ -1831,7 +1832,7 @@ impl<'a> Ui<'a> {
             let start = self.out.over.len();
             let rr = [r[0], r[1] + vis as f32 * row_h, body[2], row_h];
             if illustrated && Some(k) == selected {
-                self.fill(rr, [0, 0, 0, 255]);
+                self.fill(rr, if standings { [0, 0, 255, 255] } else { [0, 0, 0, 255] });
             } else if Some(k) == selected {
                 self.fill(rr, [0xf2, 0xc1, 0x4e, 70]);
                 self.frame_rect(rr, [0xf2, 0xc1, 0x4e, 160]);
@@ -1840,17 +1841,18 @@ impl<'a> Ui<'a> {
             }
             let mut x = rr[0] + 3.0;
             if let Some(load) = icon.as_mut() {
-                let dst = [rr[0] + 1.0, rr[1], 32.0, 24.0];
+                let dst = [rr[0] + 1.0, rr[1], if standings { 40.0 } else { 32.0 }, 24.0];
                 if let Some(img) = load(k) {
                     self.picture(&img, dst);
                 } else {
                     self.fill(dst, [90, 90, 90, 255]);
-                    self.text_in(font, dst, "?", WHITE, Align::Centre);
+                    let fallback = if standings { rows[k][0].as_str() } else { "?" };
+                    self.text_in(font, dst, fallback, WHITE, Align::Centre);
                 }
-                x = rr[0] + 38.0;
+                x = rr[0] + if standings { cols[0] } else { 38.0 };
             }
             let last = rows[k].len().saturating_sub(1);
-            for (c, cell) in rows[k].iter().enumerate() {
+            for (c, cell) in rows[k].iter().enumerate().skip(usize::from(standings)) {
                 let w = if c == last { rr[0] + rr[2] - x - if illustrated { 1.0 } else { 8.0 } } else { cols.get(c).copied().unwrap_or(80.0) };
                 let color = if Some(k) == selected { WHITE } else if illustrated { [0, 0, 0, 255] } else { TEXT };
                 self.text_in(font, [x, rr[1], w, rr[3]], cell, color, Align::Left);

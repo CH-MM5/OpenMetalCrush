@@ -217,13 +217,13 @@ pub fn frame(ui: &mut Ui, ctx: &mut MenuContext, spec: &FrameSpec) -> FrameOut {
                 _ if ignition.is_some() => Some("SMREDBTN"),
                 "driver" => Some("DRVRGBTN"), "races" => Some("RACESBTN"), "garage" => Some("GARAGBTN"),
                 "multi" => Some("MULTIBTN"), "go" => Some("GOBTN"), "continue" | "aboutContinue" => Some("CONTBTN"),
-                "hall" => Some("HALLBTN"), "replay" => Some("REPLYBTN"), "startDriver" => Some("ODRIVBTN"),
+                "hall" => Some("HALLGBTN"), "replay" => Some("REPLYBTN"), "startDriver" => Some("ODRIVBTN"),
                 _ => None,
-            }.and_then(|name| ctx.art.ui_image(name))
+            }.and_then(|name| ctx.art.ui_image(name)).or_else(|| (*button == "hall").then(|| ctx.art.ui_image("HALLBTN")).flatten())
         } else { None };
         let style = if art && ignition.is_some() {
             ButtonStyle::ReleaseHotspot
-        } else if art && matches!(*button, "go" | "startDriver") {
+        } else if art && matches!(*button, "go" | "startDriver" | "hall") {
             ButtonStyle::AnimatedGo
         } else if art {
             ButtonStyle::Hotspot
