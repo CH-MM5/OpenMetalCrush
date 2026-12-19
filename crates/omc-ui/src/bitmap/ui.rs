@@ -172,6 +172,8 @@ pub enum Key {
 #[derive(Debug, Clone, Default)]
 pub struct Input {
     pub pointer: Option<[f32; 2]>,
+    /// Press, motion while held, and release since the last frame. None means outside the window.
+    pub drag_path: Vec<Option<[f32; 2]>>,
     /// The primary button went down this frame.
     pub pressed: bool,
     pub down: bool,
@@ -238,8 +240,7 @@ pub struct UiState {
     scroll: HashMap<Id, f32>,
     last_click: Option<(Id, f64, usize)>,
     drag: Option<Id>,
-    held_button: Option<Id>,
-    pressed_bounds: Option<Rect>,
+    held_button: Option<(Id, Rect)>,
     /// Where the pointer was on the last frame of a `drag_area` drag.
     drag_at: Option<[f32; 2]>,
     /// The focus ring is drawn once the keyboard or a pad moves it (`pad-nav`).
@@ -270,6 +271,13 @@ pub struct StageMap {
     /// Window pixels per CSS pixel of the page (the display's scale factor): what the page's own, unscaled boxes
     /// (the dialogs) measure in.
     pub css_px: f32,
+}
+
+impl Input {
+    fn stayed_inside(&self, map: StageMap, bounds: Rect) -> bool {
+        let within = |p: &Option<[f32; 2]>| p.is_some_and(|pos| inside(bounds, map.to_stage(pos)));
+        if self.drag_path.is_empty() { within(&self.pointer) } else { self.drag_path.iter().all(within) }
+    }
 }
 
 impl StageMap {
@@ -316,7 +324,6 @@ pub enum ButtonStyle {
     /// Invisible over the art's own button (`.stage-hotspot`).
     Hotspot,
     AnimatedGo,
-    ReleaseHotspot,
     ToggleArt { selected: bool },
     /// Text only, as a link (the manual's contents).
     Link { current: bool },
@@ -329,7 +336,7 @@ pub enum ButtonStyle {
     /// or its restore pair while `fullscreen`; the `Close` X's look otherwise.
     Window { fullscreen: bool },
     /// The gear that opens Options (OMC only, user 2026-12-14), drawn as the `Window` box is.
-    Gear,
+    Options,
     /// The modern stage's Computer Opponents (`.stage-modern .stage-panel-opponents .opponents-button`).
     Opponents,
 }
@@ -401,11 +408,13 @@ pub struct Ui<'a> {
     dropdown_step: Option<(Id, Dir)>,
     blurred_text: Option<(Id, String)>,
     consumed_click: bool,
+    released_button: Option<Id>,
     /// The edit B put back this frame.
     cancelled: Option<Edit>,
 }
 
 const FOCUS_RING: [u8; 4] = [0xf2, 0xc1, 0x4e, 255];
+const CANCEL_SOUND: &str = "SILVRON";
 pub const IGNITION_SOUND: &str = "ROUNDON";
 /// An ordinary button's press (`audio/menu-sounds.js`).
 pub const PRESS_SOUND: &str = "CONOPTUP";
@@ -431,12 +440,15 @@ impl<'a> Ui<'a> {
         if input.pressed || input.pointer.is_some() && input.wheel != 0.0 {
             state.keyboard = false;
         }
-        if !input.down || input.pressed {
-            state.pressed_bounds = None;
-        } else if let (Some(bounds), Some(p)) = (state.pressed_bounds, pointer) {
-            if !inside(bounds, p) {
-                state.sounds.push(("MOUSEON", 0.35));
-                state.pressed_bounds = None;
+        // Leaving the original hit area cancels the gesture, even if the pointer returns.
+        let mut released_button = None;
+        if let Some((id, bounds)) = state.held_button {
+            if !input.stayed_inside(map, bounds) {
+                state.sounds.push((CANCEL_SOUND, 0.6));
+                state.held_button = None;
+            } else if !input.down || input.pressed {
+                if !input.pressed { released_button = Some(id); }
+                state.held_button = None;
             }
         }
         let mut ui = Ui {
@@ -461,6 +473,7 @@ impl<'a> Ui<'a> {
             dropdown_step: None,
             blurred_text: None,
             consumed_click: false,
+            released_button,
             cancelled: None,
         };
         if let Some(id) = ui.state.want_focus.take() {
@@ -564,11 +577,30 @@ impl<'a> Ui<'a> {
         if self.blocked || self.consumed_click || !self.input.pressed || self.state.edit_blocks_clicks() {
             return false;
         }
-        let hit = self.pointer.is_some_and(|p| inside(r, p));
+        let origin = self.input.drag_path.first().copied().unwrap_or(self.input.pointer);
+        let hit = origin.is_some_and(|p| inside(r, self.map.to_stage(p)));
         if hit {
             self.consumed_click = true;
         }
         hit
+    }
+
+    /// Arm on press, activate on release. A short click may arrive in one frame.
+    fn button_pointer(&mut self, id: Id, hit: Rect, sound: &'static str) -> (bool, bool) {
+        let clicked = self.click_in(hit);
+        if clicked && sound != "none" {
+            self.state.sounds.push((sound, 0.6));
+        }
+        if clicked && !self.input.stayed_inside(self.map, hit) {
+            self.state.sounds.push((CANCEL_SOUND, 0.6));
+            return (false, false);
+        }
+        if clicked && self.input.down {
+            self.state.held_button = Some((id, hit));
+        }
+        let released = self.released_button == Some(id) && !self.blocked
+            && self.input.stayed_inside(self.map, hit);
+        (clicked, released || (clicked && !self.input.down))
     }
 
     /// The wheel's turn this frame with the pointer over `r` (0 elsewhere): a panel that scrolls (`overflow-y: auto`).
@@ -730,7 +762,7 @@ impl<'a> Ui<'a> {
     pub fn utility_rect(&self, right: f32, label: &str) -> Rect {
         let w = self.text_width(FontKind::Body, label) + 24.0 + 2.0;
         let h = self.line_height(FontKind::Body) + 10.0 + 2.0;
-        let g = self.gear_rect();
+        let g = self.options_rect();
         [g[0] - 6.0 - (right - 10.0) - w, 10.0, w, h]
     }
 
@@ -738,22 +770,32 @@ impl<'a> Ui<'a> {
     /// to the X).
     pub const CORNER_GAP: f32 = 2.0;
 
-    /// The window button, left of the X (OMC only): as tall as the X, square.
+    /// Small window controls are numbered from the right edge.
+    pub fn classic_corner(&self, slot: usize) -> Rect {
+        [610.0 - slot as f32 * (20.0 + Self::CORNER_GAP), 10.0, 20.0, 20.0]
+    }
+
+    /// The window button, left of the X.
     pub fn window_rect(&self) -> Rect {
-        if self.skin_is_classic() { return [566.0, 13.0, 20.0, 20.0]; }
+        if self.skin_is_classic() { return self.classic_corner(2); }
         let q = self.quit_rect();
         [q[0] - Self::CORNER_GAP - q[3], q[1], q[3], q[3]]
     }
 
-    /// The gear that opens Options, left of the window button (OMC only, user 2026-12-14), the same square.
-    pub fn gear_rect(&self) -> Rect {
+    /// Options occupies the upper right in classic menus.
+    pub fn options_rect(&self) -> Rect {
+        if self.skin_is_classic() {
+            let [x, y, _, h] = self.classic_corner(2);
+            let right = self.classic_corner(0);
+            return [x, y + h + Self::CORNER_GAP, right[0] + right[2] - x, 19.0];
+        }
         let b = self.window_rect();
         [b[0] - Self::CORNER_GAP - b[2], b[1], b[2], b[3]]
     }
 
     /// The X that quits the game, in the top corner 10 stage pixels from the right (OMC only).
     pub fn quit_rect(&self) -> Rect {
-        if self.skin_is_classic() { return [610.0, 13.0, 20.0, 20.0]; }
+        if self.skin_is_classic() { return self.classic_corner(0); }
         let h = self.line_height(FontKind::Body) + 10.0 + 2.0;
         [640.0 - 10.0 - h, 10.0, h, h]
     }
@@ -970,22 +1012,11 @@ impl<'a> Ui<'a> {
         let id = Id::of(key);
         let focused = enabled && self.focusable(id, r);
         let hover = enabled && self.hovered(hit);
-        let clicked = enabled && self.click_in(hit);
-        // Corner buttons and ignition switches activate only on release over the original control.
-        let on_release = style == ButtonStyle::ReleaseHotspot;
-        if on_release && clicked && self.input.down {
-            self.state.held_button = Some(id);
-        }
-        let held = on_release && self.state.held_button == Some(id);
-        let released = held && !self.input.down;
-        if released { self.state.held_button = None; }
-        let pressed = (clicked && !held) || (released && hover) || (enabled && self.accepted(id));
-        if clicked && self.input.down {
-            self.state.pressed_bounds = Some(hit);
-        }
-        // The key turns on press. Releasing it activates the action without replaying the sound.
-        let play = if sound == IGNITION_SOUND { clicked || (pressed && !released) } else { pressed };
-        if play && sound != "none" {
+        let (clicked, activated) = if enabled { self.button_pointer(id, hit, sound) } else { (false, false) };
+        let held = self.state.held_button.is_some_and(|(owner, _)| owner == id);
+        let accepted = enabled && self.accepted(id);
+        let pressed = activated || accepted;
+        if accepted && !clicked && sound != "none" {
             self.state.sounds.push((sound, 0.6));
         }
         if clicked {
@@ -993,7 +1024,8 @@ impl<'a> Ui<'a> {
         }
         let dim = |c: [u8; 4]| if enabled { c } else { [c[0], c[1], c[2], (c[3] as f32 * 0.45) as u8] };
         // The longer strips carry extra animation below the four control states.
-        let height = r[3];
+        // The Options strip contains four equal frames at higher resolution.
+        let height = if style == ButtonStyle::Options { sheet.map_or(r[3], |img| img.height as f32 / 4.0) } else { r[3] };
         let sheet = sheet.filter(|img| img.height as f32 >= height * 4.0);
         match style {
             ButtonStyle::ToggleArt { selected } => {
@@ -1006,21 +1038,36 @@ impl<'a> Ui<'a> {
                     self.round_box([r[0] + 5.0, r[1] + 5.0, 15.0, 15.0], 7.5, 1.0, c, c, WHITE, None);
                 }
             }
-            ButtonStyle::Hotspot | ButtonStyle::AnimatedGo | ButtonStyle::ReleaseHotspot if sheet.is_some() => {
+            ButtonStyle::Hotspot | ButtonStyle::AnimatedGo | ButtonStyle::Options if sheet.is_some() => {
                 let img = sheet.unwrap();
                 let lit = hover || (focused && self.state.keyboard);
                 let frame = if !enabled {
                     3
-                } else if (pressed && !released) || (hover && self.input.down && (!on_release || held)) {
+                } else if held || accepted || clicked {
                     1
                 } else if style == ButtonStyle::AnimatedGo && img.height as f32 >= height * 12.0 {
                     // Both sweeps use the same clock so hovering preserves the stripe's position.
                     let start = if lit { 8 } else { 4 };
                     start + (self.input.now_ms / 240.0) as usize % 4
                 } else if lit { 2 } else { 0 };
-                self.image(img, [0.0, height * frame as f32, img.width as f32, height], r, false);
+                let y = height * frame as f32;
+                let width = img.width as f32;
+                if style == ButtonStyle::Options && width > 4.0 * height {
+                    // Preserve the lettering at 40 stage pixels and squeeze only the steel ends.
+                    let edge = (r[2] - 40.0) / 2.0;
+                    let quarter = width / 4.0;
+                    for (sx, sw, dx, dw) in [
+                        (0.0, quarter, 0.0, edge),
+                        (quarter, 2.0 * quarter, edge, 40.0),
+                        (3.0 * quarter, quarter, edge + 40.0, edge),
+                    ] {
+                        self.image(img, [sx, y, sw, height], [r[0] + dx, r[1], dw, r[3]], true);
+                    }
+                } else {
+                    self.image(img, [0.0, y, width, height], r, style == ButtonStyle::Options);
+                }
             }
-            ButtonStyle::Hotspot | ButtonStyle::AnimatedGo | ButtonStyle::ReleaseHotspot => {
+            ButtonStyle::Hotspot | ButtonStyle::AnimatedGo => {
                 // `.stage-hotspot`: 16 px corners; disabled, darkened with a grey 2 px ring inside.
                 if !enabled {
                     self.round_box(r, 16.0, 2.0, [0, 0, 0, 153], [0, 0, 0, 153], [120, 120, 120, 179], None);
@@ -1076,7 +1123,7 @@ impl<'a> Ui<'a> {
                     outline(self, [cx - 6.0, cy - 6.0, 12.0, 12.0]);
                 }
             }
-            ButtonStyle::Gear => {
+            ButtonStyle::Options => {
                 if hover {
                     self.round_box(r, 8.0, 1.0, [0, 0, 0, 184], [0, 0, 0, 184], [0xf2, 0xa5, 0x16, 255], None);
                 }
@@ -1301,9 +1348,9 @@ impl<'a> Ui<'a> {
         let mut step = 0;
         for (k, (b, dir)) in [(up, 1), (down, -1)].into_iter().enumerate() {
             let hover = self.hovered(b);
-            if self.click_in(b) {
+            let id = Id::of(if k == 0 { "spinner.up" } else { "spinner.down" });
+            if self.button_pointer(id, b, PRESS_SOUND).1 {
                 step = dir;
-                self.state.sounds.push((PRESS_SOUND, 0.6));
             }
             let edge = if hover { [0xf2, 0xa5, 0x16, 255] } else { [0x2a, 0x32, 0x3a, 255] };
             let (paper, ink, _) = self.field_colors([0x17, 0x1c, 0x21, 255], hover);
@@ -1791,7 +1838,7 @@ impl<'a> Ui<'a> {
     pub fn checkbox(&mut self, key: &str, r: Rect, label: &str, value: &mut bool, enabled: bool) -> bool {
         let id = Id::of(key);
         let focused = enabled && self.focusable(id, r);
-        let hit = enabled && (self.click_in(r) || self.accepted(id));
+        let hit = enabled && (self.button_pointer(id, r, "none").1 || self.accepted(id));
         if hit {
             *value = !*value;
             self.state.focus = Some(id);
@@ -2069,7 +2116,7 @@ mod tests {
             ] {
                 let mut state = UiState::default();
                 let mut out = DrawList::default();
-                let input = Input { pointer: hover.then_some([20.0, 20.0]), down, ..Default::default() };
+                let input = Input { pointer: hover.then_some([20.0, 20.0]), pressed: down, down, ..Default::default() };
                 let mut ui = Ui::new(&input, &mut state, &mut out, &fonts, map, Skin::Classic);
                 ui.button_art("go", rect, "Ready", ButtonStyle::Hotspot, enabled, PRESS_SOUND, Some(&img));
                 ui.finish();
@@ -2081,6 +2128,19 @@ mod tests {
     }
 
     #[test]
+    fn dragging_off_and_back_between_frames_cancels_a_normal_button() {
+        let fonts = Fonts::default();
+        let mut state = UiState::default();
+        let mut out = DrawList::default();
+        let here = Some([20., 20.]);
+        let input = Input { pointer: here, pressed: true, drag_path: vec![here, Some([90., 20.]), here], ..Default::default() };
+        let mut ui = Ui::new(&input, &mut state, &mut out, &fonts, StageMap::fit(640., 480.), Skin::Classic);
+        assert!(!ui.button("test", [10., 10., 40., 20.], "Test", ButtonStyle::Normal, true));
+        ui.finish();
+        assert_eq!(state.sounds, vec![(PRESS_SOUND, 0.6), ("SILVRON", 0.6)]);
+    }
+
+    #[test]
     fn corner_buttons_hover_blue_and_activate_only_on_release_inside() {
         let mut state = UiState::default();
         let fonts = Fonts::default();
@@ -2089,19 +2149,22 @@ mod tests {
             (576.0, false, false, 2, false),
             (576.0, true, true, 1, false),
             (576.0, false, true, 1, false),
-            (598.0, false, false, 0, false),
+            (598.0, false, true, 0, false),
+            (576.0, false, false, 2, false),
             (576.0, true, true, 1, false),
             (576.0, false, false, 2, true),
             (576.0, false, false, 2, false),
         ] {
-            let input = Input { pointer: Some([x, 23.0]), pressed, down, ..Default::default() };
+            let input = Input { pointer: Some([x, 20.0]), pressed, down, ..Default::default() };
             let mut out = DrawList::default();
             let mut ui = Ui::new(&input, &mut state, &mut out, &fonts, StageMap::fit(640.0, 480.0), Skin::Classic);
-            let hit = ui.button_art("frame.window", ui.window_rect(), "", ButtonStyle::ReleaseHotspot, true, PRESS_SOUND, Some(&img));
+            let hit = ui.button_art("frame.window", ui.window_rect(), "", ButtonStyle::Hotspot, true, PRESS_SOUND, Some(&img));
             assert_eq!(hit, activate);
             ui.finish();
             assert_eq!(out.over[0].src[1], row as f32 * 20.0);
-            assert_eq!(std::mem::take(&mut state.sounds).len(), usize::from(activate));
+            let expected = if x == 598.0 { vec![(CANCEL_SOUND, 0.6)] }
+                else if pressed { vec![(PRESS_SOUND, 0.6)] } else { vec![] };
+            assert_eq!(std::mem::take(&mut state.sounds), expected);
         }
     }
 
@@ -2123,10 +2186,10 @@ mod tests {
             let input = Input { pointer: Some([x, 430.0]), pressed, down, ..Default::default() };
             let mut out = DrawList::default();
             let mut ui = Ui::new(&input, &mut state, &mut out, &fonts, StageMap::fit(640.0, 480.0), Skin::Classic);
-            assert_eq!(ui.button_art("key", [62.0, 405.0, 50.0, 50.0], "", ButtonStyle::ReleaseHotspot, true, IGNITION_SOUND, Some(&img)), activate);
+            assert_eq!(ui.button_art("key", [62.0, 405.0, 50.0, 50.0], "", ButtonStyle::Hotspot, true, IGNITION_SOUND, Some(&img)), activate);
             ui.finish();
             let expected = if pressed { vec![("ROUNDON", 0.6)] }
-                else if down && x == 150.0 { vec![("MOUSEON", 0.35)] }
+                else if down && x == 150.0 { vec![(CANCEL_SOUND, 0.6)] }
                 else { vec![] };
             assert_eq!(std::mem::take(&mut state.sounds), expected);
             assert_eq!(out.over[0].src[1], row as f32 * 50.0);

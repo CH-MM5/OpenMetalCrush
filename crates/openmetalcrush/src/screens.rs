@@ -87,10 +87,10 @@ impl Art for ArtCache {
             let bundled: &[u8] = match name {
                 "MAXBTN" => include_bytes!("../../../assets/ui/MAXBTN.png"),
                 "RESTBTN" => include_bytes!("../../../assets/ui/RESTBTN.png"),
-                "GEARBTN" => include_bytes!("../../../assets/ui/GEARBTN.png"),
+                "OPTNBTN" => include_bytes!("../../../assets/ui/OPTNBTN.png"),
                 _ => return image,
             };
-            image.filter(|i| i.width == 20 && i.height >= 80)
+            image.filter(|i| if name == "OPTNBTN" { i.width >= 80 && i.height >= 76 } else { i.width == 20 && i.height >= 80 })
                 .or_else(|| omc_assets::image::decode_png_rgba(bundled).ok())
         })
     }
@@ -1687,8 +1687,14 @@ impl ApplicationHandler for Game {
                 }
             }
             WindowEvent::ModifiersChanged(m) => self.modifiers = m.state(),
-            WindowEvent::CursorMoved { position, .. } => self.cursor = Some([position.x as f32, position.y as f32]),
-            WindowEvent::CursorLeft { .. } => self.cursor = None,
+            WindowEvent::CursorMoved { position, .. } => {
+                self.cursor = Some([position.x as f32, position.y as f32]);
+                if self.input.down { self.input.drag_path.push(self.cursor); }
+            }
+            WindowEvent::CursorLeft { .. } => {
+                self.cursor = None;
+                if self.input.down { self.input.drag_path.push(None); }
+            }
             // A key or a click skips a start video, Escape the rest of them.
             WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed && !event.repeat && self.menu_sound.as_ref().is_some_and(|m| m.video_playing()) => {
                 if let Some(m) = self.menu_sound.as_mut() {
@@ -1705,7 +1711,9 @@ impl ApplicationHandler for Game {
                 self.input.down = state == ElementState::Pressed;
                 if state == ElementState::Pressed {
                     self.input.pressed = true;
+                    self.input.drag_path.clear();
                 }
+                self.input.drag_path.push(self.cursor);
             }
             WindowEvent::MouseWheel { delta, .. } => {
                 self.input.wheel += match delta {

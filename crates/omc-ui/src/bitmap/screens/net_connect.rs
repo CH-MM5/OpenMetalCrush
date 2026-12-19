@@ -261,8 +261,7 @@ impl Screen for NetConnect {
         let classic = ctx.net.classic_view;
         let other = ctx.tr(if classic { "Online rooms" } else { "Classic TCP/IP" });
         // Left of Options, however long a language words it.
-        let right = crate::bitmap::stage::corner_right(ui, ctx);
-        if ui.button_sound("net.view", ui.utility_rect(right, &other), &other, ButtonStyle::Utility, true, "STARTOFF") {
+        if ui.button_sound("net.view", ui.utility_rect(10.0, &other), &other, ButtonStyle::Utility, true, "STARTOFF") {
             Self::net(ctx, NetRequest::SetView(!classic));
         }
         let r = if out.art { CLASSIC_REGION } else { MODERN_REGION };

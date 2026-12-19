@@ -539,12 +539,15 @@ mod tests {
         let mut state = UiState::default();
         for (start, x, expected) in [(1500, 50.0, 1600), (1500, 318.0, 1400), (2000, 50.0, 2000), (600, 318.0, 600)] {
             setup.transfer_setting = start;
-            let input = Input { pointer: Some([x, 355.0]), pressed: true, down: true, ..Default::default() };
-            let mut out = DrawList::default();
-            let fonts = Default::default();
-            let mut ui = Ui::new(&input, &mut state, &mut out, &fonts, StageMap::fit(640.0, 480.0), Skin::Classic);
-            h.with(&NetView::default(), |ctx| transfer_slider(&mut ui, ctx, &mut setup, SLIDER_RECT));
-            assert_eq!(setup.transfer_setting, expected);
+            for down in [true, false] {
+                let input = Input { pointer: Some([x, 355.0]), pressed: down, down, ..Default::default() };
+                let mut out = DrawList::default();
+                let fonts = Default::default();
+                let mut ui = Ui::new(&input, &mut state, &mut out, &fonts, StageMap::fit(640.0, 480.0), Skin::Classic);
+                h.with(&NetView::default(), |ctx| transfer_slider(&mut ui, ctx, &mut setup, SLIDER_RECT));
+                ui.finish();
+                assert_eq!(setup.transfer_setting, if down { start } else { expected });
+            }
         }
     }
 

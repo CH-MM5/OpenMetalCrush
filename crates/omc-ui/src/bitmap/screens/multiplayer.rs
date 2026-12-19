@@ -39,7 +39,7 @@ struct Regions {
 
 const CLASSIC: Regions = Regions {
     players: [33.0, 116.0, 573.0, 66.0],
-    info: [380.0, 36.0, 226.0, 52.0],
+    info: [380.0, 53.0, 226.0, 46.0],
     connect: [432.0, 192.0, 87.0, 20.0],
     disconnect: [520.0, 192.0, 87.0, 20.0],
     messages: [33.0, 236.0, 573.0, 94.0],
@@ -169,7 +169,7 @@ impl Multiplayer {
         // `.net-lobby .stage-panel-info`: black at 0.55, padding 3 px 6 px; 11 px on 1.4 lines with a shadow.
         ui.fill(r, [0, 0, 0, 140]);
         let inner = [r[0] + 6.0, r[1] + 3.0, r[2] - 12.0, r[3] - 6.0];
-        let lh = 11.0 * 1.4;
+        let lh = if ui.skin_is_classic() { 13.0 } else { 11.0 * 1.4 };
         let mut lines = 1 + 1 + usize::from(g.room.is_some()) + usize::from(!g.mode.is_empty());
         let computers = g.rooms && !g.room.as_ref().is_some_and(|room| room.classic);
         lines += usize::from(computers);

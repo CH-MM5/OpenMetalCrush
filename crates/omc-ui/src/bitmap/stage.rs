@@ -168,6 +168,7 @@ pub fn corner_right(ui: &Ui, ctx: &MenuContext) -> f32 {
 pub fn frame(ui: &mut Ui, ctx: &mut MenuContext, spec: &FrameSpec) -> FrameOut {
     let backdrop = if ui.skin == Skin::Classic { spec.backdrop.and_then(|b| ctx.art.ui_image(b)) } else { None };
     let art = backdrop.is_some();
+    let show_pods = spec.options && matches!(spec.current, Some(BarAction::Drivers | BarAction::Races));
     if !art {
         ui.skin = Skin::Modern;
     }
@@ -186,7 +187,7 @@ pub fn frame(ui: &mut Ui, ctx: &mut MenuContext, spec: &FrameSpec) -> FrameOut {
         let title = ctx.tr(spec.title);
         let (mut font, title) = if spec.plain_title { (FontKind::TitlePlain, title) } else { (FontKind::Title, title.to_uppercase()) };
         // A title too long for the room left of the corner buttons (a translation) is drawn smaller to fit.
-        let corner = if spec.options { ui.utility_rect(10.0, &ctx.tr("POD Manager"))[0] } else { ui.window_rect()[0] };
+        let corner = if show_pods { ui.utility_rect(10.0, &ctx.tr("POD Manager"))[0] } else { ui.options_rect()[0] };
         let corner = if spec.bar == Bar::None { corner - 120.0 } else { corner };
         let room = corner - 22.0 - 12.0;
         let wide = ui.text_width(font, &title);
@@ -221,9 +222,7 @@ pub fn frame(ui: &mut Ui, ctx: &mut MenuContext, spec: &FrameSpec) -> FrameOut {
                 _ => None,
             }.and_then(|name| ctx.art.ui_image(name)).or_else(|| (*button == "hall").then(|| ctx.art.ui_image("HALLBTN")).flatten())
         } else { None };
-        let style = if art && ignition.is_some() {
-            ButtonStyle::ReleaseHotspot
-        } else if art && matches!(*button, "go" | "startDriver" | "hall") {
+        let style = if art && matches!(*button, "go" | "startDriver" | "hall") {
             ButtonStyle::AnimatedGo
         } else if art {
             ButtonStyle::Hotspot
@@ -254,53 +253,39 @@ pub fn frame(ui: &mut Ui, ctx: &mut MenuContext, spec: &FrameSpec) -> FrameOut {
             action = Some(*act);
         }
     }
-    // `.stage-utilities` 10 px from the top right; `.stage-back` 96 px from the right.
-    // The X that quits the game at the corner of every screen, Options left of it (OMC only, user 2026-11-30 and
-    // 2026-12-03): `ui.quit` makes the menus ask whether to quit.
+    // The window controls share a fixed row above Options.
     let exit = art.then(|| ctx.art.ui_image("EXITBTN")).flatten();
-    let style = if exit.is_some() { ButtonStyle::ReleaseHotspot } else { ButtonStyle::Close };
+    let style = if exit.is_some() { ButtonStyle::Hotspot } else { ButtonStyle::Close };
     if ui.button_art("frame.quit", ui.quit_rect(), "X", style, true, super::ui::PRESS_SOUND, exit.as_ref()) {
         ui.quit = true;
     }
     if art {
         if let Some(img) = ctx.art.ui_image("MINIMIZE") {
-            if ui.button_art("frame.minimize", [588.0, 13.0, 20.0, 20.0], &ctx.tr("Minimize"), ButtonStyle::ReleaseHotspot, true, super::ui::PRESS_SOUND, Some(&img)) {
+            if ui.button_art("frame.minimize", ui.classic_corner(1), &ctx.tr("Minimize"), ButtonStyle::Hotspot, true, super::ui::PRESS_SOUND, Some(&img)) {
                 ctx.actions.push(MenuAction::Minimize);
             }
         }
     }
-    // Between Options and the X on every screen (OMC only, user 2026-12-14): full screen or windowed, as F11.
+    // Full screen or windowed, as F11.
     let window_label = ctx.tr(if ctx.fullscreen { "Windowed" } else { "Fullscreen" });
     let window = art.then(|| ctx.art.ui_image(if ctx.fullscreen { "RESTBTN" } else { "MAXBTN" })).flatten();
-    let style = if window.is_some() { ButtonStyle::ReleaseHotspot } else { ButtonStyle::Window { fullscreen: ctx.fullscreen } };
+    let style = if window.is_some() { ButtonStyle::Hotspot } else { ButtonStyle::Window { fullscreen: ctx.fullscreen } };
     if ui.button_art("frame.window", ui.window_rect(), &window_label, style, true, super::ui::PRESS_SOUND, window.as_ref()) {
         ctx.actions.push(MenuAction::ToggleFullscreen);
     }
-    // Options is the gear left of the window button, and POD Manager takes Options' old place (OMC only, user
-    // 2026-12-14).
     let options = ctx.tr("Options");
-    let gear = (art && spec.options).then(|| ctx.art.ui_image("GEARBTN")).flatten();
-    let style = if gear.is_some() { ButtonStyle::ReleaseHotspot } else { ButtonStyle::Gear };
-    if spec.options && ui.button_art("frame.options", ui.gear_rect(), &options, style, true, super::ui::PRESS_SOUND, gear.as_ref()) {
+    let options_art = (art && spec.options).then(|| ctx.art.ui_image("OPTNBTN")).flatten();
+    if spec.options && ui.button_art("frame.options", ui.options_rect(), &options, ButtonStyle::Options, true, super::ui::PRESS_SOUND, options_art.as_ref()) {
         ctx.actions.push(MenuAction::OpenOptions);
     }
     let pods = ctx.tr("POD Manager");
-    let mut pods_rect = ui.utility_rect(10.0, &pods);
-    if art && spec.bar == Bar::Start {
-        pods_rect[0] = 3.0;
-        pods_rect[1] = 5.0;
-        pods_rect[2] = pods_rect[2].min(96.0);
-    } else if art && spec.backdrop == Some("GARAGE") {
-        pods_rect[1] = 3.0;
-    }
-    if spec.options && ui.button("frame.pods", pods_rect, &pods, ButtonStyle::Utility, true) {
+    if show_pods && ui.button("frame.pods", ui.utility_rect(10.0, &pods), &pods, ButtonStyle::Utility, true) {
         ctx.actions.push(MenuAction::OpenPodManager);
     }
     // The modern skin has a way back from a screen with no bottom bar.
     let mut back = false;
-    // Left of POD Manager, however long a language words it.
     let back_label = ctx.tr("Back");
-    let back_right = corner_right(ui, ctx);
+    let back_right = if show_pods { corner_right(ui, ctx) } else { 10.0 };
     if !art && spec.bar == Bar::None && ui.button_sound("frame.back", ui.utility_rect(back_right, &back_label), &back_label, ButtonStyle::Utility, true, "STARTOFF") {
         back = true;
     }
