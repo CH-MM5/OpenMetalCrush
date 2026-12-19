@@ -155,6 +155,8 @@ impl Fonts {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Key {
     Nav(NavPress),
+    /// Physical arrow keys can step a focused dropdown without trapping gamepad navigation.
+    Arrow(Dir),
     /// The Escape key: B's way back, and in the menus home to the Start screen (OMC only, user 2026-11-30).
     Escape,
     Backspace,
@@ -229,11 +231,15 @@ enum Edit {
 pub struct UiState {
     pub focus: Option<Id>,
     prev_focusables: Vec<(Id, Rect)>,
+    dropdowns: Vec<Id>,
+    text_fields: Vec<Id>,
+    last_pointer: Option<[f32; 2]>,
     edit: Option<Edit>,
     scroll: HashMap<Id, f32>,
     last_click: Option<(Id, f64, usize)>,
     drag: Option<Id>,
     held_button: Option<Id>,
+    pressed_bounds: Option<Rect>,
     /// Where the pointer was on the last frame of a `drag_area` drag.
     drag_at: Option<[f32; 2]>,
     /// The focus ring is drawn once the keyboard or a pad moves it (`pad-nav`).
@@ -392,20 +398,46 @@ pub struct Ui<'a> {
     tab_step: i32,
     page: i32,
     moved: Option<Dir>,
+    dropdown_step: Option<(Id, Dir)>,
+    blurred_text: Option<(Id, String)>,
     consumed_click: bool,
     /// The edit B put back this frame.
     cancelled: Option<Edit>,
 }
 
 const FOCUS_RING: [u8; 4] = [0xf2, 0xc1, 0x4e, 255];
+pub const IGNITION_SOUND: &str = "ROUNDON";
 /// An ordinary button's press (`audio/menu-sounds.js`).
 pub const PRESS_SOUND: &str = "CONOPTUP";
 
 impl<'a> Ui<'a> {
     pub fn new(input: &'a Input, state: &'a mut UiState, out: &'a mut DrawList, fonts: &'a Fonts, map: StageMap, skin: Skin) -> Ui<'a> {
         let pointer = input.pointer.map(|p| map.to_stage(p));
+        // Only motion can take focus back from Tab. An open popup owns the pointer.
+        if skin == Skin::Classic && pointer != state.last_pointer && !input.down {
+            if let Some(p) = pointer {
+                state.keyboard = false;
+                if !state.edit_blocks_clicks() {
+                    if let Some(&(id, _)) = state.prev_focusables.iter().rev().find(|(id, r)| {
+                        inside(*r, p) && (state.dropdowns.contains(id) || state.text_fields.contains(id))
+                    }) {
+                        state.focus = Some(id);
+                    }
+                }
+            }
+        }
+        state.last_pointer = pointer;
+        state.text_fields.clear();
         if input.pressed || input.pointer.is_some() && input.wheel != 0.0 {
             state.keyboard = false;
+        }
+        if !input.down || input.pressed {
+            state.pressed_bounds = None;
+        } else if let (Some(bounds), Some(p)) = (state.pressed_bounds, pointer) {
+            if !inside(bounds, p) {
+                state.sounds.push(("MOUSEON", 0.35));
+                state.pressed_bounds = None;
+            }
         }
         let mut ui = Ui {
             input,
@@ -426,6 +458,8 @@ impl<'a> Ui<'a> {
             tab_step: 0,
             page: 0,
             moved: None,
+            dropdown_step: None,
+            blurred_text: None,
             consumed_click: false,
             cancelled: None,
         };
@@ -446,7 +480,7 @@ impl<'a> Ui<'a> {
                     }
                     Some(e) => ui.cancelled = Some(e),
                 },
-                Key::Nav(NavPress::Move(d)) => ui.moved = Some(*d),
+                Key::Arrow(d) | Key::Nav(NavPress::Move(d)) => ui.moved = Some(*d),
                 Key::Nav(NavPress::TabPrev) | Key::ShiftTab => ui.tab_step -= 1,
                 Key::Nav(NavPress::TabNext) | Key::Tab => ui.tab_step += 1,
                 Key::PageUp => ui.page -= 1,
@@ -467,17 +501,20 @@ impl<'a> Ui<'a> {
                 Some(&(fid, r)) => {
                     // A focused list moves its own selection up and down (see `list`).
                     let own = ui.state.scroll.contains_key(&fid) && matches!(dir, Dir::Up | Dir::Down);
-                    if !own {
+                    if ui.state.dropdowns.contains(&fid) && input.keys.iter().any(|k| matches!(k, Key::Arrow(Dir::Up | Dir::Down))) {
+                        ui.dropdown_step = Some((fid, dir));
+                    } else if !own {
                         let others: Vec<(Id, Rect)> = list.iter().filter(|(id, _)| *id != fid).copied().collect();
                         let rects: Vec<Rect> = others.iter().map(|(_, r)| *r).collect();
                         if let Some(i) = pick_in_direction(r, &rects, dir) {
                             ui.state.focus = Some(others[i].0);
-                            ui.state.edit = None;
+                            if !ui.skin_is_classic() || !matches!(ui.state.edit, Some(Edit::Text { .. })) { ui.state.edit = None; }
                         }
                     }
                 }
             }
         }
+        ui.state.dropdowns.clear();
         if ui.tab_step != 0 && !ui.state.prev_focusables.is_empty() {
             let list = &ui.state.prev_focusables;
             let at = ui.state.focus.and_then(|f| list.iter().position(|(id, _)| *id == f));
@@ -487,7 +524,13 @@ impl<'a> Ui<'a> {
                 None => 0,
             };
             ui.state.focus = Some(list[next as usize].0);
-            ui.state.edit = None;
+            if !ui.skin_is_classic() || !matches!(ui.state.edit, Some(Edit::Text { .. })) { ui.state.edit = None; }
+        }
+        // Hand the old field its value even when the next field draws first.
+        if skin == Skin::Classic && matches!(ui.state.edit, Some(Edit::Text { id, .. }) if Some(id) != ui.state.focus) {
+            if let Some(Edit::Text { id, buffer }) = ui.state.edit.take() {
+                ui.blurred_text = Some((id, buffer));
+            }
         }
         ui
     }
@@ -539,6 +582,26 @@ impl<'a> Ui<'a> {
 
     fn hovered(&self, r: Rect) -> bool {
         !self.blocked && !self.state.keyboard && self.pointer.is_some_and(|p| inside(r, p))
+    }
+
+    // Closed dropdowns commit immediately. Open lists keep their highlight until Enter.
+    fn step_dropdown(&mut self, id: Id, current: Option<usize>, count: usize) -> Option<usize> {
+        self.state.dropdowns.push(id);
+        let (target, dir) = self.dropdown_step?;
+        if target != id || count == 0 || self.state.focus != Some(id) {
+            return None;
+        }
+        let next = match (current, dir) {
+            (None, _) => 0,
+            (Some(i), Dir::Up) => i.saturating_sub(1),
+            (Some(i), _) => i.saturating_add(1),
+        }.min(count - 1);
+        (Some(next) != current).then_some(next)
+    }
+
+    fn starts_typing(&self, focused: bool) -> bool {
+        focused && self.skin_is_classic() && self.state.edit.is_none()
+            && (!self.input.text.is_empty() || self.input.keys.contains(&Key::Backspace))
     }
 
     fn focusable(&mut self, id: Id, r: Rect) -> bool {
@@ -876,7 +939,7 @@ impl<'a> Ui<'a> {
     }
 
     fn focus_ring(&mut self, r: Rect) {
-        if self.state.keyboard {
+        if self.state.keyboard && !self.skin_is_classic() {
             self.frame_rect([r[0] - 2.0, r[1] - 2.0, r[2] + 4.0, r[3] + 4.0], FOCUS_RING);
             self.frame_rect([r[0] - 1.0, r[1] - 1.0, r[2] + 2.0, r[3] + 2.0], FOCUS_RING);
         }
@@ -917,7 +980,12 @@ impl<'a> Ui<'a> {
         let released = held && !self.input.down;
         if released { self.state.held_button = None; }
         let pressed = (clicked && !held) || (released && hover) || (enabled && self.accepted(id));
-        if pressed && sound != "none" {
+        if clicked && self.input.down {
+            self.state.pressed_bounds = Some(hit);
+        }
+        // The key turns on press. Releasing it activates the action without replaying the sound.
+        let play = if sound == IGNITION_SOUND { clicked || (pressed && !released) } else { pressed };
+        if play && sound != "none" {
             self.state.sounds.push((sound, 0.6));
         }
         if clicked {
@@ -1162,6 +1230,10 @@ impl<'a> Ui<'a> {
     pub fn text_field_styled(&mut self, key: &str, r: Rect, value: &mut String, max: usize, font: FontKind, bg: [u8; 4], edge: [u8; 4], pad: f32) -> bool {
         let id = Id::of(key);
         let focused = self.focusable(id, r);
+        if !self.blocked { self.state.text_fields.push(id); }
+        if self.starts_typing(focused) {
+            self.state.edit = Some(Edit::Text { id, buffer: value.clone() });
+        }
         let clicked = self.click_in(r);
         let editing = matches!(&self.state.edit, Some(Edit::Text { id: e, .. }) if *e == id);
         if !editing && (clicked || self.accepted(id)) {
@@ -1170,6 +1242,12 @@ impl<'a> Ui<'a> {
             return false;
         }
         let mut kept = false;
+        if self.blurred_text.as_ref().is_some_and(|(old, _)| *old == id) {
+            if let Some((_, buffer)) = self.blurred_text.take() {
+                kept = buffer != *value;
+                *value = buffer;
+            }
+        }
         if editing && !self.blocked {
             let leave = self.input.pressed && !self.pointer.is_some_and(|p| inside(r, p));
             if let Some(Edit::Text { buffer, .. }) = &mut self.state.edit {
@@ -1265,6 +1343,17 @@ impl<'a> Ui<'a> {
         let id = Id::of(key);
         let focused = enabled && self.focusable(id, r);
         let mut event = ComboEvent::default();
+        if enabled && !self.blocked {
+            let current = options.iter().position(|o| o == text);
+            if let Some(i) = self.step_dropdown(id, current, options.len()) {
+                *text = options[i].clone();
+                event.picked = Some(i);
+            }
+        }
+        if self.starts_typing(focused) {
+            let buffer = if filter { String::new() } else { text.clone() };
+            self.state.edit = Some(Edit::Combo { id, buffer, highlight: None, top: 0, dragging: false });
+        }
         let open = matches!(&self.state.edit, Some(Edit::Combo { id: e, .. }) if *e == id);
         let row_h = self.line_height(FontKind::Body) + 4.0;
         if !open {
@@ -1438,7 +1527,7 @@ impl<'a> Ui<'a> {
         match typed {
             Some(t) if filter && t.is_empty() => {
                 // The truck kept, faded, until something is typed.
-                self.text_clipped(FontKind::Body, text_x, y, text, arrow, Some(clip));
+                self.text_clipped(FontKind::Body, text_x, y, text, if self.skin_is_classic() { ink } else { arrow }, Some(clip));
                 if (self.input.now_ms / 500.0) as i64 % 2 == 0 {
                     self.fill([text_x, y, 1.0, lh], ink);
                 }
@@ -1513,6 +1602,12 @@ impl<'a> Ui<'a> {
             [r[0], if below { r[1] + r[3] } else { r[1] - list_h }, r[2].max(120.0), list_h]
         };
         let mut changed = false;
+        if enabled && !self.blocked {
+            if let Some(i) = self.step_dropdown(id, Some(*index), n) {
+                *index = i;
+                changed = true;
+            }
+        }
         if open && !self.blocked {
             let Some(Edit::Select { highlight, top: kept, dragging: held, .. }) = self.state.edit.clone() else { unreachable!() };
             self.state.popup_list = Some(list);
@@ -2019,6 +2114,8 @@ mod tests {
             (80.0, false, false, 2, false),
             (80.0, true, true, 1, false),
             (80.0, false, true, 1, false),
+            (150.0, false, true, 0, false),
+            (160.0, false, true, 0, false),
             (150.0, false, false, 0, false),
             (80.0, true, true, 1, false),
             (80.0, false, false, 2, true),
@@ -2026,8 +2123,12 @@ mod tests {
             let input = Input { pointer: Some([x, 430.0]), pressed, down, ..Default::default() };
             let mut out = DrawList::default();
             let mut ui = Ui::new(&input, &mut state, &mut out, &fonts, StageMap::fit(640.0, 480.0), Skin::Classic);
-            assert_eq!(ui.button_art("key", [62.0, 405.0, 50.0, 50.0], "", ButtonStyle::ReleaseHotspot, true, PRESS_SOUND, Some(&img)), activate);
+            assert_eq!(ui.button_art("key", [62.0, 405.0, 50.0, 50.0], "", ButtonStyle::ReleaseHotspot, true, IGNITION_SOUND, Some(&img)), activate);
             ui.finish();
+            let expected = if pressed { vec![("ROUNDON", 0.6)] }
+                else if down && x == 150.0 { vec![("MOUSEON", 0.35)] }
+                else { vec![] };
+            assert_eq!(std::mem::take(&mut state.sounds), expected);
             assert_eq!(out.over[0].src[1], row as f32 * 50.0);
         }
     }
@@ -2106,6 +2207,67 @@ mod tests {
             ui.text_field("filter", rect, &mut value, 40);
             assert_eq!(ui.editing_text("filter"), Some(expected));
             ui.finish();
+        }
+    }
+
+    #[test]
+    fn classic_hover_accepts_the_first_key_and_a_parked_mouse_respects_tab() {
+        let fonts = Fonts::default();
+        let mut state = UiState::default();
+        let mut out = DrawList::default();
+        let map = StageMap::fit(640.0, 480.0);
+        let mut value = String::new();
+        let mut index = 0;
+        let options = ["A".to_owned(), "B".to_owned()];
+        let mut draw = |input: Input| {
+            let mut ui = Ui::new(&input, &mut state, &mut out, &fonts, map, Skin::Classic);
+            ui.text_field("name", [0., 0., 80., 20.], &mut value, 10);
+            ui.select("weather", [0., 40., 80., 20.], &options, &mut index, true);
+            ui.finish();
+            state.focus
+        };
+        draw(Input::default());
+        let pointer = Some([5., 10.]);
+        assert_eq!(draw(Input { pointer, text: "X".into(), ..Default::default() }), Some(Id::of("name")));
+        let pointer = Some([5., 50.]);
+        assert_eq!(draw(Input { pointer, keys: vec![Key::Arrow(Dir::Down)], ..Default::default() }), Some(Id::of("weather")));
+        draw(Input { pointer, keys: vec![Key::Tab], ..Default::default() });
+        assert_eq!(draw(Input { pointer, ..Default::default() }), Some(Id::of("name")));
+        assert_eq!(value, "X");
+        assert_eq!(index, 1);
+    }
+
+    #[test]
+    fn dropdown_arrows_step_and_tab_leaves() {
+        let fonts = Fonts::default();
+        let mut state = UiState::default();
+        let mut out = DrawList::default();
+        let map = StageMap::fit(640.0, 480.0);
+        let options = ["A".to_owned(), "B".to_owned()];
+        let mut index = 0;
+        let mut text = options[0].clone();
+        let initial = Input::default();
+        let mut ui = Ui::new(&initial, &mut state, &mut out, &fonts, map, Skin::Modern);
+        ui.select("select", [0., 0., 80., 20.], &options, &mut index, true);
+        ui.finish();
+        for (key, focus, expected, name) in [
+            (Key::Tab, "select", 0, "A"),
+            (Key::Arrow(Dir::Down), "select", 1, "A"),
+            (Key::Arrow(Dir::Down), "select", 1, "A"),
+            (Key::Arrow(Dir::Up), "select", 0, "A"),
+            (Key::Tab, "combo", 0, "A"),
+            (Key::Arrow(Dir::Down), "combo", 0, "B"),
+            (Key::Arrow(Dir::Up), "combo", 0, "A"),
+            (Key::Nav(NavPress::Move(Dir::Up)), "select", 0, "A"),
+        ] {
+            let input = Input { keys: vec![key], ..Default::default() };
+            let mut ui = Ui::new(&input, &mut state, &mut out, &fonts, map, Skin::Modern);
+            ui.select("select", [0., 0., 80., 20.], &options, &mut index, true);
+            ui.combo("combo", [0., 40., 80., 20.], &mut text, 20, &options, true, true);
+            ui.finish();
+            assert_eq!(state.focus, Some(Id::of(focus)));
+            assert_eq!(index, expected);
+            assert_eq!(text, name);
         }
     }
 

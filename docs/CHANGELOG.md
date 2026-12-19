@@ -6,6 +6,7 @@
 
 - **Winner's Circle and Hall of Fame** use larger place icons, black text, a blue selection and shorter
   times. The Hall of Fame button sweeps gold, the record notice sits lower, and the globe fits its frame.
+  Open Winner's Circle from Options to revisit your latest results this session without scoring the race again.
 - **Races** now shows track icons and keeps the selected track in view. Click either funnel to show a filter
   above its column. You can type immediately after opening the name filter. Hiding a filter pauses it without
   clearing it. Both filters remember their values and visibility when you restart the game.
@@ -15,8 +16,11 @@
   has separate check and uncheck sounds. Room controls have a solid background for readability.
 - **Garage** lets you click the tire and suspension labels as well as the buttons. Selections show a wheel nut
   and play an air wrench sound. The transfer gear slider and readout are bright green.
-- **Classic menus** use the original button states and animated highlights. Hovering is silent. Driver Check-in
-  and Races controls fit their artwork more closely. Black fields use white text that turns yellow on hover or focus.
+- **Classic menus** use the original button states and animated highlights. Driver Check-in
+  and Races controls fit their artwork more closely. Hovering over a field gives it keyboard
+  focus and turns its text yellow without a focus outline. Up and Down step through dropdown choices.
+- **Menu sounds** stay quiet on hover. Dragging off a pressed button plays a tick, and turning a key on
+  the main screen plays the ignition sound.
 - **Window controls** now match the original close button and activate on release. Drag off a button before
   releasing to cancel. The new artwork is included with the game.
 

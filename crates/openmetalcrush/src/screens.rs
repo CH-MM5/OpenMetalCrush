@@ -800,6 +800,7 @@ impl Game {
                 let adapter = renderer.adapter_name().to_string();
                 let settings = panels.settings.clone();
                 if let Some(ui) = panels.ui.as_mut() {
+                    ui.options.has_results = self.results.is_some();
                     ui.open_options(window, &mut self.pads, &adapter, &settings, None, None, false);
                 }
             }
@@ -808,6 +809,7 @@ impl Game {
                 let adapter = renderer.adapter_name().to_string();
                 let settings = panels.settings.clone();
                 if let Some(ui) = panels.ui.as_mut() {
+                    ui.options.has_results = self.results.is_some();
                     ui.open_options(window, &mut self.pads, &adapter, &settings, Some("Extensions"), Some(&id), false);
                 }
             }
@@ -997,6 +999,7 @@ impl Game {
             }
             PanelAction::Go(s) => {
                 let route = match s {
+                    PanelScreen::WinnersCircle => Route::Results,
                     PanelScreen::HallOfFame => Route::Hall,
                     PanelScreen::Start => Route::Start,
                     PanelScreen::About => Route::About,
@@ -1611,8 +1614,8 @@ fn open_url(url: &str) {
 /// A key as the menus read it.
 fn menu_key(code: KeyCode, shift: bool) -> Option<Key> {
     Some(match code {
-        KeyCode::ArrowUp => Key::Nav(NavPress::Move(Dir::Up)),
-        KeyCode::ArrowDown => Key::Nav(NavPress::Move(Dir::Down)),
+        KeyCode::ArrowUp => Key::Arrow(Dir::Up),
+        KeyCode::ArrowDown => Key::Arrow(Dir::Down),
         KeyCode::ArrowLeft => Key::Nav(NavPress::Move(Dir::Left)),
         KeyCode::ArrowRight => Key::Nav(NavPress::Move(Dir::Right)),
         KeyCode::Enter | KeyCode::NumpadEnter => Key::Nav(NavPress::Accept),

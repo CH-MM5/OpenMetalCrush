@@ -233,6 +233,7 @@ pub fn frame(ui: &mut Ui, ctx: &mut MenuContext, spec: &FrameSpec) -> FrameOut {
         // The buttons' sounds (`data-menu-sound`): GO and Race Again GOOFF, the Web Page an ordinary press, the others
         // STARTOFF.
         let sound = match act {
+            _ if art && ignition.is_some() => super::ui::IGNITION_SOUND,
             BarAction::Go | BarAction::Again => "GOOFF",
             BarAction::Web => super::ui::PRESS_SOUND,
             _ => "STARTOFF",
