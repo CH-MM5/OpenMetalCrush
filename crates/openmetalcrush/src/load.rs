@@ -181,6 +181,7 @@ pub struct TrackRace<'a> {
     pub pbr: Option<omc_assets::materials::MaterialPackSet>,
     /// Optional `--dump-materials <path>`: writes a clean-room starter pack manifest for the loaded track.
     pub dump_materials: Option<(PathBuf, omc_assets::materials::MaterialPackSet)>,
+
 }
 
 /// `race`'s build once the archives are mounted (also a replay from the menus, `replay_race`).
@@ -290,6 +291,12 @@ pub fn track_race(vfs: &PodSet, mut t: TrackRace, mut times: LoadTimes) -> Resul
     // The player drives (the init's reference races give every truck to the computer drivers); `--autopilot` hands it
     // back once the session runs, as GOLD's autopilot does.
     init.trucks[0].autopilot = false;
+    // Options' tuned computer drivers (OMC): embedded ai-lab profiles, OpenMTM2 physics races only (never replays).
+    if t.normals.ai_tuning && t.effects && replay_file.is_none() && rules == "omtm2" {
+        if let Some(profile) = crate::ai_tuning::profile_for(&sit) {
+            init.ai_tuning = Some(profile);
+        }
+    }
     let straights: Vec<Straight> = init.course.as_ref().map(|c| c.iter().map(|s| Straight { start_ft: s.start_ft, end_ft: s.end_ft }).collect()).unwrap_or_default();
     let line_straights = crate::track_scene::line_straights(init.course.as_deref());
     let checkpoints = init.race.as_ref().map(|r| r.checkpoints.len()).unwrap_or(0);

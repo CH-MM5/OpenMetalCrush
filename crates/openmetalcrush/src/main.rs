@@ -1,5 +1,6 @@
 //! OpenMetalCrush, the desktop port of OpenMTM2 (`src/app/`).
 
+mod ai_tuning;
 mod app;
 mod bench;
 mod classic_effects;

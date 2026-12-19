@@ -22,9 +22,9 @@ use crate::cp4_sync::{self, create_cp4_sync, Cp4Sync, Hit, HitHistory, OwnPose};
 use crate::course_ground::{create_course_ground, CourseGround};
 use crate::course_repair::{bridge_broken_joins, repair_course};
 use crate::course_route::{joined_segment, obstacle_ahead, off_course, pick_route, CLOSE_FT, STOPPED_FT_S};
-use crate::cpu_control::{cpu_avoid_step, cpu_control_before, cpu_control_step, create_cpu_control, CpuControl};
+use crate::cpu_control::{cpu_avoid_step, cpu_control_before, cpu_control_step, create_cpu_control_tuned, CpuControl};
 use crate::cpu_pace::{
-    cpu_pace_factor, cpu_pace_observe, create_cpu_pace, is_sliding, is_spun, segment_curvature, segment_heading, CpuPace,
+    cpu_pace_factor, cpu_pace_observe, create_cpu_pace_tuned, is_sliding, is_spun, segment_curvature, segment_heading, CpuPace,
     PaceObservation,
 };
 use crate::cpx_rules::{cpx_mode, cpx_timeout_s, CpxRules};
@@ -1915,7 +1915,12 @@ impl Session {
             let src = LevelBoxSource { box_type, ..b0.src.clone() };
             let solid = if b0.src.mass > 0.0 { solid_bounds(b0.bounds.as_ref()) } else { b0.bounds };
             let Some(mut b) = create_level_box(&src, solid.as_ref()) else { continue };
-            let mut meta = BoxMeta { sit_index: b0.sit_index, has_model: b0.model_name.is_some(), draw_offset: b0.draw_offset, ..BoxMeta::default() };
+            let mut meta = BoxMeta {
+                sit_index: b0.sit_index,
+                has_model: b0.model_name.as_deref().is_some_and(|m| !m.is_empty()),
+                draw_offset: b0.draw_offset,
+                ..BoxMeta::default()
+            };
             // CP4's offCentreCollision (10.6): a model whose vertical centre is further from its origin than its height
             // has its box moved onto it.
             let mut shift_y = 0.0;
@@ -2366,17 +2371,28 @@ impl Session {
             }
         }
         // Computer racers' own recovery (game/racer-recovery.js), control (game/cpu-control.js) and pace
-        // (game/cpu-pace.js): the OMTM2 drivers only.
+        // (game/cpu-pace.js): the OMTM2 drivers only. ai-lab may turn the extra layers off.
+        let tuning = init.ai_tuning.as_ref();
+        let extra_drivers = tuning.and_then(|t| t.extra_drivers).unwrap_or(true);
+        let use_control = extra_drivers && tuning.and_then(|t| t.use_control).unwrap_or(true);
+        let use_recovery = extra_drivers && tuning.and_then(|t| t.use_recovery).unwrap_or(true);
+        let use_pace = extra_drivers && tuning.and_then(|t| t.use_pace).unwrap_or(true);
         if let Some(race) = &race {
             if race.summit.is_none() && drag.is_none() && !world.course.is_empty() && ai_behaviour == AiBehaviour::Omtm2 {
                 for (i, t) in trucks.iter_mut().enumerate() {
                     if !t.autopilot || t.remote || t.cpr_driver.is_some() || out_of_race[i] {
                         continue;
                     }
-                    t.racer_recovery = Some(create_racer_recovery(true, true));
-                    t.cpu_control = Some(create_cpu_control());
-                    t.cpu_pace = Some(create_cpu_pace(world.course.len()));
-                    t.pace = Some(1.0);
+                    if use_recovery {
+                        t.racer_recovery = Some(create_racer_recovery(true, true));
+                    }
+                    if use_control {
+                        t.cpu_control = Some(create_cpu_control_tuned(tuning));
+                    }
+                    if use_pace {
+                        t.cpu_pace = Some(create_cpu_pace_tuned(world.course.len(), tuning));
+                        t.pace = Some(1.0);
+                    }
                 }
             }
         }
@@ -3101,6 +3117,10 @@ fn obstacles_for(env: &Env<'_>, t: &Truck, still: bool, out: &mut Vec<Circle>, s
     for &i in &sc.candidates {
         let b = &env.boxes[i];
         if env.meta[i].ghost || !box_is_immovable_for(b.mass, t.params.mass_slug) {
+            continue;
+        }
+        // A box the computer trucks never collide with (model-less under MTM2's listing) is not an obstacle to avoid.
+        if w.mtm2_listing && !w.solid_for_all && !listed_by_computer_truck(b.box_type, env.meta[i].has_model, w.network_drivers) {
             continue;
         }
         // A mesh is driven on: its walls and drops are looked for below, not its box.
@@ -4011,6 +4031,11 @@ impl Session {
             let t = &mut self.trucks[i];
             if let Some(m) = t.cpu_control.as_mut() {
                 cpu_control_before(m, &mut t.state.controls);
+            }
+            if self.trucks[i].cpu_pace.is_some() {
+                let missed = self.race.as_ref().is_some_and(|r| self.miss_stands(i) && !r.trucks[i].finished);
+                let env = Env { world: &self.world, boxes: &self.level_boxes, meta: &self.box_meta, reversed: self.reversed, obstacle_grid: self.obstacle_grid.as_ref() };
+                learn_pace(&env, &mut self.trucks[i], missed);
             }
             self.apply_autopilot_of(i);
             let env = Env { world: &self.world, boxes: &self.level_boxes, meta: &self.box_meta, reversed: self.reversed, obstacle_grid: self.obstacle_grid.as_ref() };
@@ -4999,7 +5024,7 @@ impl Session {
     fn brings_in(&self, k: usize, i: usize) -> bool {
         let (b, t, w) = (&self.level_boxes[k], &self.trucks[i], &self.world);
         self.near_listing(t.state.pos[0], t.state.pos[2], t.radius, b.pos[0], b.pos[2], b.radius)
-            && (i == 0 || !w.mtm2_listing || w.solid_for_all || listed_by_computer_truck(b.box_type, self.box_meta[k].has_model, w.network_drivers))
+            && ((i == 0 && !t.autopilot) || !w.mtm2_listing || w.solid_for_all || listed_by_computer_truck(b.box_type, self.box_meta[k].has_model, w.network_drivers))
     }
 
     /// This frame's boxes: those within r + R + 10 ft on x and z of a truck or of a box already listed, and those

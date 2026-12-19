@@ -1538,6 +1538,12 @@ impl OptionsPanel {
         let behaviours: Vec<(AiBehaviour, String)> = AiBehaviour::ALL.iter().map(|b| (*b, t.s(b.label()))).collect();
         choose(ui, "opt-ai", &next_race(t, "Computer trucks drive as", ir), &mut s.ai_behaviour, &behaviours, None);
         muted(ui, &t.s("OMTM2: the port's computer drivers, which weave less, catch slides, steer round objects, back out when stuck and take another course when cut off. Same as physics: the drivers of the race's physics model, MTM2's under CART Precision Racing. MTM2 and MTM1: each game's own autopilot alone, as they drove in 1998 and 1996. EVO: 4x4 Evolution's drivers on their race lines. From the next race"));
+        toggle(
+            ui,
+            &next_race(t, "Tuned computer drivers", ir),
+            &mut s.ai_tuning,
+            Some(&t.s("OpenMTM2 physics only: use the embedded ai-lab tuned profiles for the track (learned per-segment target speed, slide control and obstacle avoidance). On by default; off uses the port's untuned computer drivers. From the next race")),
+        );
         let counts: Vec<(u32, String)> = (0..=7).map(|n| (n, n.to_string())).collect();
         if choose(ui, "opt-opponents", &next_race(t, "Computer opponents", ir), &mut s.default_opponents, &counts, Some(&t.s("How many computer trucks race by default; the Races screen picks which")))
         {

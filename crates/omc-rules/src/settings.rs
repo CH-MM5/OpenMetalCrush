@@ -238,6 +238,8 @@ pub const CP4_NORMAL_STRENGTH_STEP: f64 = 5.0;
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Cp4Normals {
     pub terrain_always: bool,
+    /// Options' tuned computer drivers, carried to `load::TrackRace` with the build's settings.
+    pub ai_tuning: bool,
     pub terrain_strength: f64,
     pub water_always: bool,
     pub water_strength: f64,
@@ -247,6 +249,7 @@ pub fn cp4_normals_of(s: &Settings) -> Cp4Normals {
     let percent = |v: f64| if v.is_finite() { v.clamp(CP4_NORMAL_STRENGTH_MIN, CP4_NORMAL_STRENGTH_MAX) } else { 100.0 };
     Cp4Normals {
         terrain_always: s.cp4_terrain_normal_always,
+        ai_tuning: s.ai_tuning,
         terrain_strength: percent(s.cp4_terrain_normal_strength),
         water_always: s.cp4_water_normal_always,
         water_strength: percent(s.cp4_water_normal_strength),
@@ -547,6 +550,8 @@ pub struct Settings {
     /// Key code overrides by action (`input::bindings`).
     pub bindings: BTreeMap<String, Vec<String>>,
     pub ai_behaviour: AiBehaviour,
+    /// OMC only (ai-lab): use the embedded track-tuned computer-driver profiles under the OpenMTM2 physics. On by default.
+    pub ai_tuning: bool,
     pub checkpoint_heli: bool,
     pub heli_response: HeliResponse,
     /// The Camera key's views: an id of `cameras::CAMERA_SYSTEMS`.
@@ -840,6 +845,7 @@ impl Default for Settings {
             pad_axis_bindings: true,
             bindings: BTreeMap::new(),
             ai_behaviour: AiBehaviour::Omtm2,
+            ai_tuning: true,
             checkpoint_heli: false,
             heli_response: HeliResponse::Fast,
             camera_system: "omtm2".into(),
