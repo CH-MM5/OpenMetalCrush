@@ -151,6 +151,7 @@ pub struct Heavy {
     pub clr: Vec<u16>,
     pub ra0: Option<Vec<u8>>,
     pub ra1: Option<Vec<u8>>,
+    pub cl0: Option<Vec<u8>>,
     pub road: Option<SurfaceTriangles>,
     pub mesh_ground: Option<SurfaceTriangles>,
     pub faces: Option<Vec<f32>>,
@@ -216,7 +217,7 @@ pub fn init_parts(build: &TrackBuild, rules: &str, difficulty: i32, o: &InitOpti
         "clr": [], "textureValues": sim.texture_values,
         "dirtEverywhere": sim.dirt_everywhere,
         "groundBoxStepFt": step, "groundBoxDepth": depth, "groundBoxBaseFt": base,
-        "ra0": Value::Null, "ra1": Value::Null,
+        "ra0": Value::Null, "ra1": Value::Null, "cl0": Value::Null,
         "boxes": sim.boxes.iter().map(collision_box).collect::<Vec<_>>(),
         "paths": sim.paths, "script": sim.script,
         "ramps": sim.ramps.iter().map(|r| json!({
@@ -271,6 +272,7 @@ pub fn init_parts(build: &TrackBuild, rules: &str, difficulty: i32, o: &InitOpti
         clr: sim.clr.clone(),
         ra0: sim.ra0.clone(),
         ra1: sim.ra1.clone(),
+        cl0: sim.cl0.clone(),
         road: sim.road.clone(),
         mesh_ground: sim.mesh_ground.clone(),
         faces: sim.faces.clone(),
@@ -311,6 +313,7 @@ pub fn session_init(build: &TrackBuild, rules: &str, difficulty: i32, o: &InitOp
     init.clr = Some(heavy.clr);
     init.ra0 = heavy.ra0;
     init.ra1 = heavy.ra1;
+    init.cl0 = heavy.cl0;
     if let (Some(r), Some(t)) = (init.road.as_mut(), heavy.road) {
         r.positions = t.positions;
         r.surface_values = t.surface_values;

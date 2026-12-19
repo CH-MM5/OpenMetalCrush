@@ -547,6 +547,9 @@ pub struct SessionInit {
     pub ra0: Option<Vec<u8>>,
     #[serde(default, deserialize_with = "typed::opt")]
     pub ra1: Option<Vec<u8>>,
+    /// The ground boxes' face textures (`.CL0`): 6 bytes a cell (narrow) or 12 (six 2-byte words).
+    #[serde(default, deserialize_with = "typed::opt")]
+    pub cl0: Option<Vec<u8>>,
     #[serde(default)]
     pub boxes: Vec<BoxInit>,
     /// 4x4 Evolution 2's object paths and track script.
