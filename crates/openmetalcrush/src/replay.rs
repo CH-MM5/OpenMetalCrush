@@ -226,6 +226,7 @@ pub fn load_rpl_file(path: &Path) -> Result<(MtmReplay, Option<RaceConditions>),
 }
 
 /// A `.rpl` file read (replay.js `openReplay`), without its conditions block.
+#[allow(dead_code)] // kept for callers that only need the replay data
 pub fn load_rpl(path: &Path) -> Result<MtmReplay, String> {
     load_rpl_file(path).map(|(replay, _)| replay)
 }

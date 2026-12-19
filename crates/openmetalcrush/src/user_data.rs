@@ -111,6 +111,7 @@ impl UserData {
     }
 
     /// Write a Hall of Fame entry's saved replay of the human-driven truck (`userdata/hall-replays/<key>.rpl`).
+    #[allow(dead_code)] // convenience used by tests; the app writes the conditions block variant
     pub fn write_hall_replay(&self, id: &str, replay: &MtmReplay) -> Result<(), String> {
         self.write_hall_replay_with_conditions(id, replay, None)
     }
@@ -133,6 +134,7 @@ impl UserData {
     }
 
     /// Read a Hall of Fame entry's saved replay, without its conditions block.
+    #[allow(dead_code)] // convenience used by tests; the app reads the conditions block variant
     pub fn read_hall_replay(&self, id: &str) -> Result<MtmReplay, String> {
         self.read_hall_replay_file(id).map(|(replay, _)| replay)
     }
