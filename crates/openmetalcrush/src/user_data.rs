@@ -6,10 +6,12 @@
 //! is reported, not fatal.
 
 use omc_rules::catalog::Catalog;
-use omc_rules::hall_of_fame::{empty_hall, normalize_hall, Hall};
+use omc_rules::hall_of_fame::{empty_hall, normalize_hall, replay_keys, Hall};
 use omc_rules::profile::{normalize_profiles, Profiles};
 use omc_rules::tournament::{tournament_from_trn, trn_of, Tournament, MAX_TOURNAMENTS};
 use omc_ui::bitmap::context::TournamentRun;
+use omc_rules::race_conditions::RaceConditions;
+use openphotex::mtm::replay::MtmReplay;
 use openphotex::mtm::trn::{MtmTrn, MtmTrnEvent};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
@@ -102,6 +104,57 @@ impl UserData {
         self.write("tournaments", &Value::Array(list))
     }
 
+    /// A saved Hall of Fame replay's key is a file name only: letters, digits, `-` and `_`.
+    fn replay_path(&self, id: &str) -> Option<PathBuf> {
+        let ok = !id.is_empty() && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_');
+        ok.then(|| self.dir.join("hall-replays").join(format!("{id}.rpl")))
+    }
+
+    /// Write a Hall of Fame entry's saved replay of the human-driven truck (`userdata/hall-replays/<key>.rpl`).
+    pub fn write_hall_replay(&self, id: &str, replay: &MtmReplay) -> Result<(), String> {
+        self.write_hall_replay_with_conditions(id, replay, None)
+    }
+
+    /// `write_hall_replay`, with the race's conditions block (`OpenMTM2 conditions`) kept in the file.
+    pub fn write_hall_replay_with_conditions(&self, id: &str, replay: &MtmReplay, conditions: Option<&RaceConditions>) -> Result<(), String> {
+        let path = self.replay_path(id).ok_or_else(|| format!("Bad Hall of Fame replay key \"{id}\""))?;
+        let dir = path.parent().expect("a replay file has a folder");
+        std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+        let tmp = path.with_extension("tmp");
+        std::fs::write(&tmp, crate::replay::replay_text(replay, conditions)).map_err(|e| format!("{}: {e}", tmp.display()))?;
+        std::fs::rename(&tmp, &path).map_err(|e| format!("{}: {e}", path.display()))
+    }
+
+    /// Read a Hall of Fame entry's saved replay and its conditions block; an error for a missing or damaged file.
+    pub fn read_hall_replay_file(&self, id: &str) -> Result<(MtmReplay, Option<RaceConditions>), String> {
+        let path = self.replay_path(id).ok_or_else(|| format!("Bad Hall of Fame replay key \"{id}\""))?;
+        let bytes = std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+        crate::replay::read_replay(&bytes).map_err(|e| format!("{}: {e}", path.display()))
+    }
+
+    /// Read a Hall of Fame entry's saved replay, without its conditions block.
+    pub fn read_hall_replay(&self, id: &str) -> Result<MtmReplay, String> {
+        self.read_hall_replay_file(id).map(|(replay, _)| replay)
+    }
+
+    /// Delete saved Hall of Fame replays no entry references any more (an entry pushed off its board, a failed
+    /// save). Files that are not `.rpl` replays are left alone.
+    pub fn prune_hall_replays(&self, hall: &Hall) {
+        let keys = replay_keys(hall);
+        let dir = self.dir.join("hall-replays");
+        let Ok(entries) = std::fs::read_dir(&dir) else { return };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.extension().is_none_or(|e| !e.eq_ignore_ascii_case("rpl")) {
+                continue;
+            }
+            let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else { continue };
+            if !keys.iter().any(|k| k == stem) {
+                let _ = std::fs::remove_file(path);
+            }
+        }
+    }
+
     /// `restoreTournament`: the run a quit left behind.
     pub fn tournament_run(&self) -> Option<TournamentRun> {
         let v = self.read("tournament-run")?;
@@ -126,6 +179,44 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("omc-userdata-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         dir
+    }
+
+    #[test]
+    fn hall_replays_round_trip_and_stale_ones_are_pruned() {
+        let dir = scratch("hall-replays");
+        let u = UserData::new(&dir);
+        let replay = MtmReplay { level: "tpark.sit".into(), weather: 0.0, detail_level: 2.0, vehicles: vec![], objects: vec![], records: vec![], samples: None, crush: None, penalties: None };
+        u.write_hall_replay("abc-1", &replay).unwrap();
+        assert_eq!(u.read_hall_replay("abc-1").unwrap().level, "tpark.sit");
+        let conditions = RaceConditions::from_settings(
+            &omc_rules::settings::Settings {
+                heli_response: omc_rules::settings::HeliResponse::Classic,
+                loose_wheels_repair_s: 12,
+                ..Default::default()
+            },
+            omc_rules::settings::Physics::Cp4,
+            2,
+            Some(2),
+        );
+        u.write_hall_replay_with_conditions("abc-2", &replay, Some(&conditions)).unwrap();
+        let (_, back) = u.read_hall_replay_file("abc-2").unwrap();
+        assert_eq!(back, Some(conditions));
+        assert!(u.write_hall_replay("../bad", &replay).is_err());
+        assert!(u.read_hall_replay("missing").is_err());
+        let note = dir.join("userdata").join("hall-replays").join("keep.txt");
+        std::fs::write(&note, "x").unwrap();
+        let mut hall = empty_hall();
+        hall.entries.push(omc_rules::hall_of_fame::HallEntry {
+            name: "A".into(), truck: "B.TRK".into(), track: "T".into(), track_name: "T".into(), mode: "circuit".into(),
+            difficulty: 1, laps: 1, points: 0.0, time: 1.0, fastest_lap: 1.0, date: "2026-01-01".into(), replay: Some("abc-1".into()),
+        });
+        u.prune_hall_replays(&hall);
+        assert!(dir.join("userdata").join("hall-replays").join("abc-1.rpl").exists());
+        hall.entries[0].replay = None;
+        u.prune_hall_replays(&hall);
+        assert!(!dir.join("userdata").join("hall-replays").join("abc-1.rpl").exists());
+        assert!(note.exists(), "other files are left alone");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
