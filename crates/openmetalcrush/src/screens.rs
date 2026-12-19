@@ -32,7 +32,7 @@ use omc_ui::bitmap::font::{Font, Glyph};
 use omc_ui::bitmap::menus::{Menus, Route};
 use omc_ui::bitmap::nav::{Dir, NavPress, PadNav};
 use omc_ui::bitmap::screens::loading::{self, Board};
-use omc_ui::bitmap::screens::results::take_results;
+use omc_ui::bitmap::screens::results::take_results_with;
 use omc_ui::bitmap::ui::{Fonts, Input, Key, Skin, StageMap, Ui, UiState};
 use omc_ui::panels::{PanelAction, Screen as PanelScreen};
 use std::collections::{HashMap, HashSet};
@@ -618,6 +618,7 @@ impl Game {
         }
         if d.hall {
             report(self.user.write("hall", &serde_json::to_value(&data.hall).unwrap_or_default()));
+            self.user.prune_hall_replays(&data.hall);
         }
         if d.tournaments {
             report(self.user.save_tournaments(&data.own_tournaments, data.stock_tournaments.len()));
@@ -1021,8 +1022,12 @@ impl Game {
             MenuAction::OpenUrl(url) => open_url(&url),
             MenuAction::FlyBy { track, weather } => self.start_fly_by(&track, weather.map(|w| w as i32), None),
             MenuAction::InstantReplay => match self.side.last_replay.clone() {
-                Some(r) => self.start_replay(r.replay, Some(r.names), r.extension, r.surface_boxes, r.truck_scale),
+                Some(r) => self.start_replay(r.replay, Some(r.names), r.extension, r.surface_boxes, r.truck_scale, r.conditions),
                 None => self.alert_tag("There is no replay to show.", &[]),
+            },
+            MenuAction::HallReplay(id) => match self.user.read_hall_replay_file(&id) {
+                Ok((r, conditions)) => self.start_replay(r, None, None, None, conditions),
+                Err(_) => self.alert_tag("There is no replay to show.", &[]),
             },
             MenuAction::Alert(m) => self.alert(&m),
             MenuAction::OpenFile { purpose, title, extensions } => {
@@ -1248,8 +1253,8 @@ impl Game {
                 }
             },
             // Options, Instant Replay: a saved replay played on its track.
-            PanelAction::Replay(path) => match crate::replay::load_rpl(&path) {
-                Ok(r) => self.start_replay(r, None, None, None, 1.0),
+            PanelAction::Replay(path) => match crate::replay::load_rpl_file(&path) {
+                Ok((r, conditions)) => self.start_replay(r, None, None, None, 1.0, conditions),
                 Err(e) => self.alert(&e),
             },
             PanelAction::ToggleVr => {
@@ -1604,12 +1609,23 @@ impl Game {
             self.side.last_replay = r.app.last_replay();
         }
         let left_race = r.app.left_race();
+        let save_replays = r.app.shell.settings.save_hall_replays;
+        let human_slot = r.built.player_slot.unwrap_or(0);
         // Time Attack's best lap, banked on leaving (race.js `bankTimeAttack`: `addEntry` then `saveHall`).
-        if let (Some(entry), Some(data)) = (r.app.banked.take(), self.data.as_mut()) {
-            if omc_rules::hall_of_fame::add_entry(&mut data.hall, entry).is_some() {
-                data.dirty.hall = true;
+        let mut banked_replay = None;
+        let mut banked_added = false;
+        if let (Some(mut entry), Some(data)) = (r.app.banked.take(), self.data.as_mut()) {
+            if save_replays {
+                entry.replay = Some(omc_rules::hall_of_fame::replay_id(&entry, &data.hall));
             }
-            self.save_data();
+            if omc_rules::hall_of_fame::add_entry(&mut data.hall, entry.clone()).is_some() {
+                data.dirty.hall = true;
+                banked_added = true;
+                banked_replay = entry.replay;
+            }
+        }
+        if let Some(id) = banked_replay {
+            self.store_hall_replay(&id, human_slot);
         }
         let detached = r.app.detach();
         self.vr = std::mem::take(&mut r.app.vr);
@@ -1632,6 +1648,9 @@ impl Game {
         self.window = Some(window);
         self.renderer = Some(renderer);
         self.ui_state.reset();
+        if banked_added {
+            self.save_data();
+        }
         if self.race_exit(flow.exit, r.request.tournament, r.request.net.is_some()) {
             return;
         }
@@ -1673,11 +1692,19 @@ impl Game {
                     row.left = left_race;
                 }
                 let mut res = RaceResults { request: r.request.clone(), rows, replay: self.side.last_replay.is_some(), note: None, hall: None };
+                let want_replay = save_replays && self.side.last_replay.is_some();
+                let mut taken_entry = None;
                 if let Some(data) = self.data.as_mut() {
                     let today = crate::storage::iso_now()[..10].to_string();
-                    let taken = take_results(data, &self.catalog, &res, &today);
+                    let taken = take_results_with(data, &self.catalog, &res, &today, want_replay);
                     res.note = taken.note;
                     res.hall = taken.hall;
+                    taken_entry = taken.entry;
+                }
+                if let Some(entry) = taken_entry {
+                    if let Some(id) = entry.replay {
+                        self.store_hall_replay(&id, human_slot);
+                    }
                 }
                 self.save_data();
                 self.results = Some(res);
@@ -1899,14 +1926,41 @@ impl Game {
         }
     }
 
+    /// Save the human-driven truck (`slot`) of the last race's replay for the Hall of Fame entry whose replay key is
+    /// `id`; a missing recording or a failed write clears the entry's replay link, so the Hall of Fame shows no replay.
+    fn store_hall_replay(&mut self, id: &str, slot: usize) {
+        let (single, conditions) = match self.side.last_replay.as_ref() {
+            Some(f) => (omc_rules::replay::human_truck_replay(&f.replay, slot), f.conditions.clone()),
+            None => (None, None),
+        };
+        let ok = single
+            .filter(|r| !r.records.is_empty())
+            .is_some_and(|r| {
+                if let Err(e) = self.user.write_hall_replay_with_conditions(id, &r, conditions.as_ref()) {
+                    eprintln!("{}: {e}", crate::product::NAME);
+                    false
+                } else {
+                    true
+                }
+            });
+        if !ok {
+            if let Some(data) = self.data.as_mut() {
+                for e in data.hall.entries.iter_mut().filter(|e| e.replay.as_deref() == Some(id)) {
+                    e.replay = None;
+                }
+            }
+        }
+    }
+
     /// A replay played on its track from the menus (the Winner's Circle's or Options' Instant Replay).
     fn start_replay(
         &mut self, replay: openphotex::mtm::replay::MtmReplay, names: Option<Vec<String>>, extension: Option<serde_json::Value>, surface_boxes: Option<Vec<usize>>, truck_scale: f64,
+        conditions: Option<omc_rules::race_conditions::RaceConditions>,
     ) {
         self.prepare_graphics(Some(replay.weather as i32));
         let (Some(vfs), Some(panels)) = (self.vfs.clone(), self.panels.as_ref()) else { return };
         let settings = panels.settings.clone();
-        match crate::replay_race::build(&vfs, &settings, replay, names, extension, surface_boxes, truck_scale) {
+        match crate::replay_race::build(&vfs, &settings, replay, names, extension, surface_boxes, truck_scale, conditions) {
             Ok((race, times)) => {
                 if let Some(r) = self.renderer.as_mut() {
                     r.unload_track();

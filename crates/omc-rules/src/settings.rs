@@ -493,6 +493,9 @@ pub struct Settings {
     pub dashboard: bool,
     pub finder: bool,
     pub replay_free_look: bool,
+    /// OMC only (user, 2026-12-18; not in OpenMTM2): when on, a race that takes a Hall of Fame place saves the
+    /// human-driven truck's replay in the player's data, so it can be watched from the Hall of Fame.
+    pub save_hall_replays: bool,
     /// The classic course map: 0 off, 1 places, 2 truck names, 3 driver names.
     pub minimap: u32,
     /// MONSTER.INI detailLevel: boxes with a higher priority are not drawn.
@@ -799,6 +802,7 @@ impl Default for Settings {
             dashboard: true,
             finder: true,
             replay_free_look: false,
+            save_hall_replays: false,
             minimap: 0,
             detail_level: 2,
             difficulty: 1,

@@ -4,10 +4,10 @@
 
 use super::results::{short_time, winner_color, winner_stat};
 use super::Screen;
-use crate::bitmap::context::{MenuContext, PreviewRequest};
+use crate::bitmap::context::{MenuAction, MenuContext, PreviewRequest};
 use crate::bitmap::menus::Nav;
 use crate::bitmap::stage::{frame, Bar, FrameSpec};
-use crate::bitmap::ui::{colors, FontKind, Ui, HARD_SHADOW};
+use crate::bitmap::ui::{colors, ButtonStyle, FontKind, Ui, HARD_SHADOW};
 use omc_rules::hall_of_fame::{top_for, tournament_boards, TOURNAMENT_MODE};
 use omc_rules::race_setup::{format_race_time, ordinal};
 use omc_rules::winners::DIFFICULTIES;
@@ -89,10 +89,13 @@ impl Screen for Hall {
         } else {
             ui.list_rows(FontKind::Px(11), "hall.table", table, &cells, &widths, Some(self.selected), true, reveal, None)
         };
-        if let Some(k) = ev.clicked {
+
+        let mut play = ev.activated.is_some();
+        if let Some(k) = ev.clicked.or(ev.activated) {
             self.selected = k;
         }
-        if let Some(e) = entry {
+        let mut replay = None;
+        if let Some(e) = entry.clone() {
             // `.stage-panel-hallInfo` and `.stage-panel-hallStats`: 15 px Arial on 25 px lines in the Winner's Circle's
             // yellow, the labels white (hall.js `showSelected`).
             let yellow = winner_color(out.art);
@@ -106,6 +109,19 @@ impl Screen for Hall {
             if !e.truck.is_empty() {
                 ctx.preview = Some(PreviewRequest { truck: e.truck.clone(), rect: if out.art { [397.0, 74.0, 194.0, 145.0] } else { [398.0, 75.0, 194.0, 146.0] }, mode: "crown", control: Default::default() });
             }
+            // A saved race of the human-driven truck can be watched again (OMC only): press Enter, double-click the
+            // row, or click Replay.
+            if let Some(id) = e.replay.clone() {
+                if ui.button("hall.replay", [471.0, 226.0, 120.0, 24.0], &ctx.tr("Replay"), ButtonStyle::Normal, true) {
+                    play = true;
+                }
+                replay = Some(id);
+            }
+        }
+        if play {
+            if let Some(id) = replay {
+                ctx.actions.push(MenuAction::HallReplay(id));
+            }
         }
         Nav::Stay
     }
@@ -115,8 +131,19 @@ impl Screen for Hall {
 mod tests {
     use super::*;
     use crate::bitmap::net::NetView;
+    use crate::bitmap::screens::make;
+    use crate::bitmap::menus::Route;
     use crate::bitmap::screens::net_kit::test_support::Harness;
     use omc_rules::catalog::CatalogTrack;
+    use omc_rules::hall_of_fame::HallEntry;
+
+    fn entry(replay: Option<&str>) -> HallEntry {
+        HallEntry {
+            name: "Ann".into(), truck: "BIGFOOT.TRK".into(), track: "TPARK.SIT".into(), track_name: "Farm Road 29".into(),
+            mode: "circuit".into(), difficulty: 1, laps: 1, points: 900.0, time: 60.0, fastest_lap: 20.0,
+            date: "2026-12-18".into(), replay: replay.map(String::from),
+        }
+    }
 
     #[test]
     fn opens_the_board_and_row_it_was_given() {
@@ -131,5 +158,22 @@ mod tests {
         assert_eq!((hall.track, hall.selected, hall.reveal), (0, 4, true));
         let (hall, _) = h.with(&net, |ctx| Hall::new(ctx, None, None));
         assert_eq!((hall.track, hall.selected), (1, 0));
+    }
+
+    #[test]
+    fn an_entry_with_a_saved_replay_plays_it_and_one_without_does_not() {
+        let mut h = Harness::new();
+        h.catalog.tracks = vec![CatalogTrack { file: "TPARK.SIT".into(), name: "Farm Road 29".into(), race_type: "circuit".into(), ..Default::default() }];
+        h.data.hall.entries.push(entry(Some("abc-1")));
+        let net = NetView::default();
+        let (mut screen, _) = h.with(&net, |ctx| make(&Route::Hall { track: None, selected: None }, ctx));
+        h.frame(screen.as_mut(), &net, None, "", vec![]);
+        let (_, actions) = h.frame(screen.as_mut(), &net, Some([530.0, 238.0]), "", vec![]);
+        assert_eq!(actions, vec![MenuAction::HallReplay("abc-1".into())]);
+        // Remove the saved replay: the button disappears and the row and click no longer ask for one.
+        h.data.hall.entries[0].replay = None;
+        h.frame(screen.as_mut(), &net, None, "", vec![]);
+        let (_, actions) = h.frame(screen.as_mut(), &net, Some([530.0, 238.0]), "", vec![]);
+        assert!(actions.is_empty());
     }
 }

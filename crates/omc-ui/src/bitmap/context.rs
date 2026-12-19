@@ -210,6 +210,8 @@ pub enum MenuAction {
     OpenUrl(String),
     /// The results' Instant Replay.
     InstantReplay,
+    /// The Hall of Fame's saved replay of an entry's human-driven truck, by its replay key (`omc_rules::hall_of_fame::replay_id`).
+    HallReplay(String),
     /// Fly-by on a track, in a weather (`None`: Random).
     FlyBy { track: String, weather: Option<u32> },
     /// A message for the player (`showAlert`).

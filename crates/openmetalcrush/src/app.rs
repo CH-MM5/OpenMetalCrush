@@ -561,6 +561,7 @@ impl App {
             extension: self.mode.as_ref().and_then(|m| m.dress.clone()),
             surface_boxes: Some(self.surface_boxes.clone()),
             truck_scale: self.truck_scale(),
+            conditions: self.replay_setup.conditions.clone(),
         })
     }
 
@@ -3449,7 +3450,10 @@ impl App {
 
 /// The instant replay's hooks (`crate::replay`): race.js `showInstantReplay`, and a replay file played at once.
 impl App {
-    fn open_replay(&mut self, replay: openphotex::mtm::replay::MtmReplay, slot_models: Vec<usize>, names: Vec<String>, in_race: bool) {
+    fn open_replay(
+        &mut self, replay: openphotex::mtm::replay::MtmReplay, slot_models: Vec<usize>, names: Vec<String>, in_race: bool,
+        conditions: Option<omc_rules::race_conditions::RaceConditions>,
+    ) {
         let r = &self.replay_setup;
         self.audio.open_replay(slot_models.len(), in_race);
         // "Replay effects" (replay.js): dust, tracks and sparks read off the film, and the sun's shadows; off, a replay
@@ -3482,6 +3486,7 @@ impl App {
             strings: self.shell.strings(),
         };
         let mut view = crate::replay::ReplayView::new(replay, slot_models, names, &r.boxes, &r.gates, self.rig.clone(), self.world_ft, in_race, o);
+        view.set_conditions(conditions);
         view.effects = effects;
         view.classic = classic;
         view.opened();
@@ -3537,7 +3542,7 @@ impl App {
     fn open_replay_file(&mut self) {
         if let Some(f) = self.replay_setup.file.take() {
             self.set_paused(true);
-            self.open_replay(f.replay, f.slot_models, f.names, false);
+            self.open_replay(f.replay, f.slot_models, f.names, false, f.conditions);
         }
     }
 
@@ -3901,7 +3906,10 @@ impl App {
     fn show_instant_replay(&mut self) {
         let taken = self.run.as_ref().and_then(|r| crate::replay::take_replay(&r.sim, Some(crate::replay::INSTANT_REPLAY_S)));
         match taken {
-            Some(replay) if !replay.records.is_empty() => self.open_replay(replay, self.slot_models.clone(), self.names.clone(), true),
+            Some(replay) if !replay.records.is_empty() => {
+                let conditions = self.replay_setup.conditions.clone();
+                self.open_replay(replay, self.slot_models.clone(), self.names.clone(), true, conditions);
+            }
             _ => self.flash(self.t("There is no replay to show.")),
         }
     }

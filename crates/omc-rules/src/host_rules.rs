@@ -18,6 +18,24 @@ pub const HOST_RULE_KEYS: [&str; 15] = [
     "cp4DragNoHeli", "cp4DragStayCrashed", "cp4DragSidewaysDq", "cp4HeliSegmentStart", "cp4CpuSelfRight", "cp4LowSpeedNeutral",
 ];
 
+/// Host rules that tune only computer trucks or their driver: a fair race against a recorded truck does not need
+/// them, though a room still sends them to its host.
+pub const AI_RULE_KEYS: [&str; 4] = ["aiBehaviour", "aiSpeed", "opponentFps", "sonicTrucks"];
+
+/// Simulation and driving options shared for a fair replay race that are not room host rules (the room sends
+/// Wheels damage separately, and these stay with each player online). `difficulty` stays a shared rule: in MTM2 it
+/// changes the player's transfer ratio, steering at Rookie and tire wear as well as the computer trucks.
+pub const EXTRA_RACE_RULE_KEYS: [&str; 14] = [
+    "heliResponse", "crashDamage", "looseWheels", "looseWheelsRepairS", "autoShift", "steeringResponse", "steerModel", "steerRange",
+    "steerExpo", "steerSpeedSens", "fullAutopilot", "autoStage", "cprSkill", "cp4SubstepsOffline",
+];
+
+/// Whether a setting is a shared race rule for a fair replay race (a room rule other than the AI-only keys, or one of
+/// the extra simulation rules). A new shared rule added to either list is saved in replay conditions automatically.
+pub fn is_shared_race_rule(key: &str) -> bool {
+    (HOST_RULE_KEYS.contains(&key) && !AI_RULE_KEYS.contains(&key)) || EXTRA_RACE_RULE_KEYS.contains(&key)
+}
+
 /// A value a rule may carry (`ruleValue`): a boolean, a string or a finite number.
 fn rule_value(v: &Value) -> Option<Value> {
     match v {
@@ -122,5 +140,19 @@ mod tests {
         assert_eq!((kept.view, kept.difficulty), (4, me.difficulty));
         assert!(!kept.extensions.contains_key("nope"));
         assert_eq!(with_host_rules(&me, None), me);
+    }
+
+    #[test]
+    fn shared_race_rules_leave_out_only_the_ai_host_rules() {
+        for key in HOST_RULE_KEYS {
+            assert_eq!(is_shared_race_rule(key), !AI_RULE_KEYS.contains(&key), "{key}");
+        }
+        // Difficulty stays: MTM2 changes the player's transfer ratio, Rookie steering and tire wear with it.
+        assert!(is_shared_race_rule("difficulty"));
+        for key in ["heliResponse", "looseWheelsRepairS", "crashDamage", "cp4DragNoHeli"] {
+            assert!(is_shared_race_rule(key), "{key}");
+        }
+        assert!(!is_shared_race_rule("view"));
+        assert!(!is_shared_race_rule("cameraSystem"));
     }
 }

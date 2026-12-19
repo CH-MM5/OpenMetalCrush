@@ -166,6 +166,7 @@ impl TournamentScreen {
             time: 0.0,
             fastest_lap: 0.0,
             date: ctx.today.clone(),
+            replay: None,
         };
         let rank = add_entry(&mut ctx.data.hall, entry).unwrap_or(0);
         t.run.hall = Some(rank);

@@ -115,6 +115,15 @@
 - **Window controls** now match the original close button and activate on release. Drag off a button before
   releasing to cancel. The new artwork is included with the game.
 
+## Unreleased
+
+- **Hall of Fame replays (OMC only):** Options, Game, Save Hall of Fame replays keeps a replay of the human-driven truck
+  from every race that enters the Hall of Fame. On the Hall of Fame, pick an entry and press Enter, double-click it,
+  or click Replay to watch that run again. Off by default; replays are removed when their entry leaves its board.
+  Saved replays keep a trailing `OpenMTM2 conditions` block (ignored by classic MTM2 and Community Patch 3) with the
+  resolved physics model, shared race rules, start position, helicopter settings, wheel repair time and driving
+  options, so a replay reloaded later has its race conditions. Replays saved before this block still load.
+
 ## v0.8.0
 
 - The main menu’s **Web Page** button now opens [mtm2.com](https://mtm2.com/) in your default browser, matching OpenMTM2.

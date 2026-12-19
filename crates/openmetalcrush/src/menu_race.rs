@@ -326,7 +326,9 @@ pub fn build_with(
     let world_ft = session.world.world_ft;
     let sound = crate::race_audio::prepare(vfs, &build, &sit, weather, &entrants, world_ft);
     let effects = crate::race_effects::prepare(vfs, &build, true);
-    let replay = crate::replay::race_replay(&sit, weather, entrants, &build.replay, &build.sim.checkpoints);
+    let mut replay = crate::replay::race_replay_with_detail(&sit, weather, detail_level as f64, entrants, &build.replay, &build.sim.checkpoints);
+    let start_slot = player_slot.and_then(|i| by_slot.get(i)).map(|e| e.slot);
+    replay.conditions = Some(omc_rules::race_conditions::RaceConditions::from_settings(settings, physics, req.difficulty, start_slot));
     let name = build.render.track_name.clone().or(build.render.title.clone()).unwrap_or_else(|| track.name.clone());
     let hud = crate::race_hud::HudRace::new(
         crate::hud_art::HudArt::load(vfs, weather, if summit_race { "summit" } else { "circuit" }, Some(&sit)).with_system_font(settings.system_font),

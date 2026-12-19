@@ -28,12 +28,64 @@ use omc_render::fog::track_fog;
 use omc_render::{CameraInput, FrameInput, Hud, Light, MovedObject, Renderer, TruckDraw, TruckPose};
 use omc_rules::camera_rig::{CameraRig, CameraWorld, ViewKeys, WatchedTruck};
 use omc_rules::cameras::{course_centroid, Straight};
+use omc_rules::race_conditions::{append_conditions, parse_conditions, RaceConditions};
+use omc_rules::replay::{ring_replay, MovedBox, Playback, PlayedFrame, RecorderConfig, ReplayRecorder, TruckSnap, FRAME_SECONDS, RATES};
+── conflict 2 of 2
+<<< ours (new base)
+        // The game knows no .TR2: its replay names each such truck's .TRK (replay.js `classicTrucks`).
+        let named = if ring { classic_trucks(self.replay.clone(), &self.tr2_trucks) } else { Some(self.replay.clone()) };
+        let Some(replay) = named else {
+            let text = self.strings.tr("Not saved: Monster Truck Madness 2 cannot load a .TR2 truck that has no .TRK.");
+            self.say(text, 4.0);
+            return;
+        };
+        match save_rpl(&replay, ring) {
+||| base
+        match save_rpl(&self.replay, ring) {
+>>> theirs (this commit)
+        match save_rpl_with_conditions(&self.replay, ring, self.conditions.as_ref()) {
+
+docs/CHANGELOG.md
+── conflict 1 of 1
+<<< ours (new base)
+
+||| base
+### Race look
+
+- **The 2D cockpit in weather** (`hud_art`, user report): in every weather but Clear the cockpit's dark parts (the roof,
+  the wheel, the dash) no longer turn see-through. Only the art's own cut-out colour is cut; a colour the weather's
+  light table darkens to black stays solid.
+- **Dust takes the scene's light** (Natural light, an OpenMetalCrush addition): the game's dust puffs dim in a shadow and
+  take the sun's colour at dusk, by the sky's and the sun's light and the sun's shadow cascades read at each puff
+  (`classic_effects.wgsl` `puff_light`); in the open they stay as bright as before. "Rich particles" puffs are kept from
+  the sun where the scene shades them (`particles.wgsl` `puff_sunlit`). With ray-traced sun shadows alone (no
+  cascades) the dust is not shadowed.
+
+>>> theirs (this commit)
+### Race look
+
+- **The 2D cockpit in weather** (`hud_art`, user report): in every weather but Clear the cockpit's dark parts (the roof,
+  the wheel, the dash) no longer turn see-through. Only the art's own cut-out colour is cut; a colour the weather's
+  light table darkens to black stays solid.
+- **Dust takes the scene's light** (Natural light, an OpenMetalCrush addition): the game's dust puffs dim in a shadow and
+  take the sun's colour at dusk, by the sky's and the sun's light and the sun's shadow cascades read at each puff
+  (`classic_effects.wgsl` `puff_light`); in the open they stay as bright as before. "Rich particles" puffs are kept from
+  the sun where the scene shades them (`particles.wgsl` `puff_sunlit`). With ray-traced sun shadows alone (no
+  cascades) the dust is not shadowed.
+
+- **Hall of Fame replays (OMC only):** Options, Game, Save Hall of Fame replays keeps a replay of the human-driven truck
+  from every race that enters the Hall of Fame. On the Hall of Fame, pick an entry and press Enter, double-click it,
+  or click Replay to watch that run again. Off by default; replays are removed when their entry leaves its board.
+  Saved replays keep a trailing `OpenMTM2 conditions` block (ignored by classic MTM2 and Community Patch 3) with the
+  resolved physics model, shared race rules, start position, helicopter settings, wheel repair time and driving
+  options, so a replay reloaded later has its race conditions. Replays saved before this block still load.
 use omc_rules::replay::{classic_trucks, ring_replay, MovedBox, Playback, PlayedFrame, RecorderConfig, ReplayRecorder, TruckSnap, FRAME_SECONDS, RATES};
+
 use omc_rules::replay_gates::{Gate, Passed, ReplayGates};
 use omc_rules::replay_sound::{ReplayExtras, ReplaySound};
 use omc_rules::sound_model::TruckSound;
 use omc_sim::session::Advance;
-use openphotex::mtm::replay::{parse_mtm_replay, write_mtm_replay, MtmReplay, MtmReplayVehicle};
+use openphotex::mtm::replay::{parse_mtm_replay_text, write_mtm_replay, MtmReplay, MtmReplayVehicle};
 use openphotex_sim::mtm2::{terrain_height_at, Mtm2Terrain};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -53,6 +105,8 @@ pub struct RaceReplay {
     pub boxes: Vec<usize>,
     pub gates: Vec<Gate>,
     pub file: Option<ReplayFile>,
+    /// The race conditions the recording was made under (`OpenMTM2 conditions` block, OMC only).
+    pub conditions: Option<RaceConditions>,
 }
 
 /// A replay loaded from a file.
@@ -69,17 +123,28 @@ pub struct ReplayFile {
     pub surface_boxes: Option<Vec<usize>>,
     /// The size a mode raced its trucks at (Tiny trucks; race.js `Object.assign(replay, { truckScale })`); 1 from a file.
     pub truck_scale: f64,
+    /// The race conditions saved in the replay's trailing `OpenMTM2 conditions` block (OMC only), when it has one.
+    pub conditions: Option<RaceConditions>,
 }
 
 /// The recorder's set-up for a race (race.js `createReplayRecorder`): the SIT's file name in lower case, the weather,
-/// each entrant's truck and driver, and the track's box table.
+/// each entrant's truck and driver, and the track's box table. `detailLevel` defaults to 2 (High).
+#[allow(dead_code)] // kept for callers that only have the built-in detail level
 pub fn race_replay(sit: &str, weather: i32, vehicles: Vec<(String, String)>, table: &omc_assets::track::ReplayTable, checkpoints: &[openphotex_sim::mtm2::Mtm2Checkpoint]) -> RaceReplay {
+    race_replay_with_detail(sit, weather, 2.0, vehicles, table, checkpoints)
+}
+
+/// `race_replay` with the race's scenery detail level (Options' Detail, or an extension's locked level), as the game's
+/// recorder keeps it (`extension?.detailLevel ?? settings.detailLevel ?? 2`): the replay is drawn and built with it.
+pub fn race_replay_with_detail(
+    sit: &str, weather: i32, detail_level: f64, vehicles: Vec<(String, String)>, table: &omc_assets::track::ReplayTable, checkpoints: &[openphotex_sim::mtm2::Mtm2Checkpoint],
+) -> RaceReplay {
     let level = sit.rsplit(['\\', '/']).next().unwrap_or(sit).to_lowercase();
     RaceReplay {
         config: RecorderConfig {
             level,
             weather: weather as f64,
-            detail_level: 2.0,
+            detail_level,
             vehicles: vehicles.into_iter().map(|(truck, driver)| MtmReplayVehicle { truck, driver }).collect(),
             originals: table.originals.clone(),
             boxes: (!table.boxes.is_empty()).then(|| table.boxes.clone()),
@@ -88,6 +153,7 @@ pub fn race_replay(sit: &str, weather: i32, vehicles: Vec<(String, String)>, tab
         boxes: table.boxes.clone(),
         gates: checkpoints.iter().map(|c| Gate { position: c.gate.position, size: c.gate.size, matrix: c.gate.matrix }).collect(),
         file: None,
+        conditions: None,
     }
 }
 
@@ -135,10 +201,33 @@ pub fn take_replay(sim: &crate::sim_thread::SimHandle, last_seconds: Option<f64>
     rx.recv_timeout(Duration::from_secs(2)).ok()
 }
 
-/// A `.rpl` file read (replay.js `openReplay`).
-pub fn load_rpl(path: &Path) -> Result<MtmReplay, String> {
+/// The text of a replay file, with its `OpenMTM2 conditions` block appended when it has one (OMC only; classic MTM2
+/// reads only the records before it and ignores the trailing block).
+pub fn replay_text(replay: &MtmReplay, conditions: Option<&RaceConditions>) -> String {
+    let mut text = write_mtm_replay(replay);
+    if let Some(c) = conditions {
+        append_conditions(&mut text, c);
+    }
+    text
+}
+
+/// A replay's bytes and its conditions block (`None` for a replay saved before the block existed).
+pub fn read_replay(bytes: &[u8]) -> Result<(MtmReplay, Option<RaceConditions>), String> {
+    let text = openphotex::text::decode_latin1(bytes);
+    let replay = parse_mtm_replay_text(&text).ok_or_else(|| "not a replay".to_string())?;
+    let conditions = parse_conditions(&text);
+    Ok((replay, conditions))
+}
+
+/// A `.rpl` file read with its conditions block (replay.js `openReplay`).
+pub fn load_rpl_file(path: &Path) -> Result<(MtmReplay, Option<RaceConditions>), String> {
     let bytes = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
-    parse_mtm_replay(&bytes).ok_or_else(|| format!("{}: not a replay", path.display()))
+    read_replay(&bytes).map_err(|e| format!("{}: {e}", path.display()))
+}
+
+/// A `.rpl` file read (replay.js `openReplay`), without its conditions block.
+pub fn load_rpl(path: &Path) -> Result<MtmReplay, String> {
+    load_rpl_file(path).map(|(replay, _)| replay)
 }
 
 /// Where a saved replay goes: the Downloads folder, as a browser's download, else the working folder.
@@ -151,8 +240,8 @@ fn save_folder() -> PathBuf {
 }
 
 /// Save the whole replay, or (`ring`) only its last 2240 records, as many as the game's own replay holds (replay.js
-/// `save`). Returns the file written.
-pub fn save_rpl(replay: &MtmReplay, ring: bool) -> Result<PathBuf, String> {
+/// `save`), with its conditions block when it has one. Returns the file written.
+pub fn save_rpl_with_conditions(replay: &MtmReplay, ring: bool, conditions: Option<&RaceConditions>) -> Result<PathBuf, String> {
     let out = if ring { ring_replay(replay) } else { replay.clone() };
     let lower = replay.level.to_lowercase();
     let stem = lower.strip_suffix(".sit").map(|_| &replay.level[..replay.level.len() - 4]).unwrap_or(&replay.level);
@@ -164,8 +253,14 @@ pub fn save_rpl(replay: &MtmReplay, ring: bool) -> Result<PathBuf, String> {
         path = folder.join(format!("{stem} ({n}).rpl"));
         n += 1;
     }
-    std::fs::write(&path, write_mtm_replay(&out)).map_err(|e| format!("{}: {e}", path.display()))?;
+    std::fs::write(&path, replay_text(&out, conditions)).map_err(|e| format!("{}: {e}", path.display()))?;
     Ok(path)
+}
+
+/// `save_rpl_with_conditions` without a conditions block.
+#[allow(dead_code)]
+pub fn save_rpl(replay: &MtmReplay, ring: bool) -> Result<PathBuf, String> {
+    save_rpl_with_conditions(replay, ring, None)
 }
 
 /// What a key or a control did in the replay, for the app to finish.
@@ -276,6 +371,7 @@ pub struct FilmFrame {
 /// The playback screen (replay.js `mount`).
 pub struct ReplayView {
     replay: MtmReplay,
+    conditions: Option<RaceConditions>,
     playback: Playback,
     /// The catalogue's .TR2 trucks (`save`).
     tr2_trucks: Vec<omc_rules::catalog::CatalogTruck>,
@@ -335,6 +431,11 @@ impl ReplayView {
         self.strings = strings;
     }
 
+    /// The race conditions the loaded replay carried (so saving it again keeps them).
+    pub fn set_conditions(&mut self, conditions: Option<RaceConditions>) {
+        self.conditions = conditions;
+    }
+
     /// `slot_models[i]`: the model vehicle i is drawn with; `rig`: the race's cameras as they are; `o` the rest.
     #[allow(clippy::too_many_arguments)]
     pub fn new(replay: MtmReplay, slot_models: Vec<usize>, names: Vec<String>, boxes: &[usize], gates: &[Gate], rig: CameraRig, world_ft: f64, in_race: bool, o: ReplayOptions) -> ReplayView {
@@ -367,6 +468,7 @@ impl ReplayView {
         // A Summit Rumble has no checkpoints: its gates are empty.
         ReplayView {
             replay,
+            conditions: None,
             playback,
             tr2_trucks: o.tr2_trucks,
             slot_models,
@@ -493,7 +595,8 @@ impl ReplayView {
             self.say(text, 4.0);
             return;
         };
-        match save_rpl(&replay, ring) {
+        match save_rpl_with_conditions(&replay, ring, self.conditions.as_ref()) {
+
             Ok(_) => {
                 let text = self.strings.tr("Replay saved");
                 self.say(text, 2.0);

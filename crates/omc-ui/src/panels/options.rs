@@ -521,6 +521,7 @@ impl OptionsPanel {
         toggle_enabled(ui, &t.s("Play intro videos"), &mut s.intro_videos, videos, Some(&t.s("The game's start videos at launch, read from the install's VIDEOS folder")));
         toggle(ui, &t.s("Skip start screen"), &mut s.skip_start_screen, Some(&t.s("At launch, open Driver Check-in instead of the Start screen. Not in the games. From the next start")));
         toggle_enabled(ui, &t.s("Play win / lose videos"), &mut s.result_videos, videos, Some(&t.s("A video after each race for your place: first, last or between")));
+        toggle(ui, &t.s("Save Hall of Fame replays"), &mut s.save_hall_replays, Some(&t.s("Keep a replay of the truck you drove from every race that takes a Hall of Fame place, so you can watch it again from the Hall of Fame: pick the entry and press Enter, double-click it, or click Replay. Off by default. Not in OpenMTM2")));
         let exe = self.exe_version.clone();
         let auto = if resolve_skin("auto", exe.as_deref()) == "classic" { t.s("Automatic (classic)") } else { t.s("Automatic (modern)") };
         let kind = match build_kind(exe.as_deref()) {

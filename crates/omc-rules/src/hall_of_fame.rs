@@ -30,6 +30,10 @@ pub struct HallEntry {
     pub fastest_lap: f64,
     #[serde(default)]
     pub date: String,
+    /// The key of this entry's saved replay of the human-driven truck (OMC only): a file under the player's data,
+    /// absent for results without one (imported boards, races before the option was on).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub replay: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -80,6 +84,36 @@ pub fn tournament_boards(hall: &Hall) -> Vec<(String, String)> {
     }
     seen.sort_by(|a, b| a.1.cmp(&b.1));
     seen
+}
+
+/// A key for an entry's saved replay: a stable hash of the result, numbered when an entry already uses it, so two
+/// identical results keep their own replays. Pure; the app writes the file under the player's data.
+pub fn replay_id(entry: &HallEntry, hall: &Hall) -> String {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    let mut eat = |bytes: &[u8]| {
+        for &b in bytes {
+            h ^= u64::from(b);
+            h = h.wrapping_mul(0x0000_0100_0000_01b3);
+        }
+    };
+    for s in [&entry.name, &entry.truck, &entry.track, &entry.track_name, &entry.mode, &entry.date] {
+        eat(s.as_bytes());
+        eat(&[0]);
+    }
+    for n in [entry.difficulty as f64, entry.laps as f64, entry.points, entry.time, entry.fastest_lap] {
+        eat(&n.to_bits().to_le_bytes());
+    }
+    let base = format!("{h:016x}");
+    let taken = |id: &str| hall.entries.iter().any(|e| e.replay.as_deref() == Some(id));
+    if !taken(&base) {
+        return base;
+    }
+    (2u32..).map(|n| format!("{base}-{n}")).find(|id| !taken(id)).expect("a free replay key")
+}
+
+/// The replay keys the Hall currently references (`replay_id` of saved entries): stale files are pruned to these.
+pub fn replay_keys(hall: &Hall) -> Vec<String> {
+    hall.entries.iter().filter_map(|e| e.replay.clone()).collect()
 }
 
 /// The entries of one track and mode, best first (a stable sort: ties keep their order).
@@ -133,6 +167,7 @@ mod tests {
             time,
             fastest_lap: 30.0,
             date: "2026-10-04".into(),
+            replay: None,
         }
     }
 
@@ -171,5 +206,22 @@ mod tests {
         e.track_name = "Triathlon".into();
         add_entry(&mut hall, e);
         assert_eq!(tournament_boards(&hall), vec![("TOURNAMENT:TRIATHLON".to_string(), "Triathlon".to_string())]);
+    }
+
+    #[test]
+    fn replay_keys_are_stable_and_unique_and_optional_in_json() {
+        let mut hall = empty_hall();
+        let mut e = entry("A", "TPARK.SIT", "circuit", 0.0, 100.0);
+        assert!(serde_json::to_value(&e).unwrap().get("replay").is_none());
+        let key = replay_id(&e, &hall);
+        e.replay = Some(key.clone());
+        assert_eq!(replay_id(&e, &empty_hall()), key);
+        add_entry(&mut hall, e.clone());
+        let mut same = e.clone();
+        same.replay = None;
+        assert_eq!(replay_id(&same, &hall), format!("{key}-2"));
+        assert_eq!(replay_keys(&hall), vec![key]);
+        let back: HallEntry = serde_json::from_str(r#"{"name":"A","track":"T","points":0,"time":1}"#).unwrap();
+        assert_eq!(back.replay, None);
     }
 }
