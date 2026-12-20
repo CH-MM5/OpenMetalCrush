@@ -88,6 +88,7 @@ pub struct OptionsPanel {
     /// Opened from a race's pause menu: what would leave or replace the race, or change the mounted archives, is
     /// greyed, and the settings a race reads at its start say "from the next race" (user 2026-12-15).
     pub in_race: bool,
+    pub has_results: bool,
     draft: Settings,
     stored: Settings,
     tab: usize,
@@ -122,6 +123,7 @@ impl Default for OptionsPanel {
         OptionsPanel {
             open: false,
             in_race: false,
+            has_results: false,
             draft: Settings::default(),
             stored: Settings::default(),
             tab: 0,
@@ -1468,6 +1470,10 @@ impl OptionsPanel {
     fn footer(&mut self, ui: &mut Ui, t: &Tr, host: &mut dyn PanelHost) {
         let ir = self.in_race;
         ui.horizontal(|ui| {
+            let winners = ui.add_enabled(!ir && self.has_results, egui::Button::new(t.s("Winner's Circle")));
+            if winners.on_disabled_hover_text(t.s(if ir { RACE_OFF } else { "Finish a race to see the results." })).clicked() {
+                self.request_close(Some(PanelAction::Go(Screen::WinnersCircle)));
+            }
             for (label, screen) in [("Hall of Fame", Some(Screen::HallOfFame)), ("Instant Replay", None), ("Start screen", Some(Screen::Start)), ("About", Some(Screen::About))] {
                 if race_button(ui, t, label, None, ir) {
                     match screen {
