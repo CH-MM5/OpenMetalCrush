@@ -43,7 +43,7 @@ pub struct SceneFrame<'a> {
     pub world_ft: f64,
     /// The ground a debris shard lands on (`tireFloor`).
     pub floor_at: &'a dyn Fn(f64, f64, f64) -> f64,
-    /// Time Attack's ghost: the player's truck model and the ghost's pose for this lap time.
+    /// The ghost truck: its model and its pose (Time Attack's best lap or a Hall of Fame recording's truck).
     pub ghost: Option<(usize, omc_rules::extensions::time_attack::GhostFrame)>,
     /// The crushed cars' bits and dust (`crushed_cars`), drawn with the mode's.
     pub extra: Option<&'a omc_render::extensions::gpu::ExtensionFrame>,
@@ -51,9 +51,10 @@ pub struct SceneFrame<'a> {
 
 impl RaceScene {
     /// The scene for a race's mode (`dress`), built where the mode draws anything, and what the renderer builds pipelines
-    /// for as the race loads (`RaceLoad::extension`).
-    pub fn new(dress: Option<&Value>, loose_wheels: bool, time_attack: bool) -> (Option<RaceScene>, Needs) {
-        let scene = ExtensionScene::new(dress, loose_wheels, time_attack);
+    /// for as the race loads (`RaceLoad::extension`). `ghost` builds the see-through ghost truck pipeline (Time Attack
+    /// or a Hall of Fame ghost race).
+    pub fn new(dress: Option<&Value>, loose_wheels: bool, ghost: bool) -> (Option<RaceScene>, Needs) {
+        let scene = ExtensionScene::new(dress, loose_wheels, ghost);
         let needs = scene.needs();
         (needs.any().then(|| RaceScene { scene, looks: Vec::new(), loose: Vec::new(), sparks: Vec::new(), ghost: None }), needs)
     }
@@ -89,7 +90,7 @@ impl RaceScene {
         self.loose = draw.loose;
         self.sparks = draw.sparks;
         renderer.upload_extension_scene(&frame);
-        // Time Attack's ghost at the copy nearest the player's truck, shown only while it has a pose.
+        // The ghost truck at the copy nearest the player's truck, shown only while it has a pose.
         self.ghost = f.ghost.map(|(model, g)| {
             let at = f.shown.first().map_or(g.pose.pos, |p| omc_render::frame::nearest_copy(g.pose.pos, p.pos, world_ft));
             TruckDraw {

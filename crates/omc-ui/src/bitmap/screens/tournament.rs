@@ -143,6 +143,7 @@ impl TournamentScreen {
             drag: None,
             net: None,
             game_mode: String::new(),
+            ghost: None,
         }));
         Ok(false)
     }
