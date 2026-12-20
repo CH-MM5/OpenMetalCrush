@@ -28,3 +28,8 @@ pollster.workspace = true
 openxr.workspace = true
 wgpu-hal.workspace = true
 ash.workspace = true
+
+# The tests write the shaders as Metal on every platform (shader.rs `no_ray_reads_itself_on_metal`): wgpu turns naga's
+# Metal writer on only on Apple targets. The same naga as wgpu's, so its features join.
+[dev-dependencies]
+naga = { version = "30.0.2", features = ["msl-out"] }
