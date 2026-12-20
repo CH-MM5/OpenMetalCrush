@@ -253,10 +253,16 @@ impl CameraRig {
         }
         let back_now = self.view != 0 && momentary && keys.look_back && !keys.look_forward;
         if back_now != self.temporary_external_back {
-            // On either edge, set the normal direction to forward and discard chase smoothing.
-            // The rear-facing heading itself is used only for the current rendered frame.
+            // On either edge discard the chase's smoothing, so it looks back and forth at once, not swung round by its lag.
+            // The rear-facing heading is used only while held: the view's own turn is untouched and nothing is kept, so
+            // let go it faces as it did, a view turned to the side too (OMC, user 2026-12-17).
             self.temporary_external_back = back_now;
-            self.select_direction(false);
+            if self.view == HOOD_MODE.id {
+                self.cockpit_look = (0.0, 0.0);
+                self.cockpit_back = false;
+            } else {
+                self.chase.reset();
+            }
         }
     }
 
@@ -705,25 +711,27 @@ mod tests {
     fn look_back_on_a_chase_view_is_held_not_kept() {
         let flat = |_: f64, _: f64| 0.0;
         let world = CameraWorld { height: &flat, straights: &[], centroid: None, surfaces: None };
+        // The race's keys (`race_direction_controls`), Look Back held by default (#25's momentary option).
+        let idle = ViewKeys { race_direction_controls: true, ..Default::default() };
         for view in [1u32, 2] {
             let mut rig = CameraRig::new(RigSettings { camera_system: "mtm2".into(), ..Default::default() }, Some(view));
             assert!(camera_mode(rig.view).is_some_and(|m| m.dist > 0.0), "a chase view: {view}");
-            let ahead = rig.frame(&truck(), ViewKeys::default(), 0.0, 0.016, &world);
+            let ahead = rig.frame(&truck(), idle, 0.0, 0.016, &world);
             assert!(ahead.forward[2] > 0.5, "view {view} faces the way the truck does: {:?}", ahead.forward);
-            let back = rig.frame(&truck(), ViewKeys { look_back: true, ..Default::default() }, 0.0, 0.016, &world);
+            let back = rig.frame(&truck(), ViewKeys { look_back: true, ..idle }, 0.0, 0.016, &world);
             assert!(back.forward[2] < -0.5, "view {view} held back looks back: {:?}", back.forward);
-            let again = rig.frame(&truck(), ViewKeys::default(), 0.0, 0.016, &world);
+            let again = rig.frame(&truck(), idle, 0.0, 0.016, &world);
             assert!(again.forward[2] > 0.5, "view {view} let go faces ahead again: {:?}", again.forward);
             assert!(!rig.kept_turns().contains_key(&view), "nothing kept: {:?}", rig.kept_turns());
         }
         // A view turned to the side looks straight back while held, and to its side again once let go.
         let mut rig = CameraRig::new(RigSettings { camera_system: "mtm2".into(), ..Default::default() }, Some(2));
         rig.keep_turns(BTreeMap::from([(2, std::f64::consts::FRAC_PI_2)]));
-        let side = rig.frame(&truck(), ViewKeys::default(), 0.0, 0.016, &world);
+        let side = rig.frame(&truck(), idle, 0.0, 0.016, &world);
         assert!(side.forward[2].abs() < 0.5, "turned to the side: {:?}", side.forward);
-        let back = rig.frame(&truck(), ViewKeys { look_back: true, ..Default::default() }, 0.0, 0.016, &world);
+        let back = rig.frame(&truck(), ViewKeys { look_back: true, ..idle }, 0.0, 0.016, &world);
         assert!(back.forward[2] < -0.5, "straight back from a side view: {:?}", back.forward);
-        let side_again = rig.frame(&truck(), ViewKeys::default(), 0.0, 0.016, &world);
+        let side_again = rig.frame(&truck(), idle, 0.0, 0.016, &world);
         assert!((side_again.forward[0] - side.forward[0]).abs() < 1e-6 && (side_again.forward[2] - side.forward[2]).abs() < 1e-6, "{side:?} {side_again:?}");
     }
 
