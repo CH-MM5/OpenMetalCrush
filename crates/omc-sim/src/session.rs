@@ -1696,7 +1696,7 @@ impl Session {
             _ => None,
         };
         if let Some((a, b)) = &ra {
-            terrain_ground.set_ground_boxes(a, b, init.cl0.as_deref(), world_cells);
+            terrain_ground.set_ground_boxes(a, b, init.cl0.as_deref(), world_cells, ground_box_base_ft, ground_box_step_ft);
         }
 
         // The level's boxes. CommPatch4's triangle collision: each model's shape, built once from the track build's
@@ -6939,24 +6939,28 @@ mod ground_box_surface_tests {
 
     #[test]
     fn ground_box_top_words_read_the_top_face_of_each_cell_with_a_box() {
+        use openphotex_sim::mtm2::world::surface::GroundBoxTops;
         let n = 4;
         let ra0 = [100u16, 0, 0, 0];
         let ra1 = [110u16, 0, 0, 0];
-        assert_eq!(ground_box_top_words(&ra0, &ra1, None, 2), Some(vec![0, -1, -1, -1]));
+        let tops = |cl0: Option<&[u8]>| GroundBoxTops::new(&ra0, &ra1, cl0, 2, 0.0, 2.0).map(|b| b.words);
+        assert_eq!(tops(None), Some(vec![0, 0, 0, 0]));
         let mut cl0 = vec![0u8; n * 12];
         cl0[8] = 0x01;
         cl0[9] = 0x40;
         cl0[10] = 0x02;
         cl0[11] = 0x40;
-        assert_eq!(ground_box_top_words(&ra0, &ra1, Some(&cl0), 2), Some(vec![0x4001, -1, -1, -1]));
+        assert_eq!(tops(Some(&cl0)), Some(vec![0x4001, 0, 0, 0]));
         let mut narrow = vec![0u8; n * 6];
         narrow[4] = 1;
-        assert_eq!(ground_box_top_words(&ra0, &ra1, Some(&narrow), 2), Some(vec![1, -1, -1, -1]));
-        assert_eq!(ground_box_top_words(&[0; 4], &[0; 4], Some(&cl0), 2), None);
+        assert_eq!(tops(Some(&narrow)), Some(vec![1, 0, 0, 0]));
+        assert_eq!(GroundBoxTops::new(&[0; 4], &[0; 4], Some(&cl0), 2, 0.0, 2.0), None);
     }
 
+    // MONSTER.EXE 0x502210: a cell's ground box is the point's where the box's bottom is below it, whatever the ground
+    // under it; a box overhead (a bridge over water) is not.
     #[test]
-    fn a_cell_with_a_ground_box_uses_its_top_texture_instead_of_deep_water_at_any_height() {
+    fn a_ground_box_under_the_point_uses_its_top_texture_instead_of_deep_water() {
         // 20 ft terrain, water level 25 ft: cells without a box are deep water (1300).
         let terrain = create_terrain(vec![10u8; 4], Some(25.0), 2).unwrap();
         let map = create_surface_map(vec![0u16; 4], vec![200, 400], 2).unwrap();
@@ -6974,8 +6978,9 @@ mod ground_box_surface_tests {
             cl0[cell * 12 + 8] = 1;
         }
         let mut ground = create_terrain_ground(terrain, Some(map), 0, Some(25.0), &MTM2_RULES);
-        ground.set_ground_boxes(&ra0, &ra1, Some(&cl0), 2);
-        assert_eq!(ground.surface(1.0, 300.0, 1.0), 400, "box far above the ground");
+        ground.set_ground_boxes(&ra0, &ra1, Some(&cl0), 2, 0.0, 2.0);
+        assert_eq!(ground.surface(1.0, 300.0, 1.0), 400, "on a box far above the ground");
+        assert_eq!(ground.surface(1.0, 21.0, 1.0), 1300, "in the water under a box overhead");
         assert_eq!(ground.surface(33.0, 300.0, 1.0), 400, "box far below the ground");
         assert_eq!(ground.surface(1.0, 300.0, 33.0), 200, "box at the ground, default top texture 0 -> Dirt 200");
         assert_eq!(ground.surface(33.0, 300.0, 33.0), 1300, "no box: deep water");
@@ -6998,6 +7003,7 @@ mod ground_box_surface_tests {
         });
         let s = Session::new(serde_json::from_value(init).unwrap()).unwrap();
         assert_eq!(s.world.ground.surface(500.0, 300.0, 500.0), 400);
+        assert_eq!(s.world.ground.surface(500.0, 21.0, 500.0), 1300, "under the box");
         assert_eq!(s.world.ground.surface(500.0, 300.0, 300.0), 1300);
     }
 }
