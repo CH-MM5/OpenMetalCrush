@@ -90,7 +90,8 @@ fixes are done.
   ground's brightness, which the lamp-lit weathers leave at 1, so the far hills stood in daylight at Dusk and Night
   (user, 2026-12-08): `light_rig::backdrop_shade` shades them in linear rgb, Night 0.06 and Dusk (0.06, 0.045, 0.04),
   dark and warm to match the far terrain under Dusk's orange light (TPARK, by the median: backdrop sRGB 30, 21, 18,
-  terrain 31, 23, 19), in the view uniform's `backdrop` (world.wgsl under `BACKDROP`). OpenMTM2 to follow.
+  terrain 31, 23, 19), in the view uniform's `backdrop` (world.wgsl under `BACKDROP`). Ported to OpenMTM2 (2026-12-20: `lighting.js` `sunGlint`,
+  `skyShade`, `backdropShade`; `gloss.js`, `sun-shine.js`, `track-scene.js`).
 
 ### Trucks' lamps in Foggy, Dense Fog, Rain and Snow (OMC only)
 
@@ -104,7 +105,7 @@ fixes are done.
   and Snow as at night (light-beam.js: `SHAFT_INTENSITY * level * BEAM_AIR[weather]`), white cones against a grey day
   (user). `truck_lights::beam_contrast` weighs the air by how dark it is (`WeatherLook::light`): full from Night's
   light (0.25) down, `0.08 + 0.92 * ((1 - light) / 0.75)^1.5` above it: about half in Dusk and Rain, a trace in
-  Foggy, Dense Fog and Snow (race_looks.rs `RichLamps::in_weather`). OpenMTM2 to follow. Test:
+  Foggy, Dense Fog and Snow (race_looks.rs `RichLamps::in_weather`). Ported to OpenMTM2 (2026-12-20: `truck-lights.js` `weatherLamps`, `beamContrast`). Test:
   `a_beam_is_seen_by_what_is_in_the_air_and_the_pools_as_the_day_lets_them` (extended).
 
 ### Wet and dirty trucks (OMC only)
@@ -130,7 +131,8 @@ fixes are done.
   Without the ray-traced ambient occlusion a grimed part keeps less of the sky where it shades itself (`grime_shade`:
   faces turned down, a wheel's inner side, the body under its mud line), fully under the cover and half on the clean
   art; with it the traced occlusion does that. Wet, the cover and the tires are darker and shine (Glossy paint), the
-  cover dulls the paint's shine (the film at most 0.9 of the body's art and 0.78 of a tire's). Replays draw clean trucks for now. OpenMTM2 to follow. Tests: `truck_grime` (7), the
+  cover dulls the paint's shine (the film at most 0.9 of the body's art and 0.78 of a tire's). Replays draw clean trucks for now. Ported to OpenMTM2 (2026-12-20: `game/truck-grime.js`,
+  `render/truck-grime.js`, the non-ray-traced shade only). Tests: `truck_grime` (7), the
   presets'.
 
 ### Helicopter response and landing preview (OMC only)
@@ -153,6 +155,8 @@ In the race console, `helipath` cycles from off to direct to full path and back 
 shows the planned segments, keeping the full route visible after pickup. Both draw through scenery
 and mark the landing surface with a ring. `helipath 0` (off) disables the preview.
 
+Ported to OpenMTM2 (2026-12-20: `game/heli-flight.js`, `worker/sim-worker.js`, `render/heli-path.js`).
+
 ### A console command for the camera (OMC only)
 
 - **OpenMTM2:** the race console has no camera command; the views, the cycle and the free look are the Camera key's
@@ -164,7 +168,7 @@ and mark the landing surface with a ring. `helipath 0` (off) disables the previe
   `reverse <0|1>` (Free look, Click to look, Reverse free look); `camera reset` the camera options, each view's tilt,
   zoom and turn and the view back to their defaults (Z-mode cameras, a GOLD mode choice, kept). The settings are stored
   and the race's camera follows at once (app.rs `camera_request`, `DeskRequest::Camera`), the view's caption as the
-  Camera key's. OpenMTM2 to follow. Tests: `camera_finds_a_view_by_number_or_name_the_camera_keys_first`,
+  Camera key's. Ported to OpenMTM2 (2026-12-20: `ui/camera-console.js`). Tests: `camera_finds_a_view_by_number_or_name_the_camera_keys_first`,
   `camera_changes_the_settings_and_asks_the_race_to_follow`.
 
 ### Idle menus are not redrawn (OMC only)
@@ -538,7 +542,7 @@ keeps the art's places wherever the art has the control.
   position at all, so the place the camera has flown to cannot be read (to note a spot, or to report a bug there, as
   with a race). Fix: a `Camera X: Y: Z:` line, read when the console opens.
 - **OMC:** already changed (the user's call, 2026-11-30): `fly_by::banner` adds the camera's position, kept up by
-  `update_desk` every frame. OpenMTM2 is to follow.
+  `update_desk` every frame. Fixed the same way in OpenMTM2 (`fly-by.js` `cameraLine`).
 
 ### Name tags show through hills and buildings
 
@@ -550,7 +554,7 @@ keeps the art's places wherever the art has the control.
 - **OMC:** already changed (the user's call, 2026-11-30): `name_sight` marches the line over the terrain and tests it
   against the track's boxes that never move (no mass, no path), filed in a 256 ft grid; `race_hud::name_tags` skips a
   hidden truck. The boxes are the model's bounds, so an arch or an open shed hides what is under it from outside.
-  OpenMTM2 is to follow (the same test in `name-tags.js`, from `build.sim.boxes`).
+  Fixed the same way in OpenMTM2 (`name-tags.js`, `game/name-sight.js`).
 
 ### A truck missing its models or textures says nothing
 
@@ -567,7 +571,7 @@ keeps the art's places wherever the art has the control.
 - **OMC:** already changed (the maintainer's request, 2026-12-01): `TruckRender::missing` (the body, the tires, the
   art the models name, from `truck::build_truck_render` and `foreign_truck`), worded by `truck::missing_notice`; a
   race logs it and shows it in the chat box or the caption as it starts (`load::truck_notices`), the Drivers preview
-  logs it, each once per truck in a run. OpenMTM2 is to follow.
+  logs it, each once per truck in a run. Fixed the same way in OpenMTM2 (`truckMissing`, `truckNotices`).
 
 ### Animated models are drawn at a frame time of their own
 
@@ -593,7 +597,7 @@ keeps the art's places wherever the art has the control.
   the stored name, so it shows the Evo garage (the tread with Studded, the five sliders) for a truck that has none.
   Fix: the Garage takes the same truck as the race.
 - **OMC:** already changed (the user's report, 2026-12-03): `screens::garage::Garage::new` reads
-  `MenuContext::player_truck` (the driver's truck, or the first shown). OpenMTM2 is to follow.
+  `MenuContext::player_truck` (the driver's truck, or the first shown). Fixed the same way in OpenMTM2 (`garage.js` `driverTruck`).
 
 ### The Driver Check-in preview cannot be turned or zoomed, and circles too low
 
@@ -610,7 +614,7 @@ keeps the art's places wherever the art has the control.
   4:3 screen, about 104.8 up it). Zooming back in narrows the lens first. The zoom is kept while the screen stays,
   for any truck picked. `menu_preview` with `ui::Ui::drag_area` and `context::PreviewControl` (`screens::drivers`),
   the room's box from omc-assets `preview::PreviewLayout::room`. The Winner's Circle's still keeps the old camera.
-  OpenMTM2 is to follow (the same in truck-preview.js, from pointer events on the preview's canvas).
+  Fixed the same way in OpenMTM2 (`game/preview-camera.js`, `render/truck-preview.js`).
 
 ### The race HUD's text has no size of its own
 
@@ -638,7 +642,7 @@ keeps the art's places wherever the art has the control.
   is all yellow while the race runs smoothly at 60. Fix: a frame on the refreshes either side of the limit's interval
   counts as the interval; a frame a refresh or more further off still shows.
 - **OMC:** already changed (the user's report, 2026-12-03): `omc-rules` `frame_limit::counted_frame_ms`, the FPS
-  counter's time in `app.rs` (`counted_dt`). OpenMTM2 is to follow.
+  counter's time in `app.rs` (`counted_dt`). Fixed the same way in OpenMTM2 (`frame-limit.js` `countedFrameMs`).
 
 ### A 4x4 Evolution 2 vehicle whose tires have no detail level is drawn without wheels
 
@@ -662,7 +666,7 @@ keeps the art's places wherever the art has the control.
   lookup) and omc-sim `cpr_anchors::evo_rest_hubs`, used by `session::create_truck`'s MTM2 branch; tests
   `crates/omc-assets/tests/evo_tire_names.rs` (Evo 2's TRUCK.POD; the Ford itself with `OMC_FORDWRC=<fordWRC.pod>`)
   and `cpr_anchors`' own. Every Evo vehicle raced under MTM2's physics now rests at 4x42.exe's ride height, not only
-  the Ford. OpenMTM2 is to follow.
+  the Ford. Fixed the same way in OpenMTM2 (`foreign-truck-build.js`, `evoRestHubs`).
 
 ### The next race forgets a view the short camera cycle picked
 
@@ -674,7 +678,7 @@ keeps the art's places wherever the art has the control.
   view only when it is one of the camera system's own, so every race after the first starts in OMTM2's Chase Far.
   Fix: the start keeps a saved view the Camera key reaches, the system's views and, with the short cycle on, its views.
 - **OMC:** already changed (a player's report, 2026-12-03): `omc-rules` `camera_rig::CameraRig::new`, test
-  `the_short_cycles_view_is_kept_for_the_next_race`. OpenMTM2 is to follow.
+  `the_short_cycles_view_is_kept_for_the_next_race`. Fixed the same way in OpenMTM2 (`cameras.js` `startView`).
 
 ### A tilted animated camera-facing model loses its tilt past its first frame
 
@@ -718,7 +722,7 @@ keeps the art's places wherever the art has the control.
   sun 8 degrees up (Dusk) one step is about 5% of the light on flat ground, so a smooth hill's light can fall in faint
   terraces along its contours. Fix: keep the normal in floats.
 - **OMC:** fixed (2026-12-13): `relief_mesh.rs` `put` keeps the normal whole (the vertex holds floats either way);
-  rounded to bytes the normals are still the JS's (`js_mesh::the_mesh_is_openmtm2s`).
+  rounded to bytes the normals are still the JS's (`js_mesh::the_mesh_is_openmtm2s`). Fixed the same way in OpenMTM2 (2026-12-20: `relief-mesh.js`, floats).
 
 ### The helicopter sets trucks down inside a converted track's ground
 

@@ -49,6 +49,9 @@
   texel coordinate in a 256-texel square whatever the picture's size, so one texture is 2^24, not 0xFF0000. The art
   sampler already repeated, but at 255 texels a face whole squares away slid k/255 of a texture: kf2416's Masters of
   Metal trucks and Half-Life Black Mesa SUV now draw as in Community Patch 4.
+- **OpenPhotex 3697de8**: `BIN_UV_SCALE` is OpenPhotex's own now and `model.rs` imports it; CPR's `.CMD` cars take
+  the same 256-texel square (`CMD_UV_SCALE`, was 0xFF0000). The relief test's SUMMIT1 row follows OpenMTM2 again (two
+  cells a ground box holds are left undrawn since v0.7.5's `terrainCellsInBoxes`).
 - **Small fixes from the tester (2026-12-15):** the Winner's Circle's Hall of Fame note no longer lies over the buttons
   (the modern table is shortened to make room); the watermark is 30% smaller, so it clears the tachometer; the gear strip
   is 20% smaller with its gears 20% closer; the timing board's times are set from the left edge of an all-zero time

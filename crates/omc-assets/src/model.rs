@@ -10,14 +10,9 @@
 //! throw; the track then lists it as missing.
 
 use crate::render_data::{Bounds, Keyframe, Model, ModelMesh};
-use openphotex::model::bin::{mrglmat, parse_bin, BinKind, BinMaterial};
+use openphotex::model::bin::{mrglmat, parse_bin, BinKind, BinMaterial, BIN_UV_SCALE};
 use std::collections::HashMap;
 
-/// A UV is a 16.16 texel coordinate in a 256-texel square, whatever the picture's real size (Traxx shifts it down by 2
-/// for a 64-pixel texture), so one texture is 2^24. A face may sit whole squares away from the first (kf2416's Masters
-/// of Metal trucks, v up to square 117) and the game wraps it back; the art sampler repeats, and a scale of 255 texels
-/// would slide such a face k/255 of a texture (OpenMTM2 src/worker/models.js `UV_SCALE`).
-const UV_SCALE: f64 = 0x1000000 as f64;
 const CUTOUT_FACE_TYPES: [i32; 2] = [0x11, 0x33];
 const FLAT_FACE_TYPE: i32 = 0x19;
 const SHINY_FACE_TYPE: i32 = 0x29;
@@ -157,8 +152,8 @@ pub fn decode_model(bytes: &[u8], name: &str, unit_scale: f64) -> Option<Model> 
                 let v = tri[j] as usize;
                 g.mesh.positions.extend([vx[v], vy[v], vz[v]]);
                 g.normals.extend(n);
-                g.mesh.uvs.push((face.u.get(k[j]).copied().unwrap_or(0) as f64 / UV_SCALE) as f32);
-                g.mesh.uvs.push((face.v.get(k[j]).copied().unwrap_or(0) as f64 / UV_SCALE) as f32);
+                g.mesh.uvs.push((face.u.get(k[j]).copied().unwrap_or(0) as f64 / BIN_UV_SCALE) as f32);
+                g.mesh.uvs.push((face.v.get(k[j]).copied().unwrap_or(0) as f64 / BIN_UV_SCALE) as f32);
             }
         }
     }
