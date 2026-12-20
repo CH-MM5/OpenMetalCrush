@@ -24,6 +24,17 @@
 - **Window controls** now match the original close button and activate on release. Drag off a button before
   releasing to cancel. The new artwork is included with the game.
 
+### Race look
+
+- **The 2D cockpit in weather** (`hud_art`, user report): in every weather but Clear the cockpit's dark parts (the roof,
+  the wheel, the dash) no longer turn see-through. Only the art's own cut-out colour is cut; a colour the weather's
+  light table darkens to black stays solid.
+- **Dust takes the scene's light** (Natural light, an OpenMetalCrush addition): the game's dust puffs dim in a shadow and
+  take the sun's colour at dusk, by the sky's and the sun's light and the sun's shadow cascades read at each puff
+  (`classic_effects.wgsl` `puff_light`); in the open they stay as bright as before. "Rich particles" puffs are kept from
+  the sun where the scene shades them (`particles.wgsl` `puff_sunlit`). With ray-traced sun shadows alone (no
+  cascades) the dust is not shadowed.
+
 ## v0.8.0
 
 - The main menu’s **Web Page** button now opens [mtm2.com](https://mtm2.com/) in your default browser, matching OpenMTM2.
