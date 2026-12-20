@@ -1635,7 +1635,7 @@ impl Session {
         let (substeps_n, substep_dt) = cp4_substeps(&rules, cp4_split);
         let step = if cp4_model { substep_dt } else { STEP };
         let max_catch_up = if cp4_model { 10484.0 / 65536.0 } else { MAX_CATCH_UP };
-        let terrain_ground = create_terrain_ground(terrain, surfaces, weather, init.water_level_ft, &rules);
+        let mut terrain_ground = create_terrain_ground(terrain, surfaces, weather, init.water_level_ft, &rules);
 
         // Static scenery: immovable upright boxes, found by a grid of 64 ft cells.
         let mut walls = Vec::new();
@@ -1695,6 +1695,9 @@ impl Session {
             (Some(a), Some(b)) => Some((u16_layer(a, sixteen), u16_layer(b, sixteen))),
             _ => None,
         };
+        if let Some((a, b)) = &ra {
+            terrain_ground.set_ground_boxes(a, b, init.cl0.as_deref(), world_cells);
+        }
 
         // The level's boxes. CommPatch4's triangle collision: each model's shape, built once from the track build's
         // triangles, and the static props whose .SRF types the tires grip by.
@@ -6925,6 +6928,77 @@ impl Session {
         let figures = t.cpr_figures?;
         let ctx = CprDriveContext { car: &figures, dt, mu: cpr::cpr_mu, others: &others, player, dry_run: player };
         t.cpr_driver.as_mut()?.step(&mut t.state, draft, &ctx)
+    }
+}
+
+#[cfg(test)]
+mod ground_box_surface_tests {
+    use super::*;
+    use openphotex_sim::mtm2::world::ground::create_terrain_ground;
+    use openphotex_sim::mtm2::world::terrain::create_terrain;
+
+    #[test]
+    fn ground_box_top_words_read_the_top_face_of_each_cell_with_a_box() {
+        let n = 4;
+        let ra0 = [100u16, 0, 0, 0];
+        let ra1 = [110u16, 0, 0, 0];
+        assert_eq!(ground_box_top_words(&ra0, &ra1, None, 2), Some(vec![0, -1, -1, -1]));
+        let mut cl0 = vec![0u8; n * 12];
+        cl0[8] = 0x01;
+        cl0[9] = 0x40;
+        cl0[10] = 0x02;
+        cl0[11] = 0x40;
+        assert_eq!(ground_box_top_words(&ra0, &ra1, Some(&cl0), 2), Some(vec![0x4001, -1, -1, -1]));
+        let mut narrow = vec![0u8; n * 6];
+        narrow[4] = 1;
+        assert_eq!(ground_box_top_words(&ra0, &ra1, Some(&narrow), 2), Some(vec![1, -1, -1, -1]));
+        assert_eq!(ground_box_top_words(&[0; 4], &[0; 4], Some(&cl0), 2), None);
+    }
+
+    #[test]
+    fn a_cell_with_a_ground_box_uses_its_top_texture_instead_of_deep_water_at_any_height() {
+        // 20 ft terrain, water level 25 ft: cells without a box are deep water (1300).
+        let terrain = create_terrain(vec![10u8; 4], Some(25.0), 2).unwrap();
+        let map = create_surface_map(vec![0u16; 4], vec![200, 400], 2).unwrap();
+        let mut ra0 = vec![0u16; 4];
+        let mut ra1 = vec![0u16; 4];
+        // Cell 0: box 200..220 ft, far above the terrain; cell 1: box 0..4 ft, far below it; cell 2: box 20..22 ft.
+        ra0[0] = 100;
+        ra1[0] = 110;
+        ra0[1] = 0;
+        ra1[1] = 2;
+        ra0[2] = 10;
+        ra1[2] = 11;
+        let mut cl0 = vec![0u8; 4 * 12];
+        for cell in [0usize, 1] {
+            cl0[cell * 12 + 8] = 1;
+        }
+        let mut ground = create_terrain_ground(terrain, Some(map), 0, Some(25.0), &MTM2_RULES);
+        ground.set_ground_boxes(&ra0, &ra1, Some(&cl0), 2);
+        assert_eq!(ground.surface(1.0, 300.0, 1.0), 400, "box far above the ground");
+        assert_eq!(ground.surface(33.0, 300.0, 1.0), 400, "box far below the ground");
+        assert_eq!(ground.surface(1.0, 300.0, 33.0), 200, "box at the ground, default top texture 0 -> Dirt 200");
+        assert_eq!(ground.surface(33.0, 300.0, 33.0), 1300, "no box: deep water");
+    }
+
+    #[test]
+    fn the_session_takes_cl0_and_uses_box_top_texture_in_water() {
+        let mut ra0 = vec![0u8; 65536];
+        let mut ra1 = vec![0u8; 65536];
+        let idx = 15 * 256 + 15;
+        ra0[idx] = 100;
+        ra1[idx] = 110;
+        let mut cl0 = vec![0u8; 65536 * 12];
+        cl0[idx * 12 + 8] = 1;
+        let init = serde_json::json!({
+            "heights": vec![10u8; 65536], "clr": vec![0u16; 65536], "textureValues": vec![200i32, 400],
+            "ra0": ra0, "ra1": ra1, "cl0": cl0, "waterLevelFt": 25.0,
+            "weather": 0, "difficulty": 1,
+            "trucks": [{ "truck": {}, "start": { "pos": [500, 25, 500], "heading": 0 }, "autopilot": false }],
+        });
+        let s = Session::new(serde_json::from_value(init).unwrap()).unwrap();
+        assert_eq!(s.world.ground.surface(500.0, 300.0, 500.0), 400);
+        assert_eq!(s.world.ground.surface(500.0, 300.0, 300.0), 1300);
     }
 }
 

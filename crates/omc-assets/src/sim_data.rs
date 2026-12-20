@@ -144,6 +144,7 @@ pub struct TrackSim {
     // Ground boxes: bytes a layer; `ground_box_v6` the version 6 depth, step and base (None: MTM's).
     pub ra0: Option<Vec<u8>>,
     pub ra1: Option<Vec<u8>>,
+    pub cl0: Option<Vec<u8>>,
     pub ground_box_v6: Option<(u8, f64, f64)>,
     /// Feet a ground box step on a level whose step is not MTM's 2 ft (a Terminal Velocity or Fury3 level's 1 ft,
     /// Hellbender's 2: track-build.js `groundBoxStepFt` without `groundBoxDepth`), the simulation's alone.

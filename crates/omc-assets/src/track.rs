@@ -1552,6 +1552,7 @@ fn build_mtm_track(vfs: &PodSet, level: Level, opts: &BuildOptions, mut clock: C
         dirt_everywhere: false,
         ra0: level.ground_boxes.ra0.clone(),
         ra1: level.ground_boxes.ra1.clone(),
+        cl0: level.ground_boxes.cl0.clone(),
         ground_box_v6: v6.then_some((level.ground_boxes.depth, level.ground_boxes.step_ft, level.ground_boxes.base_ft)),
         boxes: collision_boxes,
         collision_soups,

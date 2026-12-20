@@ -10,7 +10,8 @@
 //!   an index it never set, which reads 0. Ground at 0 is Default (0) whatever its texture, with water over it or
 //!   not: full grip, no sinking, no water drag. Monster Truck Madness 1 has no such rules (`deep_water` false): water
 //!   is what the texture says.
-//! - Inside a ground box, the box's top texture is used, with no water rule (callers pass it).
+//! - In a cell with a ground box (`.RA0` and `.RA1` differ, whatever the box's vertical placement), the box's top
+//!   texture (`.CL0` face 4) is used, with no water rule.
 
 use crate::mtm2::constants::{
     is_water_type, weather_grip, AIR_DENSITY, CUT_FACTORS, DEEP_WATER_TYPE, FROZEN_WATER_TYPE, SURFACE_MU,
@@ -69,12 +70,58 @@ pub fn texture_word_value(map: &Mtm2SurfaceMap, word: u16) -> i32 {
     map.texture_values.get((word & 0x0fff) as usize).copied().unwrap_or(0)
 }
 
-/// The terrain's type value at (x, z): the cell texture, or water below the level. `water_level_ft` None is treated
-/// as the game's level 0.
+/// The ground boxes' top-face texture words (MTM2_PHYSICS.md 2.3): one per cell, -1 where the cell has no ground box,
+/// else the `.CL0` face 4 word (texture index in bits 0-11). A cell has a box when its stored lower and upper heights
+/// differ, whatever the box's vertical placement (boxes above or below the truck, even far above or below the ground,
+/// count too). `cl0` may be the wide form (12 bytes a cell: six 2-byte words) or the narrow form (6 bytes a cell: one
+/// texture index a face); without it the boxes take texture 0. `ra0` and `ra1` are the level's height grids (8-bit
+/// bytes or version 6 16-bit values).
+pub fn ground_box_top_words(ra0: &[u16], ra1: &[u16], cl0: Option<&[u8]>, cells: usize) -> Option<Vec<i32>> {
+    let n = cells * cells;
+    if ra0.len() < n || ra1.len() < n {
+        return None;
+    }
+    let wide = cl0.is_some_and(|c| c.len() >= n * 12);
+    let narrow = !wide && cl0.is_some_and(|c| c.len() == n * 6);
+    let mut out = vec![-1; n];
+    let mut any = false;
+    for i in 0..n {
+        if ra0[i] == ra1[i] {
+            continue;
+        }
+        let mut word = 0;
+        if let Some(c) = cl0 {
+            if wide {
+                let o = i * 12 + 8;
+                word = c[o] as i32 | (c[o + 1] as i32) << 8;
+            } else if narrow {
+                word = c[i * 6 + 4] as i32;
+            }
+        }
+        out[i] = word;
+        any = true;
+    }
+    if any { Some(out) } else { None }
+}
+
+/// The terrain's type value at (x, z): the cell's ground-box top texture, its texture, or water below the level.
+/// `water_level_ft` None is treated as the game's level 0. `box_tops` is `ground_box_top_words`.
 pub fn terrain_surface_value(
     terrain: &Mtm2Terrain, map: &Mtm2SurfaceMap, x: f64, z: f64, water_level_ft: Option<f64>, snow: bool,
-    deep_water: bool, point_y: Option<f64>,
+    deep_water: bool, point_y: Option<f64>, box_tops: Option<&[i32]>,
 ) -> i32 {
+    let n = map.cells;
+    let m = (n - 1) as i32;
+    let col = ((to_int32(x * 256.0) >> 13) & m) as usize;
+    let row = ((to_int32(z * 256.0) >> 13) & m) as usize;
+    let cell = row * n + col;
+    if let Some(tops) = box_tops {
+        if let Some(&word) = tops.get(cell) {
+            if word >= 0 {
+                return texture_word_value(map, word as u16);
+            }
+        }
+    }
     if deep_water {
         let height = terrain_height_at(terrain, x, z);
         // A Community Patch 4 lake tile is deep water below the lake's surface (FUN_140203ed0, CP4_EXE_ANALYSIS.md 2).
@@ -99,11 +146,7 @@ pub fn terrain_surface_value(
             return (if snow { FROZEN_WATER_TYPE } else { DEEP_WATER_TYPE }) * 100;
         }
     }
-    let n = map.cells;
-    let m = (n - 1) as i32;
-    let col = ((to_int32(x * 256.0) >> 13) & m) as usize;
-    let row = ((to_int32(z * 256.0) >> 13) & m) as usize;
-    texture_word_value(map, map.clr[row * n + col])
+    texture_word_value(map, map.clr[cell])
 }
 
 pub fn surface_type(value: i32) -> i32 {
