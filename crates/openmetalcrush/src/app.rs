@@ -722,8 +722,19 @@ impl App {
     /// A key by its `KeyboardEvent.code` name: the keyboard's, or one the gamepad presses for its action
     /// (ui/gamepad-nav.js `pressKey`).
     fn on_key_named(&mut self, name: String, pressed: bool, repeat: bool, event_loop: &ActiveEventLoop) {
-        let combination = self.modifiers.control_key() || self.modifiers.alt_key() || self.modifiers.super_key();
-        let chord = self.modifiers.control_key() || self.modifiers.alt_key();
+        let control = self.modifiers.control_key();
+        let alt = self.modifiers.alt_key();
+        let super_key = self.modifiers.super_key();
+        let chord = control || alt;
+        // Keep replay and free-camera shortcut handling as upstream. In normal racing, a held Ctrl
+        // must not swallow the driver's other inputs, including a Ctrl key bound to the handbrake.
+        let context_combination = chord || super_key;
+        let gold = self.run.as_ref().filter(|_| self.net.is_none()).map(|_| &self.gold);
+        let combination = if self.flyer.as_ref().is_some_and(|f| f.enabled()) {
+            context_combination
+        } else {
+            race_key_combination(&name, control, alt, super_key, gold)
+        };
         if !pressed {
             self.keyboard.key_up(&name);
             self.gold.key_up(&name, self.modifiers.shift_key());
@@ -764,7 +775,7 @@ impl App {
         let shift = self.modifiers.shift_key();
         let b = self.keyboard.bindings().clone();
         // The instant replay takes the keys while it is up.
-        let key = crate::replay::ReplayKey { code: &name, shift, repeat, combination, camera: b.is("camera", &name), names: b.is("names", &name), fps: b.is("fps", &name) };
+        let key = crate::replay::ReplayKey { code: &name, shift, repeat, combination: context_combination, camera: b.is("camera", &name), names: b.is("names", &name), fps: b.is("fps", &name) };
         if self.replay_key(key, event_loop) {
             return;
         }
@@ -844,7 +855,7 @@ impl App {
         // The free camera of a watched race (ui/fly-controller.js) takes its keys while it flies.
         if let Some(f) = self.flyer.as_mut().filter(|f| f.enabled()) {
             use omc_rules::fly_controller::FlyKeyOutcome;
-            match f.key_down(&name, repeat, combination) {
+            match f.key_down(&name, repeat, context_combination) {
                 FlyKeyOutcome::Scheme(scheme, c) => {
                     self.shell.settings.fly_controls = scheme;
                     self.save_settings();
@@ -1038,8 +1049,11 @@ impl App {
         }
         // The Headlights key (L): the player's lamps; every other truck keeps what the weather gave it.
         if b.is("headlights", &name) && !repeat {
+            let model = self.slot_models.first().copied();
+            let has_aux = model.and_then(|m| self.looks.truck_lamps.get(m)).is_some_and(|l| omc_rules::truck_lights::has_roof_lamps(l))
+                || model.and_then(|m| self.looks.truck_beacons.get(m)).is_some_and(|b| !b.is_empty());
             if let Some(l) = self.lamps.first_mut() {
-                *l = omc_rules::truck_lights::toggle_lamps(*l);
+                *l = omc_rules::truck_lights::toggle_lamps(*l, has_aux);
                 let lamps = u32::from(*l);
                 if let Some(n) = self.net.as_mut() {
                     n.send_local(omc_net::net_race::LocalEvent::Lights { lamps }, self.finish_sent);
@@ -2147,13 +2161,25 @@ impl App {
         let pool_trucks: Vec<omc_rules::truck_lights::PoolTruck> = shown
             .iter()
             .enumerate()
-            .map(|(i, p)| crate::race_looks::pool_truck(p, self.lamps.get(i).copied().unwrap_or(0), self.slot_models.get(i).and_then(|&m| self.looks.truck_lamps.get(m)).map_or(&[], |l| l.as_slice())))
+            .map(|(i, p)| {
+                let mut truck = crate::race_looks::pool_truck(p, self.lamps.get(i).copied().unwrap_or(0), self.slot_models.get(i).and_then(|&m| self.looks.truck_lamps.get(m)).map_or(&[], |l| l.as_slice()));
+                truck.cabin_owner = seated.is_some() && i == target;
+                truck
+            })
             .collect();
         let mut pools = crate::race_looks::ground_pools(&pool_trucks, self.shell.settings.truck_lamps, self.weather, camera.position);
+        let roof_trucks: Vec<_> = shown.iter().enumerate().filter_map(|(i, p)| {
+            let list = self.slot_models.get(i).and_then(|&m| self.looks.truck_lamps.get(m))?;
+            crate::race_looks::roof_pool_truck(p, self.lamps.get(i).copied().unwrap_or(0), list).map(|mut truck| {
+                truck.cabin_owner = seated.is_some() && i == target;
+                truck
+            })
+        }).collect();
+        pools.extend(crate::race_looks::roof_ground_pools(&roof_trucks, self.shell.settings.truck_lamps, self.weather, camera.position));
         // Use exactly the same frame clock for the beacon's visible lamps and surface illumination.
         self.lamp_clock_ms += if self.paused { 0.0 } else { dt * 1000.0 };
         // The sparks' light in the dark (tire-effects.js `sparkLight`), with "Rich particles" in a race begun in it.
-        pools.extend(self.effects.as_ref().and_then(|fx| fx.spark_light()));
+        let spark_pool = self.effects.as_ref().and_then(|fx| fx.spark_light());
         // Custom patch: reserve at most four rear lights, nearest the camera first.
         let mut rear_pools = Vec::new();
         let mut beacons = Vec::new();
@@ -2179,7 +2205,7 @@ impl App {
             rear.sort_by(|a, b| distance(a).total_cmp(&distance(b)));
             rear_pools.extend(rear.into_iter().take(4));
         }
-        pools.extend(crate::race_looks::nearest_beacon_pools(beacons, camera.position));
+        let beacon_pools = crate::race_looks::nearest_beacon_pools(beacons, camera.position);
         // The lamps, the cockpit the view sits in, the mirror and the drag tree (`race_looks`).
         let knocks: Vec<&[omc_rules::truck_lights::Knock]> = (0..shown.len()).map(|i| self.body_dents.knocks(i)).collect();
         let mirror_window = self.race_hud.race.art.cockpit.as_ref().and_then(|c| c.layout.as_ref()?.mirrors.first()).map(|m| m.location);
@@ -2363,6 +2389,8 @@ impl App {
                 sun: self.enhanced.then_some(omc_render::renderer::SunDraw { test: sun_test.map(|h| omc_render::sun_flare::SunTest { height_at: h, wraps: true, world_ft: self.world_ft }), flare: self.shell.settings.sun_flare }),
                 contact: &contact,
                 pools: &pools,
+                beacon_pools: &beacon_pools,
+                spark_pool,
                 rear_pools: &rear_pools,
                 // The classic ground's lit twin in the weathers that light the lamps (weather-scene.js `set`).
                 ground_lit: omc_rules::weather::weather_look(self.weather).headlights,
@@ -4260,6 +4288,11 @@ pub(crate) fn wanted_vsync(cli: Option<bool>, bench: bool, setting: bool) -> boo
     cli.unwrap_or(!bench && setting)
 }
 
+/// Reserve only real Ctrl shortcuts in a race, not Ctrl as a standalone or held binding.
+fn race_key_combination(code: &str, control: bool, alt: bool, super_key: bool, gold: Option<&crate::gold::Gold>) -> bool {
+    alt || super_key || (control && gold.is_some_and(|g| g.claims_chord(code)))
+}
+
 /// A physical key as the bindings name it: the W3C `KeyboardEvent.code` (game/input/bindings.js), which winit's
 /// `KeyCode` variants follow ("KeyW", "ArrowUp", "PageUp").
 pub(crate) fn key_code_name(code: KeyCode) -> String {
@@ -4269,6 +4302,45 @@ pub(crate) fn key_code_name(code: KeyCode) -> String {
 #[cfg(test)]
 mod key_tests {
     use super::*;
+
+    #[test]
+    fn bound_ctrl_handbrake_does_not_block_driving_or_camera_keys() {
+        for ctrl in ["ControlLeft", "ControlRight"] {
+            let mut saved = std::collections::BTreeMap::new();
+            saved.insert("handbrake".to_string(), vec![ctrl.to_string()]);
+            let mut keyboard = KeyboardInput::new(Some(&saved));
+            let gold = crate::gold::Gold::new(false, 1.0);
+            for code in [ctrl, "KeyW", "KeyA", "KeyQ", "Digit1"] {
+                let combo = race_key_combination(code, true, false, false, Some(&gold));
+                assert!(!combo, "{code} must remain available with Ctrl held");
+                keyboard.key_down(code, false, combo);
+            }
+            let held = keyboard.sample();
+            assert!(held.handbrake && held.accelerate && held.left && held.shift_up);
+            keyboard.key_up(ctrl);
+            let held = keyboard.sample();
+            assert!(!held.handbrake && held.accelerate && held.left);
+            assert!(race_key_combination("KeyW", true, true, false, Some(&gold)));
+        }
+    }
+
+    #[test]
+    fn ctrl_shortcuts_still_take_precedence_only_when_available() {
+        let mut gold = crate::gold::Gold::new(false, 1.0);
+        assert!(!race_key_combination("KeyT", true, false, false, Some(&gold)));
+        gold.gold = true;
+        for code in ["KeyT", "KeyW", "KeyY", "KeyB"] {
+            assert!(race_key_combination(code, true, false, false, Some(&gold)));
+            // Passing None is the network-race path: GOLD shortcuts are unavailable.
+            assert!(!race_key_combination(code, true, false, false, None));
+        }
+        assert!(!race_key_combination("Digit1", true, false, false, Some(&gold)));
+        assert!(!race_key_combination("KeyL", true, false, false, Some(&gold)));
+        gold.z_mode = true;
+        assert!(race_key_combination("KeyL", true, false, false, Some(&gold)));
+        assert!(race_key_combination("KeyL", false, true, false, Some(&gold)));
+        assert!(race_key_combination("KeyA", false, false, true, Some(&gold)));
+    }
 
     #[test]
     fn the_first_window_is_a_share_of_the_screen_in_points() {

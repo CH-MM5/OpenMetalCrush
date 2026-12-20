@@ -120,6 +120,12 @@ impl Gold {
         }
     }
 
+    /// Whether this key forms an active Ctrl/Alt shortcut. Unclaimed Ctrl keys remain normal race inputs.
+    pub fn claims_chord(&self, code: &str) -> bool {
+        (self.z_keys() && code == "KeyL")
+            || (self.gold && matches!(code, "KeyT" | "KeyB" | "KeyW" | "KeyY"))
+    }
+
     /// Whether GOLD takes this key for its screenshot, so a number key picks no view (`claims`).
     pub fn claims(&self, code: &str, chord: bool) -> bool {
         self.gold && !chord && (code == "Digit0" || (self.slew && code == "Digit4"))
@@ -406,6 +412,25 @@ mod tests {
         typed(&mut g, "GOLD", &mut ask);
         assert!(!g.slew && g.autopilot == 0);
         assert!(sent.iter().any(|s| s == "Autopilot(Some(0))") && sent.iter().any(|s| s == "Slew(Some(false))"));
+    }
+
+    #[test]
+    fn ctrl_chords_are_reserved_only_in_their_active_modes() {
+        let mut g = Gold::new(false, ZOOM_ONE);
+        for code in ["KeyT", "KeyY", "KeyB", "KeyW", "KeyL", "ControlLeft", "KeyA", "Digit1"] {
+            assert!(!g.claims_chord(code));
+        }
+        g.gold = true;
+        for code in ["KeyT", "KeyY", "KeyB", "KeyW"] {
+            assert!(g.claims_chord(code));
+        }
+        assert!(!g.claims_chord("KeyL"));
+        assert!(!g.claims_chord("KeyA"));
+        assert!(!g.claims_chord("Digit1"));
+        g.z_mode = true;
+        assert!(g.claims_chord("KeyL"));
+        assert!(!g.claims_chord("ControlLeft"));
+        assert!(Gold::new(true, ZOOM_ONE).claims_chord("KeyL"));
     }
 
     #[test]

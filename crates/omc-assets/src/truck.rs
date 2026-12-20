@@ -120,6 +120,25 @@ pub fn first_notice(key: &str) -> bool {
     TOLD.get_or_init(Default::default).lock().map(|mut t| t.insert(key.to_uppercase())).unwrap_or(false)
 }
 
+/// Compatibility for the official 0.8.1 Freepack: Iron Verdict's roof-mounted
+/// driving lamps are authored as kind 0 (main headlights), not kind 3. Repair
+/// the known asset at load time, keeping its positions, lenses, cones, and POD
+/// bytes. Other trucks (including third-party custom headlamps) are untouched.
+fn correct_freepack_roof_lamps(file: &str, name: &str, lights: &mut [TruckLight]) {
+    if !matches!(file, "OMIRONVD.TRK" | "OMIRONVD") || !name.eq_ignore_ascii_case("Iron Verdict") {
+        return;
+    }
+    for lamp in lights {
+        // The four misclassified lamps are above the bonnet and behind the
+        // front headlamp pair, pointing forward. Preserve any edited lamps
+        // that do not match that bank's placement and role.
+        if lamp.kind == 0 && lamp.pos[1] >= 4.5 && lamp.pos[2].abs() <= 2.0
+            && lamp.heading.abs() < 0.5 && lamp.cone_length > 0.0 {
+            lamp.kind = 3;
+        }
+    }
+}
+
 /// `buildTruckRender`: an MTM truck, an MTM1 one kept apart, or another game's vehicle.
 pub fn build_truck_render(vfs: &PodSet, trk_name: &str, palettes: &PaletteResolver) -> Option<BuiltTruck> {
     if crate::foreign_truck::parse_foreign_truck_id(trk_name).is_some() {
@@ -249,6 +268,7 @@ pub fn build_truck_render(vfs: &PodSet, trk_name: &str, palettes: &PaletteResolv
             }
         })
         .collect();
+    correct_freepack_roof_lamps(&title, &manifest.truck_name, &mut lights);
     // Custom Patch: MTM1 manifests predate the TRK lamp records. Add only missing legacy lamps,
     // leaving explicit light definitions and the other games' trucks untouched.
     let synthesized = if manifest.dialect == MtmTrkDialect::Mtm1 && lights.is_empty() {
@@ -382,7 +402,7 @@ fn mtm1_lamps(body: &Model, truck_name: &str) -> Vec<TruckLight> {
     let red_head = matches!(stem, "GRAVE" | "DIGGER") || name.contains("GRAVE DIGGER");
     let center_x = (bounds.min[0] + bounds.max[0]) * 0.5;
     let mid_y = bounds.min[1] + span[1] * 0.55;
-    let mut lights = Vec::with_capacity(4);
+    let mut lights = Vec::with_capacity(6);
     for front in [true, false] {
         let (guess_x, guess_y) = profile
             .map(|(hx, hy, tx, ty)| if front { (hx, hy) } else { (tx, ty) })
@@ -414,9 +434,104 @@ fn mtm1_lamps(body: &Model, truck_name: &str) -> Vec<TruckLight> {
                     ..Default::default()
                 });
             }
+            if !front {
+                // A separate, smaller white pair inboard of the red tail lamps.
+                // Fit each lens to the rear body, including on renamed/custom MTM1 models;
+                // never paste a light onto the cab or float it beyond the body.
+                let dx = (pair[1][0] - pair[0][0]) * 0.5;
+                let y = pair[0][1];
+                let reverse_pair = [0.45, 0.30, 0.60].into_iter().find_map(|fraction| {
+                    [y, y - span[1] * 0.10, y + span[1] * 0.10].into_iter().find_map(|ry| {
+                        let left = center_x - dx * fraction;
+                        let right = center_x + dx * fraction;
+                        let zl = lamp_surface_z(body, left, ry, false)?;
+                        let zr = lamp_surface_z(body, right, ry, false)?;
+                        ((zl - end).abs() <= span[2] * 0.25 && (zr - end).abs() <= span[2] * 0.25)
+                            .then_some([[left, ry, zl], [right, ry, zr]])
+                    })
+                });
+                if let Some(reverse_pair) = reverse_pair {
+                    for pos in reverse_pair {
+                        // Kind 5 uses the existing reversing-gear switch, white lens tone and
+                        // rear surface light; no dependency on the headlight switch.
+                        lights.push(TruckLight {
+                            kind: 5,
+                            pos,
+                            radius: 0.55,
+                            heading: std::f64::consts::PI,
+                            source: "HEADLITE.RAW".into(),
+                            ..Default::default()
+                        });
+                    }
+                }
+            }
         }
     }
+    if stem.eq_ignore_ascii_case("MONSTER")
+        || name.chars().filter(|c| c.is_ascii_alphanumeric()).collect::<String>().contains("MONSTERPATROL")
+    {
+        lights.extend(mtm1_patrol_beacons(body));
+    }
     lights
+}
+
+/// The MTM1 Monster Patrol has its own seven small domes, baked into the body mesh:
+/// MONWHT, MONRED and MONBLUE. Its TRK predates lamp records. Recover the individual
+/// lens positions from the coloured mesh triangles, not MTM2's different cab geometry.
+/// The decoder batches triangles sharing a material, so distinct domes can share a mesh.
+fn mtm1_patrol_beacons(body: &Model) -> Vec<TruckLight> {
+    use crate::render_data::Bounds;
+    let mut lamps = Vec::new();
+    for (texture, source, cone, spin) in [
+        ("MONWHT.RAW", "HEADLITE.RAW", "LITEFUZZ.RAW", 6.25),
+        ("MONRED.RAW", "BRAKLITE.RAW", "REDFUZZ.RAW", -6.25),
+        ("MONBLUE.RAW", "MTM1-BEACON-BLUE.RAW", "BLUEFUZZ.RAW", 6.25),
+    ] {
+        let mut triangles: Vec<Bounds> = body.meshes.iter()
+            .filter(|m| m.texture_name.eq_ignore_ascii_case(texture))
+            .flat_map(|m| m.positions.chunks_exact(9))
+            .filter(|tri| tri.iter().all(|v| v.is_finite()))
+            .map(|tri| Bounds {
+                min: std::array::from_fn(|i| (0..3).map(|k| f64::from(tri[k * 3 + i])).fold(f64::INFINITY, f64::min)),
+                max: std::array::from_fn(|i| (0..3).map(|k| f64::from(tri[k * 3 + i])).fold(f64::NEG_INFINITY, f64::max)),
+            })
+            .collect();
+        // Each dome occupies a separate interval across the roof. Merge the triangle
+        // extents of the same dome, even if separate faces have different UVs.
+        triangles.sort_by(|a, b| a.min[0].total_cmp(&b.min[0]));
+        let mut domes: Vec<Bounds> = Vec::new();
+        for tri in triangles {
+            if let Some(dome) = domes.last_mut().filter(|d| tri.min[0] <= d.max[0] + 0.04) {
+                for i in 0..3 {
+                    dome.min[i] = dome.min[i].min(tri.min[i]);
+                    dome.max[i] = dome.max[i].max(tri.max[i]);
+                }
+            } else {
+                domes.push(tri);
+            }
+        }
+        for dome in domes {
+            let span = std::array::from_fn::<_, 3, _>(|i| dome.max[i] - dome.min[i]);
+            // This is a small lamp dome, not a large custom-painted body panel.
+            if !(0.12..=1.4).contains(&span[0]) || !(0.12..=1.4).contains(&span[2]) { continue; }
+            let mut pos = std::array::from_fn(|i| (dome.min[i] + dome.max[i]) * 0.5);
+            pos[1] += 0.08;
+            pos[2] = -pos[2]; // mesh scene z -> TRK body/game z
+            lamps.push(TruckLight {
+                kind: 4, // switched by L, never a headlight
+                pos,
+                radius: (span[0].max(span[2]) * 1.2).clamp(0.45, 0.8),
+                spin,
+                cone_length: 7.0,
+                cone_base: 0.5,
+                cone_rim: 1.4,
+                source: source.into(),
+                cone_texture: cone.into(),
+                ..Default::default()
+            });
+        }
+    }
+    lamps
 }
 
 /// Original procedural glow, only used when the installed game has no corresponding lamp artwork.
@@ -424,6 +539,7 @@ fn mtm1_lamps(body: &Model, truck_name: &str) -> Vec<TruckLight> {
 fn generated_mtm1_lamp_art(name: &str) -> Texture {
     let size = 32u32;
     let red = matches!(name, "BRAKLITE.RAW" | "REDFUZZ.RAW");
+    let blue = matches!(name, "MTM1-BEACON-BLUE.RAW" | "BLUEFUZZ.RAW");
     let beam = name.ends_with("FUZZ.RAW");
     let mut rgba = Vec::with_capacity((size * size * 4) as usize);
     for y in 0..size {
@@ -432,7 +548,7 @@ fn generated_mtm1_lamp_art(name: &str) -> Texture {
             let dy = (y as f64 + 0.5) * 2.0 / size as f64 - 1.0;
             let fade = if beam { 0.5 } else { (1.0 - dx.hypot(dy)).max(0.0).powi(2) };
             let value = (255.0 * fade) as u8;
-            rgba.extend_from_slice(&[value, if red { 0 } else { value }, if red { 0 } else { value }, 255]);
+            rgba.extend_from_slice(&[if blue { 0 } else { value }, if red || blue { 0 } else { value }, if red { 0 } else { value }, 255]);
         }
     }
     Texture { name: name.into(), width: size, height: size, rgba, source: ArtSource::Generated, has_alpha: false }
@@ -459,7 +575,7 @@ mod tests {
             ..Default::default()
         };
         let lamps = mtm1_lamps(&body, "Grave Digger");
-        assert_eq!(lamps.len(), 4);
+        assert_eq!(lamps.len(), 6);
         for l in &lamps[..2] {
             assert_eq!(l.kind, 0);
             assert!((l.pos[2] - 8.2).abs() < 1e-6);
@@ -467,19 +583,90 @@ mod tests {
             assert_eq!(l.source, "BRAKLITE.RAW");
             assert_eq!(l.cone_length, 75.0);
         }
-        for l in &lamps[2..] {
+        for l in &lamps[2..4] {
             assert_eq!(l.kind, 1);
             assert!((l.pos[2] + 6.2).abs() < 1e-6);
             assert_eq!(l.heading, std::f64::consts::PI);
             assert_eq!(l.cone_length, 0.0);
         }
+        for (l, tail) in lamps[4..].iter().zip(&lamps[2..4]) {
+            assert_eq!(l.kind, 5);
+            assert!((l.pos[2] + 6.2).abs() < 1e-6);
+            assert_eq!(l.heading, std::f64::consts::PI);
+            assert_eq!(l.source, "HEADLITE.RAW");
+            assert_eq!(l.cone_length, 0.0);
+            assert!(l.pos[0].abs() < tail.pos[0].abs());
+            assert_eq!(l.pos[0].signum(), tail.pos[0].signum());
+            assert!(l.radius < tail.radius);
+        }
         assert!(lamps[0].pos[0] < 0.0 && lamps[1].pos[0] > 0.0);
         assert!(mtm1_lamps(&Model::default(), "Empty").is_empty());
     }
 
+    #[test]
+    fn mtm1_patrol_domes_are_separate_and_use_game_z() {
+        use crate::render_data::ModelMesh;
+        let dome = |x: f32| vec![x - 0.3, 4.0, -0.5, x + 0.3, 4.0, -0.5, x, 4.5, 0.1];
+        let mut positions = dome(-1.2);
+        positions.extend(dome(1.2));
+        let body = Model { meshes: vec![
+            ModelMesh { texture_name: "MONRED.RAW".into(), positions, ..Default::default() },
+            ModelMesh { texture_name: "MONBLUE.RAW".into(), positions: dome(0.0), ..Default::default() },
+        ], ..Default::default() };
+        let lights = mtm1_patrol_beacons(&body);
+        assert_eq!(lights.len(), 3);
+        assert!(lights.iter().all(|l| l.kind == 4 && l.pos[2] > 0.0));
+        assert_eq!(lights.iter().filter(|l| l.spin < 0.0).count(), 2);
+        assert_eq!(lights.iter().filter(|l| l.source == "MTM1-BEACON-BLUE.RAW").count(), 1);
+        let blue = generated_mtm1_lamp_art("MTM1-BEACON-BLUE.RAW");
+        assert!(blue.rgba.chunks_exact(4).all(|p| p[0] == 0 && p[1] == 0));
+        assert!(blue.rgba.chunks_exact(4).any(|p| p[2] > 0));
+    }
+
+    #[test]
+    fn freepack_roof_repair_preserves_authored_geometry_and_other_trucks() {
+        let head = TruckLight { kind: 0, pos: [2.0, 1.7, 9.0], cone_length: 75.0, ..Default::default() };
+        let roof = TruckLight { kind: 0, pos: [1.0, 5.25, -0.75], cone_length: 75.0, ..Default::default() };
+        let tail = TruckLight { kind: 1, pos: [2.0, 1.7, -9.0], ..Default::default() };
+        let mut lamps = vec![head.clone(), roof.clone(), tail.clone()];
+        correct_freepack_roof_lamps("CUSTOM.TRK", "Iron Verdict", &mut lamps);
+        assert_eq!(lamps, vec![head.clone(), roof.clone(), tail.clone()]);
+        correct_freepack_roof_lamps("OMIRONVD.TRK", "Iron Verdict", &mut lamps);
+        assert_eq!(lamps, vec![head, TruckLight { kind: 3, ..roof }, tail]);
+    }
+
+    /// Optional regression on the unmodified official Freepack, not bundled with the source.
+    #[test]
+    fn freepack_roof_bank_is_independent_on_all_eight_trucks() {
+        use crate::install::mount_file_as;
+        use omc_rules::truck_lights::{self as tl, Lamp, LampState};
+        let Some(path) = std::env::var_os("OMC_FREEPACK_TRUCK_POD") else { eprintln!("skipped: set OMC_FREEPACK_TRUCK_POD"); return };
+        let vfs = PodSet::new(vec![mount_file_as(std::path::Path::new(&path), "OTRUCKS2.POD", "MTM2").unwrap()]);
+        let palettes = PaletteResolver::new(&vfs, "MTM2", None);
+        for (stem, roofs) in [("OMIRONVD",4), ("OMNEON",4), ("OMSUNDWN",4), ("OMNSHIFT",0), ("OMRIPTID",0), ("OMSCORCH",0), ("OMSWEAT",0), ("OMTHRASH",0)] {
+            let file = format!("{stem}.TRK");
+            let built = build_truck_render(&vfs, &file, &palettes).unwrap();
+            let lamps: Vec<Lamp> = built.render.lights.iter().map(|l| Lamp { kind: l.kind, pos: l.pos, cone_length: l.cone_length, ..Default::default() }).collect();
+            assert_eq!(lamps.iter().filter(|l| l.kind == 0).count(), 2, "{file}");
+            assert_eq!(lamps.iter().filter(|l| l.kind == 3).count(), roofs, "{file}");
+            let aux = tl::has_roof_lamps(&lamps);
+            assert_eq!(aux, roofs > 0, "{file}");
+            let next = tl::toggle_lamps(2, aux);
+            assert_eq!(next, if aux { 1 } else { 0 });
+            for l in &lamps {
+                if l.kind == 0 || l.kind == 3 {
+                    assert_eq!(tl::light_intensity(l, &LampState { lamps: 2, ..Default::default() }), 1.0);
+                    assert_eq!(tl::light_intensity(l, &LampState { lamps: next, ..Default::default() }), if l.kind == 0 && aux { 1.0 } else { 0.0 });
+                    assert_eq!(tl::light_intensity(l, &LampState { lamps: 0, ..Default::default() }), 0.0);
+                }
+            }
+            println!("{file}: 2 headlights, {roofs} roof lamps; L: 2 -> {next} -> 0");
+        }
+    }
+
     /// Optional regression with the player's renamed MTM1 truck pack and original MTM2 archive.
     #[test]
-    fn mtm1_trucks_get_four_lamps_without_modifying_mtm2() {
+    fn mtm1_trucks_get_lamps_without_modifying_mtm2() {
         use crate::install::mount_file_as;
         let Some(path) = std::env::var_os("OMC_MTM1_TRUCK_POD") else { eprintln!("skipped: set OMC_MTM1_TRUCK_POD"); return };
         let mtm1 = || mount_file_as(std::path::Path::new(&path), "TRUCKMTM1.POD", "MTM1").unwrap();
@@ -496,11 +683,26 @@ mod tests {
             for id in [file.clone(), mtm1_truck_id(&file)] {
                 let built = build_truck_render(&vfs, &id, &palettes).unwrap();
                 let lamps = &built.render.lights;
-                assert_eq!(lamps.len(), 4, "{id}: {lamps:?}");
+                let patrol = stem == "MONSTER";
+                assert_eq!(lamps.len(), if patrol { 13 } else { 6 }, "{id}: {lamps:?}");
+                let beacons: Vec<_> = lamps.iter().filter(|l| l.kind == 4).collect();
+                assert_eq!(beacons.len(), if patrol { 7 } else { 0 }, "{id}");
+                if patrol {
+                    for (colour, count) in [("LITEFUZZ.RAW", 1), ("REDFUZZ.RAW", 3), ("BLUEFUZZ.RAW", 3)] {
+                        assert_eq!(beacons.iter().filter(|l| l.cone_texture == colour).count(), count, "{id}");
+                    }
+                    assert!(beacons.iter().all(|l| (4.1..=4.65).contains(&l.pos[1]) && l.spin.abs() > 0.0 && l.radius > 0.0), "{id}");
+                    for l in &beacons {
+                        assert!(built.textures.iter().any(|t| t.name == lamp_texture_key(&l.cone_texture)), "{id}");
+                    }
+                }
                 assert_eq!(lamps.iter().filter(|l| l.kind == 0 && l.cone_length > 0.0).count(), 2, "{id}");
                 assert_eq!(lamps.iter().filter(|l| l.kind == 1).count(), 2, "{id}");
+                assert_eq!(lamps.iter().filter(|l| l.kind == 5 && l.source == "HEADLITE.RAW").count(), 2, "{id}");
                 for l in lamps {
-                    assert!(l.pos[2].is_sign_positive() == (l.kind == 0), "{id}");
+                    if l.kind != 4 {
+                        assert!(l.pos[2].is_sign_positive() == (l.kind == 0), "{id}");
+                    }
                     assert!(built.textures.iter().any(|t| t.name == lamp_texture_key(&l.source)), "{id}");
                     if l.kind == 0 {
                         assert_eq!(l.cone_texture, if stem == "GRAVE" { "REDFUZZ.RAW" } else { "LITEFUZZ.RAW" }, "{id}");

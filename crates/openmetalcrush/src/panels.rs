@@ -458,6 +458,10 @@ impl UiPanels {
                     self.save(settings);
                     rest.push(PanelAction::Use(Box::new(settings.clone())));
                 }
+                PanelAction::SetOptionsHeight(height) => {
+                    settings.options_window_height = height;
+                    self.save(settings);
+                }
                 PanelAction::SetMounts(m) => {
                     settings.mounts = crate::game_folder::stored_mounts(m, &settings.mounts);
                     self.options.mounts_changed(&settings.mounts);

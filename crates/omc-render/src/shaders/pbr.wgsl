@@ -214,17 +214,19 @@ fn pbr_sun_light(s: PbrSurface, v: vec3<f32>, shadow: f32) -> vec3<f32> {
 #ifdef POOLS
 // Evaluates all active spot lights (truck headlights, start gantry, CP3 track lights) with full PBR specular.
 fn pbr_pools_light(s: PbrSurface, world: vec3<f32>, v: vec3<f32>) -> vec3<f32> {
-    return pbr_pools_light_of(s, world, v, false, false);
+    return pbr_pools_light_of(s, world, v, false, false, false);
 }
 
 // `pbr_pools_light` on a model or a camera-facing card (`model`, `card`; light.wgsl `pools_light_of`).
-fn pbr_pools_light_of(s: PbrSurface, world: vec3<f32>, v: vec3<f32>, card: bool, model: bool) -> vec3<f32> {
+fn pbr_pools_light_of(s: PbrSurface, world: vec3<f32>, v: vec3<f32>, card: bool, model: bool, cockpit: bool) -> vec3<f32> {
     var sum = vec3<f32>(0.0);
 #ifdef RT_LAMP_SHADOWS
     let mask = select(RT_MASK_ALL, RT_MASK_ALL & ~RT_MASK_CARDS, card);
 #endif
     let count = u32(view.pools.x);
     for (var i = 0u; i < count; i++) {
+        // The seated truck's roof shields its interior even without the exterior mesh.
+        if cockpit && view.pool_colour[i].w > 0.5 { continue; }
         let to = view.pool_at[i].xyz - world;
         let d = max(length(to), 1e-4);
         let l = to / d;
@@ -257,7 +259,7 @@ fn pbr_pools_light_of(s: PbrSurface, world: vec3<f32>, v: vec3<f32>, card: bool,
 #ifdef RT_LAMP_SHADOWS
     // The trucks' lamps as lights (lamps.wgsl), diffuse: with PBR materials on they lit nothing, the trucks and the
     // PBR ground dark in a lamp's light (user, 2026-12-17).
-    sum += s.albedo * (1.0 - s.metallic) * lamps_light_of(world, s.normal, card, model) / PBR_PI;
+    sum += s.albedo * (1.0 - s.metallic) * lamps_light_of(world, s.normal, card, model, cockpit) / PBR_PI;
 #endif
     return sum;
 }

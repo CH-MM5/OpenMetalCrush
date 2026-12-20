@@ -356,7 +356,7 @@ fn lamp_air(in: ShaftOut, eye: vec3<f32>, way: vec3<f32>, t0: f32, t1: f32, scal
             continue;
         }
 #ifdef RT_BEAM_MAPPED
-        lit *= lamp_seen_near(in.beam, p, d);
+        lit *= lamp_seen_near(in.beam, p, back);
 #else
         let at = view.eye.xyz + seen_way * (t * scale);
         let to = in.lamp - at;

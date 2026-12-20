@@ -49,10 +49,11 @@ struct View {
     // colour; x of `pools` how many are summed (0 while none is lit), y 1 where the classic ground is lit (the weathers
     // that light the lamps: weather-scene.js `set`), z their light on a model as a share of the ground's (light.wgsl
     // `pools_light_of`, lamps.wgsl `lamp_knee`; light_rig.rs `model_glow`).
-    pool_at: array<vec4<f32>, 16>,
-    pool_way: array<vec4<f32>, 16>,
-    pool_cone: array<vec4<f32>, 16>,
-    pool_colour: array<vec4<f32>, 16>,
+    pool_at: array<vec4<f32>, 32>,
+    pool_way: array<vec4<f32>, 32>,
+    pool_cone: array<vec4<f32>, 32>,
+    // rgb: lamp colour; w: 1 if its own cockpit is shielded.
+    pool_colour: array<vec4<f32>, 32>,
     pools: vec4<f32>,
     // The start gantry with "Truck lamps" (world.wgsl `START_LAMPS`, start-lamps.js): the red and the green bar's face
     // (`uLampBar`: from x, to x, its middle's height, how many lamps, in the model's frame) and lit colour (`uLampLit`).
@@ -75,7 +76,7 @@ struct View {
     // The truck each light on the ground belongs to (renderer.rs `pool_owners`): its centre (scene) and reach, feet, 0
     // for none. Its rays leave it out (light.wgsl `pools_light` with RT_LAMP_SHADOWS): the game's own pool stands
     // inside its truck.
-    pool_owner: array<vec4<f32>, 16>,
+    pool_owner: array<vec4<f32>, 32>,
     // The lamps as lights with ray-traced lamp shadows (lamps.wgsl, glow.wgsl `lamp_air`): x 1 where a beam's light in
     // the air stops at the scene's depth (the race camera's view), y and z the projection's depth terms (the distance
     // ahead at a depth is y / (depth + z)), w how much of the lamps' light the air scatters a foot (renderer.rs

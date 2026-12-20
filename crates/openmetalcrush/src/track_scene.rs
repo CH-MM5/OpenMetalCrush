@@ -1790,6 +1790,7 @@ fn truck_model(p: &mut Packer<'_>, r: &RenderData, t: &TruckRender, look: Look) 
         .lights
         .iter()
         .map(|l| TruckLamp {
+            main_headlight: l.kind == 0,
             lens: l.source_texture.and_then(|id| p.texture(r, id)),
             radius: l.radius as f32,
             beam: (l.cone_length > 0.0).then(|| Beam { length: l.cone_length as f32, base: l.cone_base as f32, rim: l.cone_rim as f32, fuzz: l.cone_texture_id.and_then(|id| {

@@ -437,7 +437,7 @@ impl CameraRig {
     /// The mouse moved: look round, on every view but BlimpCam and RaceCam: round the truck on the chase views, round
     /// the cab in the cockpit (3D, 2D or none) and the Hood (user 2026-12-15).
     pub fn mouse_move(&mut self, dx: f64, dy: f64, buttons_held: bool) {
-        if self.view != 3 && self.view != 4 && !(self.view == 0 && self.cockpit_art) && crate::camera_look::looks_with(self.look.options, buttons_held) {
+        if !self.temporary_external_back && self.view != 3 && self.view != 4 && !(self.view == 0 && self.cockpit_art) && crate::camera_look::looks_with(self.look.options, buttons_held) {
             self.look.move_by(dx, dy);
         }
     }
@@ -482,14 +482,18 @@ impl CameraRig {
             }
             self.fov = fov_for(self.view, base_fov);
         }
+        let was_external_back = self.temporary_external_back;
         self.step_race_direction(keys);
         self.step_zoom(keys, dt);
-        self.tilt(keys, pad_tilt, dt);
-        if !self.temporary_external_back {
+        // Custom Patch: the rear preview is temporary. Do not overwrite the saved pan/tilt
+        // or let the mouse's automatic return run out while the previous view is hidden.
+        // On the first frame back, restore the previous orbit exactly, then resume controls.
+        if !self.temporary_external_back && !was_external_back {
+            self.tilt(keys, pad_tilt, dt);
             self.turn(keys, pad_turn, dt);
+            self.look.step(dt);
         }
         self.look.set_back(!keys.race_direction_controls && keys.look_back);
-        self.look.step(dt);
         if self.view == 0 {
             // The fallback cockpit and the 3D cockpit share exactly the same head motion.
             self.step_cockpit(keys, pad_tilt, pad_turn, dt);
@@ -753,6 +757,37 @@ mod tests {
         assert!(back.forward[2] < -0.5, "straight back from a side view: {:?}", back.forward);
         let side_again = rig.frame(&truck(), idle, 0.0, 0.016, &world);
         assert!((side_again.forward[0] - side.forward[0]).abs() < 1e-6 && (side_again.forward[2] - side.forward[2]).abs() < 1e-6, "{side:?} {side_again:?}");
+    }
+
+    #[test]
+    fn momentary_external_look_back_preserves_mouse_and_stick_pan() {
+        let flat = |_: f64, _: f64| 0.0;
+        let world = CameraWorld { height: &flat, straights: &[], centroid: None, surfaces: None };
+        let idle = ViewKeys { race_direction_controls: true, ..Default::default() };
+        for hold in [false, true] {
+            let mut settings = RigSettings { camera_system: "mtm2".into(), ..Default::default() };
+            settings.look.hold = hold;
+            let mut rig = CameraRig::new(settings, Some(2));
+            rig.frame(&truck(), idle, 0.0, 0.016, &world);
+            rig.frame_with_pad_turn(&truck(), idle, 0.4, 0.6, 0.2, &world);
+            rig.mouse_move(80.0, -25.0, false);
+            rig.frame(&truck(), idle, 0.0, 0.016, &world);
+            let orbit = (rig.heading_by, rig.pitch_by, rig.look.mouse_yaw(), rig.look.pitch());
+            assert!(orbit.0.abs() > 1e-6 && orbit.2.abs() > 1e-6);
+            let rear = ViewKeys { look_back: true, ..idle };
+            // Longer than the normal mouse recenter delay, with stick/mouse input while held.
+            for _ in 0..50 {
+                rig.frame_with_pad_turn(&truck(), rear, 1.0, -1.0, 0.1, &world);
+                rig.mouse_move(20.0, 10.0, false);
+            }
+            rig.frame(&truck(), idle, 0.0, 0.016, &world);
+            assert_eq!((rig.heading_by, rig.pitch_by, rig.look.mouse_yaw(), rig.look.pitch()), orbit);
+            if !hold {
+                // Ordinary automatic recenter resumes after the momentary view.
+                for _ in 0..50 { rig.frame(&truck(), idle, 0.0, 0.1, &world); }
+                assert!(rig.look.mouse_yaw().abs() < orbit.2.abs());
+            }
+        }
     }
 
     #[test]
