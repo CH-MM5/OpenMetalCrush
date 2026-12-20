@@ -336,14 +336,28 @@ fn xorshift(s: &mut u64) -> f64 {
     (*s >> 11) as f64 / (1u64 << 53) as f64
 }
 
+/// The first screen (`main.js`): an invite link goes to its room, `--menu` picks one, then Options' "Skip start screen"
+/// opens Driver Check-in instead of the Start screen.
+fn opening_route(invite: Option<(String, String)>, menu: Option<&str>, skip_start_screen: bool) -> Route {
+    if let Some(i) = invite {
+        return Route::Rooms { invite: Some(i) };
+    }
+    if let Some(route) = menu.and_then(route_named) {
+        return route;
+    }
+    if skip_start_screen {
+        Route::Drivers
+    } else {
+        Route::Start
+    }
+}
+
 impl Game {
     pub fn new(args: Args, launched: Instant) -> Game {
         // An invite link (`?room=CODE&server=address`, app/net.js `inviteLink`) goes straight to that room (main.js).
         let invite = args.invite.as_deref().and_then(crate::cli::invite_of);
-        let first = match invite {
-            Some(i) => Route::Rooms { invite: Some(i) },
-            None => args.menu.as_deref().and_then(route_named).unwrap_or(Route::Start),
-        };
+        let panels = crate::panels::Shell::load();
+        let first = opening_route(invite, args.menu.as_deref(), panels.settings.skip_start_screen);
         let seed = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos() as u64).unwrap_or(1) | 1;
         let vr_available = args.vr_mock || omc_render::xr::probe_xr().is_available();
         Game {
@@ -353,7 +367,7 @@ impl Game {
             idle: MenuIdle::default(),
             window: None,
             renderer: None,
-            panels: Some(crate::panels::Shell::load()),
+            panels: Some(panels),
             pads: Pads::new(),
             pad_nav: PadNav::default(),
             vfs: None,
@@ -2170,6 +2184,11 @@ mod tests {
         assert_eq!(route_named("race-select"), Some(Route::Races));
         assert_eq!(route_named("hall"), Some(Route::Hall));
         assert_eq!(route_named("nope"), None);
+        assert_eq!(opening_route(None, None, false), Route::Start);
+        assert_eq!(opening_route(None, None, true), Route::Drivers, "Skip start screen opens Driver Check-in");
+        assert_eq!(opening_route(None, Some("start"), true), Route::Start, "--menu still picks the screen");
+        assert_eq!(opening_route(None, Some("races"), true), Route::Races);
+        assert_eq!(opening_route(Some(("ABC123".into(), "host".into())), Some("start"), true), Route::Rooms { invite: Some(("ABC123".into(), "host".into())) });
         assert!(matches!(menu_key(KeyCode::Escape, false), Some(Key::Escape)));
         assert_eq!(menu_key(KeyCode::Tab, true), Some(Key::ShiftTab));
     }

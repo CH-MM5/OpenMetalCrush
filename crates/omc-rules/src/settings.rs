@@ -562,6 +562,8 @@ pub struct Settings {
     /// Every in-game text in OpenMTM2's own font (Russo One) instead of an installed game's bitmap fonts; on by default
     /// from v0.8.0 (settings version 17), off in the classic presets.
     pub system_font: bool,
+    /// Open Driver Check-in at launch instead of the Start screen. Off by default (Options, Advanced, OMTM2).
+    pub skip_start_screen: bool,
     /// OMC only (user, 2026-12-03; not in OpenMTM2): the race HUD's text size, percent (`options_lists::hud_text_scale`):
     /// the timing board, the gauges' figures, the drive mode and the loading board. The version mark keeps its size.
     pub hud_text_size: u32,
@@ -846,6 +848,7 @@ impl Default for Settings {
             names: 0,
             name_transparency: 0.5,
             system_font: true,
+            skip_start_screen: false,
             hud_text_size: 100,
             solo_chat: true,
             caption_bar: false,
@@ -2036,6 +2039,10 @@ mod tests {
         assert_eq!(old.names, 0);
         assert!(old.drag_beams);
         assert_eq!(load(json!({ "version": 13, "names": 2 })).names, 2);
+        assert!(!d.skip_start_screen, "off by default");
+        assert!(!old.skip_start_screen);
+        assert!(load(json!({ "skipStartScreen": true })).skip_start_screen);
+        assert!(Settings::from_json(&Settings { skip_start_screen: true, ..Default::default() }.to_json()).skip_start_screen);
     }
 
     #[test]
@@ -2085,7 +2092,7 @@ mod tests {
     #[test]
     fn the_json_keys_are_openmtm2s() {
         let v = Settings::default().to_value();
-        for key in ["aiYeeHaw", "cp4SubstepsOffline", "zModeZoom", "cockpit3d", "mtm1NoOverlap", "looseWheelsRepairS", "hdWeather", "fpsLimitValue", "replayFreeLook", "omcMounts"] {
+        for key in ["aiYeeHaw", "cp4SubstepsOffline", "zModeZoom", "cockpit3d", "mtm1NoOverlap", "looseWheelsRepairS", "hdWeather", "fpsLimitValue", "replayFreeLook", "skipStartScreen", "omcMounts"] {
             assert!(v.get(key).is_some(), "{key}");
         }
         assert_eq!(v["net"]["chatFadeS"], 8);

@@ -1374,6 +1374,7 @@ impl OptionsPanel {
                 toggle(ui, &next_race(t, "Neutral from 1st only when slow", ir), &mut s.cp4_low_speed_neutral, h("Community Patch 4 beta 0.55's shifting: in 1st gear and rolling forward, Neutral and Reverse can be picked only at 30 mph or slower. From the next race").as_deref());
             }
             4 => {
+                toggle(ui, &t.s("Skip start screen"), &mut s.skip_start_screen, h("At launch, open Driver Check-in instead of the Start screen. Not in the games. From the next start").as_deref());
                 toggle(ui, &t.s("Terrain overlap"), &mut s.terrain_overlap, h("The ground tiles overlap by two pixels, as Monster Truck Madness 2 draws them. Off, they meet edge to edge, as MTM1 draws them. Some HD texture packs need it on. From the next race").as_deref());
                 toggle(ui, &t.s("Shift gears in automatic"), &mut s.shift_in_auto, h("With Automatic gears: the shift keys and a gamepad's LB and RB still change gear, to shift down before a corner. The chosen gear holds until the engine reaches its redline or drops too low, then the automatic box takes over again. Not in the games").as_deref());
                 toggle(ui, &t.s("OpenMTM2 font in-game"), &mut s.system_font, h("Every text in the race, the replays and the fly-bys (the timing board, the messages, the names, the map, the gauges and the loading screen) in OpenMTM2's own font instead of the game's bitmap fonts. Not in the games").as_deref());
