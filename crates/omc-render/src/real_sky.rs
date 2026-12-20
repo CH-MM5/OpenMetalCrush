@@ -71,6 +71,7 @@ struct SkyUniform {
     march: [f32; 4],
     gather: [f32; 4],
     misc: [f32; 4],
+    lights: [f32; 4],
 }
 
 /// The clouds' noises (sky_noise.wgsl), made once on the graphics card for the renderer and kept across races.
@@ -157,6 +158,8 @@ pub(crate) struct SkyFrame {
     pub dome_radius: f32,
     /// The weather shows the sky (weather-scene.js `skyShown`): without, nothing of it is worked out.
     pub shown: bool,
+    /// Options' "Night sky brightness" (`light_rig::real_sky_shade`).
+    pub night: f32,
 }
 
 /// The clouds' pictures at one size: this frame's march, and the two the frames are gathered in turn about.
@@ -591,7 +594,9 @@ impl RealSky {
         u.march = [qd.steps as f32, qd.light_steps as f32, qd.detail as u32 as f32, MARCH_REACH_FT];
         u.gather = [self.restart as u32 as f32, GATHER_SHARE, qd.mirror_steps as f32, clouds_on as u32 as f32];
         // The weather's own heap size: the heaps' height is read against it, so bigger heaps spread wide, not tall.
-        u.misc = [self.hdr as u32 as f32, MOON_PHASE, look.clouds.size_ft as f32, 0.0];
+        // w: the sky drawn darker at Dusk, Night and Pitch Black (`light_rig::real_sky_shade`).
+        u.misc = [self.hdr as u32 as f32, MOON_PHASE, look.clouds.size_ft as f32, crate::light_rig::real_sky_shade(f.weather, f.night)];
+        u.lights = [crate::light_rig::real_sky_lights(f.weather), 0.0, 0.0, 0.0];
         q.write_buffer(&self.buffer, 0, bytemuck::bytes_of(&self.uniform));
         if eye {
             self.last = Some((turn_lens, f.eye, f.forward));

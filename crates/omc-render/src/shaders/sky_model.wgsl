@@ -45,8 +45,12 @@ struct SkyParams {
     // gathered picture, z the steps of the sky's round picture, w 1 where there are clouds at all.
     gather: vec4<f32>,
     // x 1 where the picture is light (half floats, through the lens), 0 where it is the screen's encoding; y the moon's
-    // lit share (0 new, 1 full); z, w unused.
+    // lit share (0 new, 1 full); z the weather's heap size, feet; w how bright the sky is drawn (light_rig.rs
+    // `real_sky_shade`: Dusk, Night and Pitch Black darker).
     misc: vec4<f32>,
+    // x how bright the stars and the sun's or the moon's disc are drawn (light_rig.rs `real_sky_lights`: Night's sky
+    // is darker than its stars, `real_sky_shade`).
+    lights: vec4<f32>,
 };
 
 @group(1) @binding(0) var<uniform> sky: SkyParams;

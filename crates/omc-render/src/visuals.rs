@@ -63,6 +63,10 @@ pub struct RenderVisuals {
     /// "Realistic water" (water_real.wgsl, docs/WATER.md): with Reflective water in the enhanced look, the water mirrors
     /// the world drawn mirrored in its plane, and its bed takes the waves' light.
     pub water_real: bool,
+    /// Options' "Night sky brightness" and "Night glow", shares of OMC's own (1 its own; user, 2026-12-18):
+    /// light_rig.rs `real_sky_shade`, `dark_glow`.
+    pub night_sky: f32,
+    pub night_glow: f32,
 }
 
 /// Hardware ray tracing's switches (Options, Advanced; an OpenMetalCrush desktop addition): the sun's shadow, the
@@ -86,7 +90,7 @@ impl RtSwitches {
 impl Default for RenderVisuals {
     /// The game's own picture, drawn straight to the window: what the menus' truck previews draw.
     fn default() -> Self {
-        RenderVisuals { on: Visuals::default(), light: false, aa: AaChoice::Off, render_scale: 1.0, weather_level: 0, box_grain: false, water_reflections: false, truck_reflections: false, pools: false, backdrops: false, weather: 0, gtao: false, ssr: false, taau: false, sharpness: 0.0, rt: RtSwitches::default(), sky: false, clouds: 0, cloud_options: omc_rules::sky::CloudOptions::default(), pbr: false, pbr_relief_percent: omc_rules::materials::DEFAULT_PBR_STRENGTH, water_real: false }
+        RenderVisuals { on: Visuals::default(), light: false, aa: AaChoice::Off, render_scale: 1.0, weather_level: 0, box_grain: false, water_reflections: false, truck_reflections: false, pools: false, backdrops: false, weather: 0, gtao: false, ssr: false, taau: false, sharpness: 0.0, rt: RtSwitches::default(), sky: false, clouds: 0, cloud_options: omc_rules::sky::CloudOptions::default(), pbr: false, pbr_relief_percent: omc_rules::materials::DEFAULT_PBR_STRENGTH, water_real: false, night_sky: 1.0, night_glow: 1.0 }
     }
 }
 
@@ -124,6 +128,8 @@ impl RenderVisuals {
             pbr: settings.pbr_materials && enhanced,
             pbr_relief_percent: settings.pbr_material_strength.min(omc_rules::materials::MAX_PBR_STRENGTH),
             water_real: settings.realistic_water && on.water && enhanced,
+            night_sky: settings.night_sky.clamp(omc_rules::settings::NIGHT_SKY_RANGE.0, omc_rules::settings::NIGHT_SKY_RANGE.1) as f32 / 100.0,
+            night_glow: settings.night_glow.min(omc_rules::settings::NIGHT_GLOW_MAX) as f32 / 100.0,
         }
     }
 

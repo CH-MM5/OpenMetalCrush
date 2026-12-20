@@ -65,7 +65,8 @@ pub fn image_of(font: &Font) -> SpriteImage {
 
 impl HudArt {
     /// `race_type`: "summit" takes the Summit Rumble's loading screen.
-    pub fn load(vfs: &PodSet, weather: i32, race_type: &str) -> HudArt {
+    /// `sit` is the track's .SIT path, whose level palette the cockpit art is darkened in (`race_colours`).
+    pub fn load(vfs: &PodSet, weather: i32, race_type: &str, sit: Option<&str>) -> HudArt {
         let font = |stem: &str, id: u64| {
             omc_assets::ui_art::bitmap_font(vfs, stem)
                 .map(|f| Arc::new(Font::new(id, f.width, f.height, f.line_height, f.glyphs.iter().map(|(c, g)| (*c, Glyph { x: g.x, y: g.y, w: g.w, h: g.h })), &f.mask)))
@@ -75,7 +76,7 @@ impl HudArt {
             message: font("FNT2_480", FONT_IDS[1]),
             lcd: font("FNTO_480", FONT_IDS[2]),
             needle: needle(vfs),
-            cockpit: cockpit(vfs, weather).map(Arc::new),
+            cockpit: cockpit(vfs, weather, sit).map(Arc::new),
             loading: omc_assets::ui_art::loading_screen(vfs, race_type)
                 .map(|i| SpriteImage { id: next_id(), width: i.width as u32, height: i.height as u32, rgba: Arc::new(i.rgba) }),
         }
@@ -187,25 +188,95 @@ fn recolor_shifter(
     (day, night)
 }
 
+/// A race's colours for the cockpit art (cockpit-art.js `raceColours`, `paletteSet`): a palette's .ACT bytes as the
+/// game reads them, as drawn, and its RGB555 lookup (`FOG\\<stem>.MAP`, or built as the game builds it, with the
+/// brightness table it fills).
+struct RaceColours {
+    act: Vec<u8>,
+    palette: Vec<u8>,
+    lookup: Vec<u8>,
+    bright: Option<Vec<f32>>,
+}
+
+/// `paletteSet`: `ART\\<stem>.ACT` with its lookup `FOG\\<stem>.MAP`.
+fn palette_set(vfs: &PodSet, stem: &str) -> Option<RaceColours> {
+    let bytes = read(vfs, &format!("ART\\{stem}.ACT"))?;
+    let palette = decode_act_palette(&bytes)?;
+    let act = bytes.get(..768)?.to_vec();
+    if let Some(map) = read(vfs, &format!("FOG\\{stem}.MAP")).filter(|m| m.len() >= 32768) {
+        return Some(RaceColours { act, palette, lookup: map[..32768].to_vec(), bright: None });
+    }
+    let (lookup, bright) = omc_rules::hud::cockpit::build_palette_lookup(&act);
+    Some(RaceColours { act, palette, lookup, bright: Some(bright) })
+}
+
+/// The last part of a POD path.
+fn title_of(path: &str) -> &str {
+    path.rsplit(['\\', '/']).next().unwrap_or(path)
+}
+
+/// `raceColours`: the track's level palette (its .SIT's .LVL's .ACT; `ART\\OLDMTM.ACT` on an old-MTM level), or None
+/// for a track without an MTM2 level palette.
+fn race_colours(vfs: &PodSet, sit_path: &str) -> Option<RaceColours> {
+    let sit_bytes = read(vfs, sit_path)?;
+    let title = title_of(sit_path);
+    let stem = title.split('.').next().unwrap_or(title).to_uppercase();
+    let sit = openphotex::mtm::sit::parse_mtm_sit(&sit_bytes, title, 0.0);
+    let lvl_title = if sit.lvl_name.is_empty() { format!("{stem}.LVL") } else { title_of(&sit.lvl_name).to_string() };
+    let lvl_bytes = read(vfs, &format!("LEVELS\\{lvl_title}")).or_else(|| read(vfs, &format!("LEVELS\\{stem}.LVL")))?;
+    let lvl = openphotex::mtm::sit::parse_mtm_lvl(&lvl_bytes)?;
+    let act_stem = if lvl.level_type == omc_rules::hud::cockpit::OLD_MTM_LEVEL {
+        "OLDMTM".to_string()
+    } else if !lvl.act_name.is_empty() {
+        let t = title_of(&lvl.act_name);
+        t.split('.').next().unwrap_or(t).to_uppercase()
+    } else {
+        return None;
+    };
+    palette_set(vfs, &act_stem)
+}
+
 /// `loadCockpit`: the 2D cockpit and the finder, or the finder alone without a 2D cockpit; None without either.
-fn cockpit(vfs: &PodSet, weather: i32) -> Option<CockpitArt> {
+/// In a weather other than Clear the panels, wheel, shifter and finder are darkened as the game darkens them
+/// (MONSTER_EXE_ANALYSIS.md 11, "Which palette the cockpit art is in"): each bitmap moved into the race's palette (its
+/// own .ACT's colours through the level's RGB555 lookup), then each index through the light table the race builds from
+/// the level's palette at the weather's level, and shown in the level's palette; a track with no MTM2 level palette
+/// takes `ART\\VGA.ACT`, `FOG\\VGA.MAP` and `FOG\\VGA.LTE`. OMC had kept only the last: each bitmap's own indices
+/// through `VGA.LTE`, which garbled every bitmap with its own palette in every weather but Clear (user, 2026-12-18).
+fn cockpit(vfs: &PodSet, weather: i32, sit: Option<&str>) -> Option<CockpitArt> {
     let layout = read(vfs, "DATA\\POWERBIG.480").and_then(|b| parse_cockpit_layout(&b));
-    let fallback = read(vfs, "ART\\METALCR2.ACT").and_then(|b| decode_act_palette(&b));
-    // Darkened as the game darkens it in the weather (worker/cockpit-art.js `shadeRow`, `shadeIndices`).
-    let lte = omc_rules::hud::cockpit::cockpit_shade_level(weather).and_then(|_| read(vfs, "FOG\\VGA.LTE"));
-    let shade: Option<Vec<u8>> = omc_rules::hud::cockpit::cockpit_shade_level(weather).and_then(|l| omc_rules::hud::cockpit::shade_row(lte.as_deref()?, l).map(|r| r.to_vec()));
+    // The shifter and mirror frame have no .ACT of their own; they are drawn in the game's METALCR2 palette.
+    let metal = read(vfs, "ART\\METALCR2.ACT");
+    let fallback = metal.as_deref().and_then(decode_act_palette);
+    let level = omc_rules::hud::cockpit::cockpit_shade_level(weather);
+    let shaded_set: Option<(RaceColours, Vec<u8>)> = level.and_then(|l| {
+        let race = sit.and_then(|p| race_colours(vfs, p));
+        let shade = match &race {
+            Some(r) => Some(omc_rules::hud::cockpit::race_shade_row(&r.act, l, r.bright.as_deref())),
+            None => read(vfs, "FOG\\VGA.LTE").and_then(|lte| omc_rules::hud::cockpit::shade_row(&lte, l).map(|r| r.to_vec())),
+        }?;
+        Some((race.or_else(|| palette_set(vfs, "VGA"))?, shade))
+    });
     let sprite = |stem: &str, w: f64, h: f64, shaded: bool| -> Option<SpriteImage> {
         let (w, h) = (w as usize, h as usize);
         if w == 0 || h == 0 {
             return None;
         }
         let raw = read(vfs, &format!("ART\\{stem}.RAW"))?;
-        let palette = read(vfs, &format!("ART\\{stem}.ACT")).and_then(|b| decode_act_palette(&b)).or_else(|| fallback.clone())?;
+        let own = read(vfs, &format!("ART\\{stem}.ACT"));
+        let palette = own.as_deref().and_then(decode_act_palette).or_else(|| fallback.clone())?;
         if raw.len() < w * h {
             return None;
         }
-        let px = omc_rules::hud::cockpit::shade_indices(&raw[..w * h], shade.as_deref().filter(|_| shaded));
-        let img = decode_indexed_image(&px, &palette, w, h, true).ok()?;
+        let img = match shaded_set.as_ref().filter(|_| shaded) {
+            Some((colours, shade)) => {
+                // The game's loader reads the .ACT's bytes as they are; with none, the fallback stands in.
+                let own_bytes = own.as_deref().and_then(|b| b.get(..768)).unwrap_or(&palette);
+                let px = omc_rules::hud::cockpit::shade_indices(&omc_rules::hud::cockpit::to_race_palette(&raw[..w * h], own_bytes, &colours.lookup), Some(shade));
+                decode_indexed_image(&px, &colours.palette, w, h, true).ok()?
+            }
+            None => decode_indexed_image(&raw[..w * h], &palette, w, h, true).ok()?,
+        };
         Some(SpriteImage { id: next_id(), width: w as u32, height: h as u32, rgba: Arc::new(img.rgba) })
     };
     let finder: HashMap<&'static str, SpriteImage> =
@@ -257,7 +328,7 @@ mod tests {
     fn the_finder_loads_without_a_2d_cockpit() {
         let Some(dir) = std::env::var_os("OMC_FREEPACK").map(std::path::PathBuf::from) else { return };
         let vfs = omc_assets::install::mount_install(&dir).unwrap().pods;
-        let art = cockpit(&vfs, 0).expect("the finder");
+        let art = cockpit(&vfs, 0, None).expect("the finder");
         assert!(art.layout.is_none());
     }
 

@@ -469,19 +469,25 @@ pub fn mirror_screen_rect(corners: &[[f64; 3]; 4], eye: &Eye, fov_deg: f64, shif
 
 // Smooth cockpit look (FUN_1403e04c0).
 
-/// The look's limits, radians: 27306 and 6371 of 65536.
-pub const LOOK_YAW_MAX: f64 = 27306.0 / 65536.0 * std::f64::consts::TAU;
+/// Where the head looks for a stick (or the keys, at full) of `(x, y)`, each -1 to 1: yaw and pitch, radians.
+pub fn cockpit_look_target((x, y): (f64, f64)) -> (f64, f64) {
+    let axis = |v: f64| if v.is_finite() { v.clamp(-1.0, 1.0) } else { 0.0 };
+    (axis(x) * LOOK_YAW_MAX, axis(y) * LOOK_PITCH_MAX)
+}
+
+/// The look's limits, radians: yaw a quarter turn (16384 of 65536), so View Left and View Right look straight out of
+/// the side windows, and pitch 6371 of 65536. Community Patch 4's smooth look turns the head 150 degrees (27306); the
+/// port stops at 90, behind being Look Back's (user 2026-12-18; OpenMTM2 cockpit3d.js `LOOK_YAW_MAX`).
+pub const LOOK_YAW_MAX: f64 = 16384.0 / 65536.0 * std::f64::consts::TAU;
 pub const LOOK_PITCH_MAX: f64 = 6371.0 / 65536.0 * std::f64::consts::TAU;
 /// How fast the head moves to the requested angle (540 degrees a second).
 pub const LOOK_RECENTER_RATE: f64 = std::f64::consts::PI * 3.0;
-/// The stick specifies an absolute head angle, not a rotation speed. Full throw is +-150 degrees yaw and
+/// The stick specifies an absolute head angle, not a rotation speed. Full throw is +-90 degrees yaw and
 /// +-35 degrees pitch; releasing either axis brings that axis back to the centre. Use a bounded angular
 /// speed to smooth both movement and return, independently of the frame rate.
 pub fn step_cockpit_look(look: (f64, f64), stick: Option<(f64, f64)>, dt: f64) -> (f64, f64) {
     let t = if dt.is_finite() { dt.clamp(0.0, 0.25) } else { 0.0 };
-    let (x, y) = stick.unwrap_or((0.0, 0.0));
-    let axis = |v: f64| if v.is_finite() { v.clamp(-1.0, 1.0) } else { 0.0 };
-    let target = (axis(x) * LOOK_YAW_MAX, axis(y) * LOOK_PITCH_MAX);
+    let target = cockpit_look_target(stick.unwrap_or((0.0, 0.0)));
     let delta = (target.0 - look.0, target.1 - look.1);
     let remaining = delta.0.abs().max(delta.1.abs());
     let step = LOOK_RECENTER_RATE * t;
@@ -661,7 +667,7 @@ mod tests {
         let l = step_cockpit_look((2.6, 0.6), Some((1.0, 1.0)), 0.25);
         close(l.0, LOOK_YAW_MAX);
         close(l.1, LOOK_PITCH_MAX);
-        assert!((LOOK_YAW_MAX.to_degrees() - 150.0).abs() < 0.01);
+        assert!((LOOK_YAW_MAX.to_degrees() - 90.0).abs() < 0.01);
         assert!((LOOK_PITCH_MAX.to_degrees() - 35.0).abs() < 0.01);
         assert_eq!(step_cockpit_look((1.0, -0.5), Some((1.0, 1.0)), 0.0), (1.0, -0.5));
         let l = step_cockpit_look(target, Some((0.5, 0.0)), 0.25);

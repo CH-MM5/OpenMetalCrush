@@ -117,7 +117,7 @@ impl PodManager {
         }
         self.changed_to(mounts, host);
         // An archive that does not open is left out of the list: say so.
-        let failed: Vec<&str> = done.added.iter().filter(|n| !self.rows.iter().any(|r| &r.name == *n)).map(String::as_str).collect();
+        let failed: Vec<&str> = done.added.iter().filter(|n| !self.rows.iter().any(|r| !r.missing && &r.name == *n)).map(String::as_str).collect();
         if !failed.is_empty() {
             said.push(t.a("<<1>> could not be read", &[&failed.join(", ")]));
         }
@@ -175,8 +175,27 @@ impl PodManager {
                             ui.strong(if h.is_empty() { String::new() } else { t.s(h) });
                         }
                         ui.end_row();
-                        let n = self.rows.len();
+                        // The listed archives whose files are not there come last, shown as missing (user 2026-12-18).
+                        let n = self.rows.iter().filter(|r| !r.missing).count();
                         for (i, pod) in self.rows.iter().enumerate() {
+                            if pod.missing {
+                                let red = egui::Color32::from_rgb(230, 90, 80);
+                                ui.label("-");
+                                ui.colored_label(red, &pod.name);
+                                ui.label("");
+                                ui.label(t.s(&pod.source));
+                                ui.colored_label(red, t.s("Missing")).on_hover_text(t.s("Listed, but the file is not there: nothing of it is mounted"));
+                                for _ in 0..4 {
+                                    ui.label("");
+                                }
+                                ui.horizontal(|ui| {
+                                    if pod.removable && ui.button(t.s("Remove")).on_hover_text(t.s("Take it out of the list")).clicked() {
+                                        remove = Some(i);
+                                    }
+                                });
+                                ui.end_row();
+                                continue;
+                            }
                             ui.label((i + 1).to_string());
                             ui.label(&pod.name);
                             ui.label(pod.game.as_deref().unwrap_or("?"));
@@ -229,7 +248,7 @@ impl PodManager {
                 });
             });
         if let Some((i, by)) = action {
-            let mut keys: Vec<String> = self.rows.iter().map(|r| r.key.clone()).collect();
+            let mut keys: Vec<String> = self.rows.iter().filter(|r| !r.missing).map(|r| r.key.clone()).collect();
             keys.swap(i, (i as i32 + by) as usize);
             let mut mounts = self.mounts.clone();
             mounts.set_order(keys);

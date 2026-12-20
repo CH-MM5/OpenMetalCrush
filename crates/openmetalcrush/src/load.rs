@@ -184,8 +184,19 @@ pub struct TrackRace<'a> {
 }
 
 /// `race`'s build once the archives are mounted (also a replay from the menus, `replay_race`).
-pub fn track_race(vfs: &PodSet, t: TrackRace, mut times: LoadTimes) -> Result<(Race, LoadTimes), String> {
+pub fn track_race(vfs: &PodSet, mut t: TrackRace, mut times: LoadTimes) -> Result<(Race, LoadTimes), String> {
     let mut clock = Instant::now();
+    // The material packs in the mounted PODs (MATERIALS.POD, the stock trucks' and tracks' packs) with those on disk.
+    for packs in [t.pbr.as_mut(), t.dump_materials.as_mut().map(|(_, p)| p)].into_iter().flatten() {
+        packs.add_pod_packs(vfs);
+        for w in &packs.warnings {
+            eprintln!("materials: {w}");
+        }
+    }
+    if let Some(packs) = &t.pbr {
+        let in_pods = packs.packs.iter().filter(|p| p.root.starts_with("<pod>")).count();
+        eprintln!("materials: {} packs, {in_pods} of them from the mounted PODs", packs.packs.len());
+    }
     let sit = t.sit.to_string();
     let weather = t.weather;
     let replay_file = t.replay;
@@ -387,7 +398,7 @@ pub fn track_race(vfs: &PodSet, t: TrackRace, mut times: LoadTimes) -> Result<(R
     });
     let name = build.render.track_name.clone().or(build.render.title.clone()).unwrap_or_else(|| sit.clone());
     let hud = crate::race_hud::HudRace::new(
-        crate::hud_art::HudArt::load(vfs, weather, if summit_race { "summit" } else { "circuit" }).with_system_font(t.system_font),
+        crate::hud_art::HudArt::load(vfs, weather, if summit_race { "summit" } else { "circuit" }, Some(&sit)).with_system_font(t.system_font),
         &hud_course,
         &build.sim.checkpoints,
         build.sim.course_open,

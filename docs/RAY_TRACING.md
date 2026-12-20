@@ -74,12 +74,20 @@ example `ray tracing: 79 models of 449761 triangles, 2782 instances standing sti
   is a light, as a real lamp is. A spot light whose lamp is its lens, not a point (glow.rs `lamp_shaft`, `lamp_back`):
   the lens is as wide as the drawn cone where it leaves the lamp (its radius at least 0.25 ft), and the light comes
   through it from the point behind it where the cone through the lens comes to its point (some 4 ft behind a
-  headlight), so a beam leaves its lamp as wide as the lens. Its light falls off as the square of the distance from
-  that point, so it is finite at the lamp, across its beam as a bell that is an eighth of its middle's at the drawn
-  cone's edge and ends at 1.3 times that angle, out to twice the cone's length as its pool reached (`POOL_REACH`),
-  thinned by the air it crosses. A pair of headlights 0.6 of the cone's length ahead light the ground as their truck's
-  pool did (glow.rs `lamp_strength`, the pool's strength by daylight with "Truck lamps"); nearer they light it more,
-  farther less. The track lights' beams with "Truck lamps" are lights the same way, as strong as their pools.
+  headlight), so a beam leaves its lamp as wide as the lens. Its light falls off from that point, so it is finite at
+  the lamp: in the air as the square of the distance, on what it falls on as the distance (its pool did not fall off
+  at all, and as the square the road went dark a cone's length out). Across its beam it is a bell that is an eighth of
+  its middle's at twice the drawn cone's angle and ends at 2.6 times it (glow.rs `LAMP_OUTER`: a headlight's spot some
+  20 degrees across, between its drawn cone's 8 and its pool's 49 and more), out to four times the cone's length as its
+  pool reached (`POOL_REACH`), thinned by the air it crosses. A pair of headlights a cone's length ahead light the
+  ground as their truck's pool did (glow.rs `LAMP_AT`, `lamp_strength`, the pool's strength by daylight with "Truck
+  lamps"); nearer they light it more, farther less. On a model (a truck, a sign, a tree) the light levels off softly
+  at a tenth of what a face turned square to the beam takes there (lamps.wgsl `LAMP_KNEE`), times two thirds and
+  Options' "Night glow" (Ray tracing page; light_rig.rs `model_glow`, view.wgsl `pools.z`): the ground takes a beam at a slant, but a
+  tailgate or a sign turned to the lamps took five times the road's light and more, and at Dusk and Night yellow
+  paint glowed as if lit from within. The pools' light on a model takes the same share, and at Dusk, Night and Pitch
+  Black so does the lens's glow (`glow_cut`). "Night glow" runs from 0 to 150% (100% OMC's own, 150% as it was
+  before). The track lights' beams with "Truck lamps" are lights the same way, as strong as their pools.
   - In the air (glow.wgsl `lamp_air`): a beam is the light the air scatters toward the eye. It is summed along the line
     of sight inside the light's own cone, six points a pixel spread evenly in the angle they make at the point the
     light comes from (equi-angular sampling, Kulla and Fajardo 2012), moved from frame to frame for the temporal
@@ -87,14 +95,25 @@ example `ray tracing: 79 models of 449761 triangles, 2782 instances standing sti
     light is let down to nothing (glow.rs `AIR_REACH`). The air sends most of the light on and some back (two
     Henyey-Greenstein lobes), so a lamp facing the eye glows and a beam seen from behind is fainter. The line of sight
     stops where the scene's depth says something stands, so a beam behind a truck or a wall is not seen through it. The
-    air thins the light by 0.012 a foot for each unit of the weather's air (`BEAM_AIR`, at least 0.25 times how dark the
-    weather is: a night's 0.006 a foot), and shows four times what that thinning scatters (lamps.wgsl `AIR_GLOW`, as
-    engines give each light a volumetric scattering intensity): the haze and dust lit about a race's trucks, without
-    dimming the light on the ground as that much air would. Spread over the lens, the light by a lamp shows as a soft
+    air thins the light by 0.012 a foot for each unit of the weather's air (truck_lights.rs `TRACED_BEAM_AIR`, at least
+    0.04 times how dark the weather is: the fogs, Rain and Snow as the drawn beam's `BEAM_AIR`, Dusk, Night and Pitch
+    Black a clear day's 0.04, where the drawn beam's 0.4 to 0.55 lit a clear evening's air white and even 0.1 to 0.15
+    looked like fog), and shows half
+    what that thinning scatters (lamps.wgsl `AIR_GLOW`, as engines give each light a volumetric scattering intensity):
+    the haze and dust lit about a race's trucks, without dimming the light on the ground as that much air would. Spread over the lens, the light by a lamp shows as a soft
     beam as wide as the lamp, not a bright point.
-  - On what it falls on (lamps.wgsl `lamps_light`): the trucks' lamps light each face with their own light, cut where
-    their beams' maps say something stands between, in place of the trucks' headlight pools (but the cockpit's own
-    truck's, whose lamps are not drawn from inside it). The gantry's light and the track lights' pools stay three.js's
+    The weather's fog over a beam is taken at its frustum's vertices (glow.wgsl `ShaftOut.seen`), not marched again for
+    each of its pixels: Foggy's fog has billows and no picture of the ways, so each pixel marched it whole, and the
+    beams' frusta cover much of the picture (Foggy went from 72 to 87 fps at max graphics on an M5, TPARK, 8 trucks). A
+    pixel whose line takes no light is not drawn, and a beam wholly past where its light in the air is seen (the
+    weather's fog end, or where the air has thinned it to a twentieth; renderer.rs `shaft_seen_ft`) is left out.
+  - On what it falls on (lamps.wgsl `lamps_light_of`): the trucks' lamps light each face with their own light, cut where
+    their beams' maps say something stands between, in place of the trucks' headlight pools, the PBR materials'
+    faces too. The truck the cockpit view sits in lights the way with its lamps' light as well, so the cockpit and the
+    outside views see one light; its light in the air is not drawn, which from just behind its lamps was a white blot.
+    A camera-facing card (a tree) is lit wherever a beam reaches, its maps unread, and the pools' rays leave the cards
+    out: in the scene the rays see each card stands turned to the sun, and its own crossed it down its middle, half
+    the tree dark (the ambient occlusion's and the global illumination's rays leave the cards out for the same reason). The gantry's light and the track lights' pools stay three.js's
     spot lights, each reaching a point only along a clear ray; the game's own headlight pool stands inside its truck
     (truck_lights.rs `place_headlight_pools`), so a pool's ray leaves out the truck it stands in (renderer.rs
     `pool_owners`).

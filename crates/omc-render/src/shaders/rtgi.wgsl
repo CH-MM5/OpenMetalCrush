@@ -11,13 +11,16 @@
 enable wgpu_ray_query;
 #import omc::post::{post, Quad, quad, t0, t1, t2, scene_depth}
 #ifdef RTGI
-#import omc::rt::{rt_nearest, rt_surface, rt_blocked, rt_hemisphere, rt_noise, RT_MASK_ALL}
+#import omc::rt::{rt_nearest, rt_surface, rt_blocked, rt_hemisphere, rt_noise, RT_MASK_ALL, RT_MASK_CARDS}
 #endif
 
 const RTGI_PI: f32 = 3.14159265;
 const RTGI_REACH_FT: f32 = 60.0;
 const RTGI_FAR_FT: f32 = 400.0;
-const RTGI_STRENGTH: f32 = 2.0;
+// The bounce as the rays find it: their ways are cosine-weighted, so their mean is the bounce itself. It was doubled,
+// on top of the ambient light that already stands in for the bounces: the clear day's world too bright (user,
+// 2026-12-17).
+const RTGI_STRENGTH: f32 = 1.0;
 const RTGI_KEEP: f32 = 8.0;
 const RTGI_SUN_REACH: f32 = 10000.0;
 
@@ -149,7 +152,9 @@ fn fs_rtgi(q: Quad) -> GiOut {
         rt_noise(q.clip.xy + vec2<f32>(53.0, 19.0), post.extra.z),
     );
     let dir = rt_hemisphere(n, u);
-    let h = rt_nearest(origin, dir, RTGI_REACH_FT, RT_MASK_ALL);
+    // Not the cards: a camera-facing card's ray would hit its own tree, which stands turned to the sun in the scene
+    // the rays see and crosses the drawn card down its middle, darkening one half of it.
+    let h = rt_nearest(origin, dir, RTGI_REACH_FT, RT_MASK_ALL & ~RT_MASK_CARDS);
     var sample_gi = vec3<f32>(0.0);
     if h.hit != 0u {
         let s = rt_surface(h);

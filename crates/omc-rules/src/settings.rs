@@ -306,6 +306,11 @@ impl<'de> Deserialize<'de> for WeatherChoice {
 }
 
 /// Multiplayer (docs/MULTIPLAYER.md): the classic helper, the room servers, the chat.
+/// Options' "Night sky brightness" range and "Night glow" top, percent of OMC's own (`Settings::night_sky`,
+/// `Settings::night_glow`).
+pub const NIGHT_SKY_RANGE: (u32, u32) = (0, 400);
+pub const NIGHT_GLOW_MAX: u32 = 150;
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct NetSettings {
@@ -621,6 +626,12 @@ pub struct Settings {
     pub random_clouds: bool,
     pub cloud_cover: u32,
     pub cloud_size: u32,
+    /// How bright the realistic sky is at Night and Pitch Black, percent of OMC's own (omc-render
+    /// `light_rig::real_sky_shade`), 0 to 400 (user, 2026-12-18).
+    pub night_sky: u32,
+    /// How strongly bright paint glows at Dusk, Night and Pitch Black, percent of OMC's own (omc-render
+    /// `light_rig::DARK_GLOW`): the lamps' light on models and the lens's glow, 0 to 150 (user, 2026-12-18).
+    pub night_glow: u32,
     /// OMC desktop graphics addition (not in OpenMTM2; user, 2026-12-13): with Reflective water, the water mirrors the
     /// world in its plane as a picture of its own, broken up by the waves, its wave crests let the light through, its
     /// shallows show the bed and the light the waves focus on it, and foam runs in to the shore (omc-render
@@ -853,6 +864,8 @@ impl Default for Settings {
             random_clouds: true,
             cloud_cover: crate::sky::DEFAULT_CLOUD_COVER,
             cloud_size: crate::sky::DEFAULT_CLOUD_SIZE,
+            night_sky: 100,
+            night_glow: 100,
             realistic_water: true,
             pbr_materials: false,
             pbr_auto_maps: true,

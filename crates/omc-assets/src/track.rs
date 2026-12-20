@@ -462,6 +462,23 @@ impl<'a> Models<'a> {
     }
 }
 
+/// Gives each of a model's meshes its .SRF surface type (`ModelMesh::surface`), from `MODELS\<stem>.SRF` in the
+/// model's own archive, as its triangles' collision reads it: a surface model drawn as the ground it is (a quarry's
+/// dirt as dirt, not the Concrete every other track model's face is taken for, which caught a low sun like water).
+fn type_model_surfaces(vfs: &PodSet, model: &mut Model) {
+    let srf_path = format!("MODELS\\{}.SRF", strip_ext(&model.name));
+    let (srf_hit, bin_hit) = (vfs.find(&srf_path), vfs.find(&format!("MODELS\\{}", model.name)));
+    if matches!((&srf_hit, &bin_hit), (Some(s), Some(b)) if s.mount.name != b.mount.name) {
+        return;
+    }
+    let Some(bytes) = vfs.read(&srf_path).ok().flatten().filter(|b| !b.is_empty() && b.len() <= 65535) else { return };
+    let srf = parse_srf(&bytes);
+    for mesh in &mut model.meshes {
+        let texture = mesh.texture_frames.first().unwrap_or(&mesh.texture_name);
+        mesh.surface = srf_type_of(&srf, texture).and_then(srf_type_code).map(|c| c as i32);
+    }
+}
+
 /// Gives each of a model's meshes its texture's id, from the names in `scope`.
 pub(crate) fn link_model_textures(model: &mut Model, scope: &HashMap<String, TextureId>) {
     for mesh in &mut model.meshes {
@@ -500,6 +517,12 @@ pub(crate) fn add_truck(render: &mut RenderData, built: BuiltTruck) -> usize {
     render.trucks.push(truck);
     render.trucks.len() - 1
 }
+
+/// The level palette indices the start lights' textures are filled with (off, red, green): MONSTER.EXE 2.00.42
+/// `FUN_00548de0` (OpenMTM2 MONSTER_EXE_ANALYSIS.md 6.1), and MTM1's `0x41d830` (MTM1_MONSTER_EXE_ANALYSIS.md 5.6;
+/// track-build.js `START_LIGHT_INDICES`, `MTM1_START_LIGHT_INDICES`).
+pub const START_LIGHT_INDICES: [usize; 3] = [0, 1, 2];
+pub const MTM1_START_LIGHT_INDICES: [usize; 3] = [0, 0x9c, 0xd6];
 
 /// `buildTrackRender` for a situation (`.SIT`, `.SI2`, `.SI3`, a 4x4 Evolution `.SIT` or Lite `.LTE`).
 pub fn build_track(vfs: &PodSet, sit_path: &str, opts: &BuildOptions) -> Result<TrackBuild, LoadError> {
@@ -1504,6 +1527,7 @@ fn build_mtm_track(vfs: &PodSet, level: Level, opts: &BuildOptions, mut clock: C
         if let Some(Some(model)) = models.by_name.remove(name) {
             let mut model = model;
             link_model_textures(&mut model, &scope);
+            type_model_surfaces(vfs, &mut model);
             model_ids.insert(name.clone(), render.models.len());
             render.models.push(model);
         }
@@ -1517,7 +1541,10 @@ fn build_mtm_track(vfs: &PodSet, level: Level, opts: &BuildOptions, mut clock: C
         .collect();
     render.backdrops = backdrops.iter().filter_map(|n| model_ids.get(n).copied()).collect();
     render.model_index = model_ids;
-    render.start_light_colours = level.palette.as_ref().map(|p| [0, 1, 2].map(|i| [p[i * 3], p[i * 3 + 1], p[i * 3 + 2]]));
+    // The start lights' fill colours (off, red, green; track-build.js `startLightColours`): MTM1's own indices on an MTM1
+    // track, whose palettes hold black at 2.
+    let lamp_indices = if mtm1_track { MTM1_START_LIGHT_INDICES } else { START_LIGHT_INDICES };
+    render.start_light_colours = level.palette.as_ref().map(|p| lamp_indices.map(|i| [p[i * 3], p[i * 3 + 1], p[i * 3 + 2]]));
     // The drag tree's face (game/drag-tree-face.js), painted in the level palette.
     render.drag_tree_colours = level.palette.as_ref().map(|p| {
         omc_rules::drag_tree_face::TREE_FACE_INDICES.iter().filter_map(|&i| p.get(i as usize * 3..i as usize * 3 + 3).map(|c| (i, [c[0], c[1], c[2]]))).collect()

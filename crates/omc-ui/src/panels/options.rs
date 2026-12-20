@@ -507,6 +507,11 @@ impl OptionsPanel {
         heading(ui, &t.s("Sky"));
         toggle(ui, &t.s("Realistic sky"), &mut s.realistic_sky, Some(&t.s("A sky worked out from the sun and the air in place of the game's painted one: deep blue overhead and pale at the horizon by day, warm at Dusk, the stars and the moon at Night. The water, the puddles and shiny materials mirror it. From the next race")));
         if s.realistic_sky {
+            // How bright the sky is at Night and Pitch Black, against OMC's own (100%; an OpenMetalCrush desktop
+            // addition, user 2026-12-18).
+            let (lo, hi) = omc_rules::settings::NIGHT_SKY_RANGE;
+            s.night_sky = s.night_sky.clamp(lo, hi);
+            slider_u32(ui, &t.s("Night sky brightness"), &mut s.night_sky, lo, hi, 5, &|v| format!("{v}%"), Some(&t.s("How bright the realistic sky is at Night and Pitch Black: 100% is OpenMetalCrush's own, lower is darker, 0% black. From the next race")));
             let top = CLOUD_QUALITY_NAMES.len() as u32 - 1;
             s.cloud_quality = s.cloud_quality.min(top);
             slider_u32(ui, &t.s("Cloud quality"), &mut s.cloud_quality, 0, top, 1, &|v| t.s(CLOUD_QUALITY_NAMES[v as usize]), Some(&t.s("The weather's clouds in the realistic sky, lit by the sun where it stands and drifting on the wind: a few heaps on a clear day and at Dusk, broken cloud when Cloudy, a low grey deck in the fogs, Rain and Snow. Higher is finer and costs more. From the next race")));
@@ -590,7 +595,12 @@ impl OptionsPanel {
         toggle_enabled(ui, &t.s("Ray-traced reflections"), &mut s.rt_reflections, rt, Some(&t.s("Reflective water, Rain puddles, glossy paint, PBR surfaces and shiny Community Patch 3 materials mirror the trucks, scenery and ground as they are, also what is off the screen, in place of screen-space reflections. From the next race")));
         toggle_enabled(ui, &t.s("Ray-traced ambient occlusion"), &mut s.rt_ambient_occlusion, rt, Some(&t.s("Contact shadows from short rays at each point in place of GTAO's estimate from the screen: under trucks, bridges and overhangs also where they are off the screen. From the next race")));
         toggle_enabled(ui, &t.s("Ray-traced global illumination"), &mut s.rt_gi, rt, Some(&t.s("Sunlight bounced once off what is near, so a lit wall or the ground tints what faces it and a shaded side is not left flat. From the next race")));
-        toggle_enabled(ui, &t.s("Ray-traced lamp shadows"), &mut s.rt_lamp_shadows, rt, Some(&t.s("The headlights, the start gantry and the track lights cast shadows: their light on what they shine at and the trucks' beams in the air are cut where something stands in the way, and the beams show in a slight haze even on a clear night. Needs Truck lamps, or a weather that lights the lamps. From the next race")));
+        toggle_enabled(ui, &t.s("Ray-traced lamp shadows"), &mut s.rt_lamp_shadows, rt, Some(&t.s("The headlights, the start gantry and the track lights cast shadows: their light on what they shine at and the trucks' beams in the air are cut where something stands in the way, and in the fogs, Rain and Snow the beams show in the air. Needs Truck lamps, or a weather that lights the lamps. From the next race")));
+        // How strongly bright paint glows at Dusk, Night and Pitch Black, against OMC's own (100%; an OpenMetalCrush
+        // desktop addition, user 2026-12-18): the lamps' light on models (most of it from Ray-traced lamp shadows'
+        // beams), and also the plain lamp pools and the screen's glow, so it is offered without ray tracing too.
+        s.night_glow = s.night_glow.min(omc_rules::settings::NIGHT_GLOW_MAX);
+        slider_u32(ui, &t.s("Night glow"), &mut s.night_glow, 0, omc_rules::settings::NIGHT_GLOW_MAX, 5, &|v| format!("{v}%"), Some(&t.s("How strongly yellow paint, signs and other bright faces glow at Dusk, Night and Pitch Black in the truck lamps' light, most of all with Ray-traced lamp shadows, and in the screen's glow: 100% is OpenMetalCrush's own, 0% none, 150% as before it was softened. From the next race")));
         if !rt && self.rt_needs_dxc {
             muted(ui, &t.s("Direct3D 12 ray traces only with Microsoft's dxcompiler.dll (DirectX Shader Compiler 1.8.2502 or later, from its GitHub releases, bin\\x64) beside openmetalcrush.exe. Or pick Vulkan in Graphics API"));
         } else if !rt {
@@ -931,13 +941,15 @@ impl OptionsPanel {
                     ("Toggle free camera", "B"),
                     ("Previous watched truck", "Left Arrow"),
                     ("Next watched truck", "Right Arrow"),
+                    ("Pause the race", "P"),
+                    ("Pause menu", "Esc"),
                 ]);
-                muted(ui, &t.s("In watched races, the arrows switch trucks while the free camera is off."));
+                muted(ui, &t.s("Spectator mode starts in the free camera. In watched races, the arrows switch trucks while the free camera is off, and P pauses the race while the cameras still move."));
                 control_heading(ui, &t.s("Flight Controls"));
                 let schemes: Vec<(FlyControls, String)> = FlyControls::ALL.iter().map(|f| (*f, t.s(f.label()))).collect();
                 choose(ui, "opt-fly", &t.s("Fly-by controls"), &mut self.draft.fly_controls, &schemes, None);
                 // Use the same live scheme's key list as the on-screen fly-by help (O).
-                let mut lines = omc_rules::input::fly_controls::fly_key_lines(self.draft.fly_controls, false, true, t.0);
+                let mut lines = omc_rules::input::fly_controls::fly_key_lines(self.draft.fly_controls, false, true, false, t.0);
                 // Replace the fly-by help's fixed Escape note with the actual context-specific commands.
                 lines.pop(); // The last help line is "Esc: pause".
                 for line in lines {

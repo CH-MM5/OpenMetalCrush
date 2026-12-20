@@ -99,6 +99,8 @@ pub struct MountInfo {
     pub path: PathBuf,
     pub removable: bool,
     pub install: bool,
+    /// Listed (in POD.INI, or added in the POD manager) but its file is not there: nothing of it is mounted.
+    pub missing: bool,
 }
 
 /// Everything mounted (`mountAll`).
@@ -111,6 +113,14 @@ pub struct Mounted {
     /// Add-ons whose game was learned while mounting: `(key, game)`, for the caller to store.
     pub learned: Vec<(String, String)>,
     pub warnings: Vec<String>,
+    /// The archives listed whose files do not exist (`MountInfo::missing`): the install's POD.INI entries not in the
+    /// folder, in its order, then the add-ons whose files are gone. For the POD manager to show them as missing.
+    pub missing: Vec<MountInfo>,
+}
+
+/// A listed archive whose file does not exist, as the POD manager shows it.
+fn missing_info(key: String, name: String, source: String, path: PathBuf, removable: bool, install: bool) -> MountInfo {
+    MountInfo { key, name, game: None, source, format: String::new(), entries: 0, tracks: 0, trucks: 0, size: None, path, removable, install, missing: true }
 }
 
 /// `POD.INI` in a folder, or in its `SYSTEM` folder.
@@ -138,9 +148,14 @@ pub fn mount_all(mounts: &Mounts) -> Mounted {
     };
     let mut entries: Vec<(Mount, MountInfo)> = Vec::new();
     let mut install_keys = Vec::new();
+    let mut missing = Vec::new();
     if let Some(folder) = mounts.folder.as_deref().map(Path::new) {
         let found = inspect_install(folder);
         warnings.extend(found.warnings.iter().cloned());
+        for listed in &found.missing {
+            let name = pod_file_name(listed).to_uppercase();
+            missing.push(missing_info(install_key(listed), name, "Install".into(), folder.join(listed), false, true));
+        }
         for (key, path) in &found.files {
             install_keys.push(key.clone());
             if mounts.unmounted.iter().any(|u| u == key) || same_file(&mut seen, path) {
@@ -160,6 +175,15 @@ pub fn mount_all(mounts: &Mounts) -> Mounted {
     let mut learned = Vec::new();
     for a in &mounts.addons {
         let path = Path::new(&a.path);
+        if !path.exists() {
+            warnings.push(format!("{} ({}): the file is not there", a.name, a.path));
+            let source = match a.source {
+                omc_rules::mounts::AddonSource::Folder => format!("{} folder", a.label),
+                omc_rules::mounts::AddonSource::Manual => "Added by hand".into(),
+            };
+            missing.push(missing_info(a.key.clone(), a.name.clone(), source, path.to_path_buf(), true, false));
+            continue;
+        }
         if same_file(&mut seen, path) {
             warnings.push(format!("{} ({}) is mounted already; listed once", a.name, a.path));
             continue;
@@ -209,7 +233,7 @@ pub fn mount_all(mounts: &Mounts) -> Mounted {
             infos.push(info);
         }
     }
-    Mounted { pods: PodSet::new(list), infos, install_keys, learned, warnings }
+    Mounted { pods: PodSet::new(list), infos, install_keys, learned, warnings, missing }
 }
 
 /// An archive the install's `POD.INI` lists mounts as the game its contents tell (`detect_archive_game`), as it would
@@ -245,6 +269,7 @@ fn info_of(m: &Mount, key: String, source: String, path: &Path, removable: bool,
         path: path.to_path_buf(),
         removable,
         install,
+        missing: false,
     }
 }
 

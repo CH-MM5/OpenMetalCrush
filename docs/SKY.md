@@ -13,6 +13,7 @@ off, the picture is OpenMTM2's.
 | `randomClouds` (bool, on) | Random clouds | each race rolls its own cover and heap size (below) |
 | `cloudCover` (0 to 100, 40) | Cloud cover, with Random clouds off | the share of the sky the heaps cover, percent |
 | `cloudSize` (50 to 400, 200) | Cloud size, with Random clouds off | the heaps' size against the weather's own, percent |
+| `nightSky` (0 to 400, 100) | Sky: Night sky brightness, with Realistic sky on | how bright the sky is at Night and Pitch Black, percent of OMC's own (`light_rig::real_sky_shade`: a quarter darker at Dusk, Night and Pitch Black, Night a quarter darker again, and Night and Pitch Black a tenth of that, `NIGHT_SKY`) |
 
 The cover and the size (`sky::cloud_shape`, `CloudLayer::shaped`) apply to the weathers with heaps: Clear, Cloudy,
 Dusk and Night. The fogs, Rain, Snow and Pitch Black keep their whole deck's cover and take only the size. Random clouds

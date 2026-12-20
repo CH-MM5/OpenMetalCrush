@@ -402,7 +402,10 @@ impl Atmosphere {
         let range = ClearRange { start_ft: 2500f64.min(dd * 0.35), end_ft: 7000f64.min(dd * 0.9) };
         let volume = fog_volume(f.weather, range, VolumeOptions { indoor: self.indoor, amount: self.amount, backdrop: f.backdrop });
         // The light the port drew from the start is dimmed by the fog with the switch on (`setLightsInFog`).
-        let mut u = AtmosUniform { misc: [if backdrop_hazed(f.weather) { 1.0 } else { 0.0 }, 1.0, f.encoded as u32 as f32, 0.0], ..Default::default() };
+        // misc.w: the weathers that draw no sky fill the picture behind the world with the fog's colour, which what the
+        // fog hides wholly takes (atmosphere.wgsl `over_from`; weather-scene.js `fills`).
+        let fills = if look.no_sky { 1.0 } else { 0.0 };
+        let mut u = AtmosUniform { misc: [if backdrop_hazed(f.weather) { 1.0 } else { 0.0 }, 1.0, f.encoded as u32 as f32, fills], ..Default::default() };
         let screen = |c: [f32; 3]| if f.encoded { encode(c) } else { c };
         let floor = self.floor_under(f.eye);
         let Some(v) = volume else {

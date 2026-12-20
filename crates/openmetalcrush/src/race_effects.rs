@@ -18,7 +18,8 @@
 //! down lifts and a tire in deep snow ploughs; a truck's body that goes into the snow leaves a hollow there (`pressBody`:
 //! game/snow-scour.js, the rules omc-rules `snow_scour`, drawn with the ruts). Departures, for now: where the drawn mesh
 //! carries no snow the snow lies flat at half the deepest (OpenMTM2 works the cover's depth out afresh where the mesh
-//! has none); a Community Patch 4 track's drivable meshes are not looked at (the terrain is). In a race begun in a
+//! has none); of the drivable meshes only the surface models are looked at (`EffectsWorld::surfaces`), and only for
+//! the floor. In a race begun in a
 //! weather that lights the lamps a shower of sparks lights what is about it (`SPARK_LIGHT`: `spark_light`, one of the
 //! view's pool lights, a point light as three.js's `PointLight`).
 
@@ -85,6 +86,9 @@ pub struct EffectsWorld {
     /// `createEvoParticles`): for "Evo particles" (`tire_debris`).
     pub evo_track: bool,
     pub autumn: bool,
+    /// The race's surface models (.SRF meshes, `App::surface_models`): the ground a tire on one stands on, for its
+    /// tracks, dust and spray (race.js `effectsMesh`; user 2026-12-17).
+    pub surfaces: Option<std::sync::Arc<omc_sim::mesh_ground::MeshGround>>,
 }
 
 /// The course's circles of a race begun in Snow (game/snow-cover.js `createSnowCover`, its `courseShareAt` alone).
@@ -184,15 +188,33 @@ pub fn prepare(vfs: &omc_assets::pod_set::PodSet, build: &omc_assets::track::Tra
         puddles: build.render.ground_maps.puddles.clone(),
         evo_track: false,
         autumn: false,
+        surfaces: None,
     }
 }
+
+/// How far over a point and down from there a surface model's face is looked for (`EffectsWorld::floor`), feet.
+const MESH_PROBE_UP_FT: f64 = 3.0;
+const MESH_PROBE_DEPTH_FT: f64 = 40.0;
 
 impl EffectsWorld {
     /// What something at game (x, y, z) stands over: a bridge's deck it is over (`groundBoxHeight`), else the drawn
     /// ground (`drawn`, with Smooth terrain) or the terrain (scenery.js `floorAt`).
+    /// On a surface model, its face under the point (from 3 ft over it, 40 ft down, as OpenMTM2 reads a CP4 track's
+    /// meshes: race.js `meshFloor`) where that is over the ground.
     pub fn floor(&self, terrain: Option<&Mtm2Terrain>, drawn: Option<&crate::race_ground::RaceGround>, x: f64, z: f64, y: f64) -> f64 {
         let Some(t) = terrain else { return 0.0 };
-        self.deck_at(t, x, z, y).unwrap_or_else(|| drawn.map_or_else(|| terrain_height_at(t, x, z), |g| g.ground_at(x, z)))
+        let ground = |x: f64, z: f64| self.deck_at(t, x, z, y).unwrap_or_else(|| drawn.map_or_else(|| terrain_height_at(t, x, z), |g| g.ground_at(x, z)));
+        match self.surfaces.as_deref().filter(|_| y.is_finite()) {
+            Some(m) => m.surface_below(x, y + MESH_PROBE_UP_FT, z, MESH_PROBE_DEPTH_FT, None, ground).unwrap_or_else(|| ground(x, z)),
+            None => ground(x, z),
+        }
+    }
+
+    /// Whether what is at game (x, y, z) stands over a surface model's face rather than the ground (`floor`).
+    pub fn on_surface_model(&self, terrain: Option<&Mtm2Terrain>, drawn: Option<&crate::race_ground::RaceGround>, x: f64, z: f64, y: f64) -> bool {
+        let Some(t) = terrain.filter(|_| self.surfaces.is_some() && y.is_finite()) else { return false };
+        let ground = self.deck_at(t, x, z, y).unwrap_or_else(|| drawn.map_or_else(|| terrain_height_at(t, x, z), |g| g.ground_at(x, z)));
+        self.floor(terrain, drawn, x, z, y) > ground + 0.25
     }
 
     /// The bridge's deck something at game (x, y, z) is over, its height (scenery.js `deckAt`), or none.
@@ -456,12 +478,12 @@ impl Here<'_> {
     fn rut_on_ice(&self, x: f64, z: f64, y: f64) -> bool {
         self.iced(self.floor(x, z, y), x, z)
     }
-    /// Whether a rut under something at height `y` lies on no ground the ground draws: a bridge's deck, or terrain left
-    /// undrawn, outside a stadium's footprint (OMC only: with PBR material layers a rut in soft ground is the ground
+    /// Whether a rut under something at height `y` lies on no ground the ground draws: a bridge's deck, a surface model,
+    /// or terrain left undrawn, outside a stadium's footprint (OMC only: with PBR material layers a rut in soft ground is the ground
     /// pressed down, drawn by the ground from its map, which neither a deck nor undrawn terrain reads; omc-rules
     /// `pbr_ruts`).
     fn rut_off_ground(&self, x: f64, z: f64, y: f64) -> bool {
-        !self.world.terrain_drawn_at(x, z) || self.terrain.is_some_and(|t| self.world.deck_at(t, x, z, y).is_some())
+        !self.world.terrain_drawn_at(x, z) || self.terrain.is_some_and(|t| self.world.deck_at(t, x, z, y).is_some()) || self.world.on_surface_model(self.terrain, self.drawn, x, z, y)
     }
     fn rut_snow(&self, x: f64, z: f64, y: f64) -> f64 {
         if self.rut_on_ice(x, z, y) {

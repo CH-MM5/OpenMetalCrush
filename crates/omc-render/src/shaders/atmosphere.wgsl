@@ -37,7 +37,8 @@ struct Atmos {
     backdrop_veil: vec4<f32>,
     // x: how much of the weather's haze lies between the eye and a backdrop (`backdropHaze`); y: 1 when the light the
     // port drew from the start is dimmed by the fog (`setLightsInFog`); z: 1 where the picture is the screen's
-    // encoding, whose colours (and the fog's above) are mixed encoded, as three.js mixes its fog; w unused.
+    // encoding, whose colours (and the fog's above) are mixed encoded, as three.js mixes its fog; w: 1 where the weather
+    // draws no sky and the fog's own colour fills the picture behind the world (atmosphere.js `fills`, `mtmFog[ 9 ].x`).
     misc: vec4<f32>,
 };
 
@@ -332,7 +333,11 @@ fn over_from(eye: vec3<f32>, dir: vec3<f32>, dist: f32, through: vec2<f32>) -> v
     let hidden = max(through.x, far_fade(dist));
     // What the far fade takes beyond what the fog along the line hides is seen as the fog is from where the eye stands.
     let l = mix(here(eye), through.y, through.x / max(hidden, 1e-4));
-    return vec4<f32>(tint(atmos.s[4].rgb, dir) * l * hidden, hidden);
+    // Where the weather draws no sky the fog's own colour fills the picture behind the world, so what the fog hides
+    // wholly takes that colour, not a brighter one lit toward the sun: no far silhouette paler than the fog (user
+    // 2026-12-18, `mtmFogOver`).
+    let seen = mix(tint(atmos.s[4].rgb, dir) * l, atmos.s[4].rgb, atmos.misc.w * hidden);
+    return vec4<f32>(seen * hidden, hidden);
 }
 
 // How much of the fog's whole depth lies over the eye, 0 to 1 (`mtmFogOverhead`).

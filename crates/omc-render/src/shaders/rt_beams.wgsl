@@ -10,7 +10,7 @@
 // ways outside the light's round cone (the map's corners) are not traced. lamps.wgsl `lamp_seen` reads a point at its
 // own way: lit where it is nearer than that.
 enable wgpu_ray_query;
-#import omc::rt::{rt_nearest, RT_MASK_ALL}
+#import omc::rt::{rt_nearest_but, RT_MASK_ALL}
 
 struct Beam {
     lamp: vec4<f32>,
@@ -56,7 +56,8 @@ fn trace(@builtin(global_invocation_id) id: vec3<u32>) {
         let behind = length(vec3<f32>(lens, b.shape.y / max(b.shape.w, 1e-4)));
         // To the light's reach, a little past, from 1 ft out.
         let reach = len / way_local.z + 1.0 - GAP;
-        let h = rt_nearest(start + way * GAP, way, reach, RT_MASK_ALL);
+        // Through the lamp's own truck (x.w to before y.w among what moves: rt.rs `truck_instances`).
+        let h = rt_nearest_but(start + way * GAP, way, reach, RT_MASK_ALL, u32(b.x.w), u32(b.y.w));
         if h.hit != 0u {
             far = behind + GAP + h.t;
         }

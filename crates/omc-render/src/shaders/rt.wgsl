@@ -210,6 +210,34 @@ fn rt_nearest(origin: vec3<f32>, dir: vec3<f32>, t_max: f32, mask: u32) -> RtHit
     return moving;
 }
 
+// The nearest solid hit on the ray, still or moving, passing through the moving instances `first` to before `end` (a
+// lamp's own truck, rt_beams.wgsl): every hit is a candidate (forced not opaque) so those can be let by.
+fn rt_nearest_but(origin: vec3<f32>, dir: vec3<f32>, t_max: f32, mask: u32, first: u32, end: u32) -> RtHit {
+    var rq: ray_query;
+    let along = RayDesc(RAY_FLAG_FORCE_NO_OPAQUE, mask, RT_T_MIN, t_max, origin, dir);
+    rayQueryInitialize(&rq, rt_moving, along);
+    while rayQueryProceed(&rq) {
+        let c = rayQueryGetCandidateIntersection(&rq);
+        let own = c.instance_index >= first && c.instance_index < end;
+        if !own && !rt_cut_away(c.instance_custom_data + c.geometry_index, c.primitive_index, c.barycentrics) {
+            rayQueryConfirmIntersection(&rq);
+        }
+    }
+    let c = rayQueryGetCommittedIntersection(&rq);
+    var moving: RtHit;
+    moving.hit = select(0u, 1u, c.kind != RAY_QUERY_INTERSECTION_NONE);
+    moving.t = select(t_max, c.t, moving.hit != 0u);
+    moving.geom = c.instance_custom_data + c.geometry_index;
+    moving.primitive = c.primitive_index;
+    moving.barycentrics = c.barycentrics;
+    moving.object_to_world = c.object_to_world;
+    let still = rt_nearest_in(0u, origin, dir, moving.t, mask);
+    if still.hit != 0u {
+        return still;
+    }
+    return moving;
+}
+
 // Interleaved gradient noise (Jimenez 2014), stepped by the frame for the temporal anti-aliasing to settle.
 fn rt_noise(p: vec2<f32>, frame: f32) -> f32 {
     return fract(52.9829189 * fract(dot(p + frame * vec2<f32>(5.588238, 5.588238), vec2<f32>(0.06711056, 0.00583715))));

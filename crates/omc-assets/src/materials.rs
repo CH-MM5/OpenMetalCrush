@@ -26,12 +26,26 @@ pub const SYNTH_MAX_DIM: usize = 512;
 /// Largest dimension accepted for an external pack sidecar map.
 pub const PACK_MAP_MAX_DIM: usize = 2048;
 
-/// Where a pack's file is: on disk, or built into OpenMetalCrush (`BUILT_IN_PACKS`).
-#[derive(Debug, Clone)]
+/// Where a pack's file is: on disk, or in a mounted POD (`MATERIALS\\<pack>\\`, `MaterialPackSet::add_pod_packs`). No
+/// pack is built into OpenMetalCrush: the stock trucks' and tracks' packs are MATERIALS.POD, an optional download
+/// mounted through POD.INI as the free pack is (user, 2026-12-17: they took 45 MB of the binary).
+#[derive(Clone)]
 enum FileSource {
     Disk(PathBuf),
-    Built(&'static [u8]),
+    Pod(crate::pod_set::PodSet, String),
 }
+
+impl std::fmt::Debug for FileSource {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            FileSource::Disk(path) => write!(f, "Disk({})", path.display()),
+            FileSource::Pod(_, path) => write!(f, "Pod({path})"),
+        }
+    }
+}
+
+/// The folder of a POD the material packs are in, one folder a pack (`MATERIALS\\<pack>\\pack.json` and its `maps\\`).
+pub const POD_PACKS_FOLDER: &str = "MATERIALS/";
 
 /// A file of a pack: its path inside the pack (lower case) and where its bytes are.
 #[derive(Debug, Clone, Copy)]
@@ -41,21 +55,16 @@ pub struct PackFile<'a> {
 }
 
 impl PackFile<'_> {
-    /// Its bytes, read from disk or borrowed from the binary.
+    /// Its bytes, read from disk or from its POD.
     fn bytes(&self) -> Option<Cow<'static, [u8]>> {
         match self.source {
             FileSource::Disk(path) => std::fs::read(path).ok().map(Cow::Owned),
-            FileSource::Built(bytes) => Some(Cow::Borrowed(bytes)),
+            FileSource::Pod(vfs, path) => vfs.read(path).ok().flatten().map(Cow::Owned),
         }
     }
 }
 
-// The material packs built into OpenMetalCrush, every folder of `assets/materials/` with a `pack.json` (build.rs):
-// each one's folder name, manifest and files (paths inside the pack). Loaded as if found on disk unless a pack of the
-// same name is (`MaterialPackSet::discover`). Original, clean-room art only: no game data.
-include!(concat!(env!("OUT_DIR"), "/built_in_packs.rs"));
-
-/// One loaded material pack (manifest + where its sidecar maps are): a folder on disk, or built in.
+/// One loaded material pack (manifest + where its sidecar maps are): a folder on disk.
 #[derive(Debug, Clone)]
 pub struct LoadedMaterialPack {
     pub root: PathBuf,
@@ -65,26 +74,6 @@ pub struct LoadedMaterialPack {
 }
 
 impl LoadedMaterialPack {
-    /// The packs built into OpenMetalCrush (`BUILT_IN_PACKS`).
-    pub fn built_in() -> Vec<Self> {
-        Self::built_in_named().into_iter().map(|(_, pack)| pack).collect()
-    }
-
-    /// The built-in packs that parse, each with its folder name.
-    fn built_in_named() -> Vec<(&'static str, Self)> {
-        BUILT_IN_PACKS
-            .iter()
-            .filter_map(|&(dir, manifest, maps)| {
-                let mut manifest = MaterialPackManifest::parse_json(manifest).map_err(|e| eprintln!("materials: built-in {dir}: {e}")).ok()?;
-                if manifest.name.is_empty() {
-                    manifest.name = dir.to_string();
-                }
-                let files = maps.iter().map(|&(rel, bytes)| (rel.to_ascii_lowercase(), FileSource::Built(bytes))).collect();
-                Some((dir, Self { root: PathBuf::from(format!("<built-in>/{dir}")), manifest, files }))
-            })
-            .collect()
-    }
-
     /// Loads a pack folder containing `pack.json` or `materials.json`.
     pub fn load_dir(dir: &Path) -> Result<Self, String> {
         let manifest_path = ["pack.json", "materials.json"]
@@ -100,6 +89,52 @@ impl LoadedMaterialPack {
         let mut files = HashMap::new();
         index_pack_files(dir, dir, &mut files, 0);
         Ok(Self { root: dir.to_path_buf(), manifest, files })
+    }
+
+    /// The packs in the mounted PODs (`POD_PACKS_FOLDER`), each folder there with a `pack.json` or `materials.json`
+    /// one pack, in lookup order; a folder's path seen once, from the mount that wins it.
+    pub fn in_pods(vfs: &crate::pod_set::PodSet) -> (Vec<Self>, Vec<String>) {
+        let (mut packs, mut warnings) = (Vec::new(), Vec::new());
+        let files = vfs.list(&[""]);
+        let in_folder = |path: &str| path.strip_prefix(POD_PACKS_FOLDER).and_then(|rest| rest.split_once('/')).map(|(dir, rel)| (dir.to_string(), rel.to_string()));
+        let mut dirs: Vec<String> = Vec::new();
+        for hit in &files {
+            if let Some((dir, rel)) = in_folder(&hit.path) {
+                if (rel == "PACK.JSON" || rel == "MATERIALS.JSON") && !dirs.contains(&dir) {
+                    dirs.push(dir);
+                }
+            }
+        }
+        for dir in dirs {
+            let manifest_path = ["PACK.JSON", "MATERIALS.JSON"].iter().map(|f| format!("{POD_PACKS_FOLDER}{dir}/{f}")).find(|p| vfs.find(p).is_some());
+            let Some(manifest_path) = manifest_path else { continue };
+            let text = match vfs.read(&manifest_path) {
+                Ok(Some(b)) => String::from_utf8_lossy(&b).into_owned(),
+                _ => {
+                    warnings.push(format!("{manifest_path}: could not be read"));
+                    continue;
+                }
+            };
+            let mut manifest = match MaterialPackManifest::parse_json(&text) {
+                Ok(m) => m,
+                Err(e) => {
+                    warnings.push(format!("{manifest_path}: {e}"));
+                    continue;
+                }
+            };
+            if manifest.name.is_empty() {
+                manifest.name = dir.to_ascii_lowercase();
+            }
+            let files = files
+                .iter()
+                .filter_map(|hit| {
+                    let (d, rel) = in_folder(&hit.path)?;
+                    (d == dir).then(|| (rel.to_ascii_lowercase(), FileSource::Pod(vfs.clone(), hit.path.clone())))
+                })
+                .collect();
+            packs.push(Self { root: PathBuf::from(format!("<pod>/{}", dir.to_ascii_lowercase())), manifest, files });
+        }
+        (packs, warnings)
     }
 
     /// Resolves a safe relative path inside this pack (rejects absolute paths and `..` traversal).
@@ -169,6 +204,8 @@ pub struct MaterialPackSet {
     pub packs: Vec<LoadedMaterialPack>,
     pub stack: MaterialLayerStack,
     pub warnings: Vec<String>,
+    /// The packs the settings keep (`discover`'s `enabled_filter`; empty for all), for the packs in the PODs.
+    enabled_filter: Vec<String>,
 }
 
 impl Default for MaterialPackSet {
@@ -191,14 +228,13 @@ impl MaterialPackSet {
         }
         let manifests: Vec<MaterialPackManifest> = sorted.iter().map(|p| p.manifest.clone()).collect();
         let stack = MaterialLayerStack::new(manifests, auto_synthesize);
-        Self { packs: sorted, stack, warnings: Vec::new() }
+        Self { packs: sorted, stack, warnings: Vec::new(), enabled_filter: Vec::new() }
     }
 
     /// Discovers external packs in `search_roots` (each child directory containing `pack.json` or `materials.json`)
-    /// plus any explicit `extra_dirs` (e.g. from `--material-pack`), and the packs built in
-    /// (`LoadedMaterialPack::built_in`), each unless a pack of its name is found on disk, which takes its place.
-    /// When `enabled_filter` is non-empty, only packs whose directory name or manifest name matches are kept from
-    /// `search_roots` and the built-in ones; explicit `extra_dirs` are always loaded.
+    /// plus any explicit `extra_dirs` (e.g. from `--material-pack`). When `enabled_filter` is non-empty, only packs
+    /// whose directory name or manifest name matches are kept from `search_roots`; explicit `extra_dirs` are always
+    /// loaded.
     pub fn discover(search_roots: &[PathBuf], extra_dirs: &[PathBuf], enabled_filter: &[String], auto_synthesize: bool) -> Self {
         let mut loaded = Vec::new();
         let mut warnings = Vec::new();
@@ -248,20 +284,36 @@ impl MaterialPackSet {
             }
         }
 
-        // The built-in packs first, so a pack on disk of the same priority layers over them.
-        let built: Vec<LoadedMaterialPack> = LoadedMaterialPack::built_in_named()
-            .into_iter()
-            .filter(|(dir, pack)| {
-                let named = |name: &str| name.eq_ignore_ascii_case(dir) || name.eq_ignore_ascii_case(&pack.manifest.name);
-                !loaded.iter().any(|p| named(&p.manifest.name)) && (enabled_filter.is_empty() || enabled_filter.iter().any(|f| named(f)))
-            })
-            .map(|(_, pack)| pack)
-            .collect();
-        loaded.splice(0..0, built);
-
         let mut set = Self::new(loaded, auto_synthesize);
         set.warnings = warnings;
+        set.enabled_filter = enabled_filter.to_vec();
         set
+    }
+
+    /// Adds the packs in the mounted PODs (`LoadedMaterialPack::in_pods`): MATERIALS.POD with the stock trucks' and
+    /// tracks' packs, mounted through POD.INI. Each the settings keep, unless a pack of its name was found on disk,
+    /// which takes its place; under the packs found on disk at the same priority.
+    pub fn add_pod_packs(&mut self, vfs: &crate::pod_set::PodSet) {
+        let (found, warnings) = LoadedMaterialPack::in_pods(vfs);
+        self.warnings.extend(warnings);
+        let filter = &self.enabled_filter;
+        let fresh: Vec<LoadedMaterialPack> = found
+            .into_iter()
+            .filter(|pack| {
+                let dir = pack.root.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                let named = |name: &str| name.eq_ignore_ascii_case(&dir) || name.eq_ignore_ascii_case(&pack.manifest.name);
+                !self.packs.iter().any(|p| named(&p.manifest.name)) && (filter.is_empty() || filter.iter().any(|f| named(f)))
+            })
+            .collect();
+        if fresh.is_empty() {
+            return;
+        }
+        let mut packs = fresh;
+        packs.append(&mut self.packs);
+        let (warnings, filter) = (std::mem::take(&mut self.warnings), std::mem::take(&mut self.enabled_filter));
+        *self = Self::new(packs, self.stack.auto_synthesize);
+        self.warnings = warnings;
+        self.enabled_filter = filter;
     }
 
     /// Loads a pack's image file (PNG or TGA), capped to `PACK_MAP_MAX_DIM`.
@@ -1342,7 +1394,7 @@ mod tests {
         )
         .unwrap();
         let stack = MaterialLayerStack::new(vec![pack], true);
-        let set = MaterialPackSet { packs: Vec::new(), stack, warnings: Vec::new() };
+        let set = MaterialPackSet { packs: Vec::new(), stack, warnings: Vec::new(), enabled_filter: Vec::new() };
         let resolved = set.stack.resolve(&MaterialQuery { scope: MaterialScope::TruckBody, texture: Some("TESTSKIN.RAW"), ..Default::default() });
         let maps = set.build_pbr_maps("TESTSKIN", Some((96, 64, &skin)), &resolved, None, None);
         let em = maps.emissive.expect("emissive map created by UV region");
@@ -1398,66 +1450,98 @@ mod tests {
         assert!(pack.manifest.rules.len() >= 5);
     }
 
-    /// The Snake Bite pack is built in: every map of its folder is in the binary and decodes, it is found with no pack
-    /// on disk, a pack of its name on disk takes its place, and the packs named in the settings filter it out.
-    #[test]
-    fn the_snakebite_pack_is_built_in() {
-        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/materials/snakebite-pbr");
-        let disk = LoadedMaterialPack::load_dir(&dir).expect("snakebite-pbr pack must parse");
-        let built = LoadedMaterialPack::built_in();
-        let pack = built.iter().find(|p| p.root.ends_with("snakebite-pbr")).expect("built in");
-        assert_eq!(pack.manifest.rules.len(), disk.manifest.rules.len());
-        let maps: Vec<&String> = disk.files.keys().filter(|k| k.starts_with("maps/")).collect();
-        assert_eq!(maps.len(), pack.files.len(), "every map of the folder is built in");
-        for rel in maps {
-            let file = pack.resolve_file(rel).unwrap_or_else(|| panic!("{rel} not built in"));
-            assert!(MaterialPackSet::load_pack_image(file).is_some(), "{rel} does not decode");
+    /// The stock packs' sources (the openmtm2.github.io repository's `materials/src`, packed into MATERIALS.POD there):
+    /// `OMC_MATERIALS_SRC`, else that repository checked out beside this one. None (the tests that read them skip) when
+    /// neither is there: the packs are not part of OpenMetalCrush.
+    fn stock_packs() -> Option<PathBuf> {
+        let dir = std::env::var_os("OMC_MATERIALS_SRC")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../openmtm2.github.io/materials/src"));
+        if dir.is_dir() {
+            Some(dir)
+        } else {
+            eprintln!("skipped: no stock material packs at {} (OMC_MATERIALS_SRC)", dir.display());
+            None
         }
-        let name = &pack.manifest.name;
-        let found = MaterialPackSet::discover(&[], &[], &[], false);
-        assert!(found.packs.iter().any(|p| &p.manifest.name == name));
-        let replaced = MaterialPackSet::discover(&[], &[dir], &[], false);
-        let named: Vec<_> = replaced.packs.iter().filter(|p| &p.manifest.name == name).collect();
-        assert_eq!(named.len(), 1);
-        assert!(!named[0].root.starts_with("<built-in>"));
-        assert!(MaterialPackSet::discover(&[], &[], &["another-pack".into()], false).packs.is_empty());
-        assert_eq!(MaterialPackSet::discover(&[], &[], &["snakebite-pbr".into()], false).packs.len(), 1);
     }
 
-    /// Every pack built in (each folder of `assets/materials/` with a `pack.json`, build.rs) is sound: it parses under
-    /// a name no other pack has, every file of its `maps/` is built in, decodes and is used (named by a rule, or the
+    /// A pack in a mounted POD (`MATERIALS\\<pack>\\`, MATERIALS.POD) is found with its maps, which decode; a pack of
+    /// its name on disk takes its place, and the packs named in the settings filter it out. None is built in.
+    #[test]
+    fn a_pack_in_a_mounted_pod_is_found() {
+        use crate::pod_set::{BytesSource, Mount, PodSet};
+        use openphotex::pod::{parse_pod, write_pod1, Pod1Entry};
+        // A pack of one rule and one map: a 1x1 uncompressed 32-bit TGA, a flat normal.
+        let dir = std::env::temp_dir().join(format!("omc-pod-pack-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("maps")).unwrap();
+        let manifest = br#"{"format":"omc-material-layer","version":1,"name":"pod-pack","rules":[
+            {"target":{"scope":"track-model","texture":"SIGN"},"layer":{"preset":"wood","normalMap":"maps/SIGN_N.tga"}}]}"#;
+        let tga = [&[0u8, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 1, 0, 32, 0x28][..], &[255, 128, 128, 255]].concat();
+        std::fs::write(dir.join("pack.json"), manifest).unwrap();
+        std::fs::write(dir.join("maps").join("SIGN_N.tga"), &tga).unwrap();
+        let disk = LoadedMaterialPack::load_dir(&dir).expect("the pack parses");
+        let map_rel = "maps/SIGN_N.tga";
+        let entries = vec![
+            Pod1Entry { name: "MATERIALS\\P\\PACK.JSON", data: manifest, palette_name: None },
+            Pod1Entry { name: "MATERIALS\\P\\MAPS\\SIGN_N.TGA", data: &tga, palette_name: None },
+        ];
+        let bytes = write_pod1("test", &entries).unwrap();
+        let vfs = PodSet::new(vec![Mount { name: "MATERIALS.POD".into(), archive: parse_pod(&bytes).unwrap(), family: None, game: None, source: Box::new(BytesSource(bytes)) }]);
+
+        assert!(MaterialPackSet::discover(&[], &[], &[], false).packs.is_empty(), "no pack is built in");
+        let mut set = MaterialPackSet::discover(&[], &[], &[], false);
+        set.add_pod_packs(&vfs);
+        assert_eq!(set.packs.len(), 1);
+        let pack = &set.packs[0];
+        assert_eq!(pack.manifest.name, disk.manifest.name);
+        assert_eq!(pack.manifest.rules.len(), disk.manifest.rules.len());
+        let file = pack.resolve_file(map_rel).expect("the map is in the pack");
+        assert!(MaterialPackSet::load_pack_image(file).is_some(), "{map_rel} does not decode");
+
+        let mut replaced = MaterialPackSet::discover(&[], &[dir.clone()], &[], false);
+        replaced.add_pod_packs(&vfs);
+        assert_eq!(replaced.packs.len(), 1);
+        assert!(!replaced.packs[0].root.starts_with("<pod>"));
+        let mut filtered = MaterialPackSet::discover(&[], &[], &["another-pack".into()], false);
+        filtered.add_pod_packs(&vfs);
+        assert!(filtered.packs.is_empty());
+        let mut kept = MaterialPackSet::discover(&[], &[], &[disk.manifest.name.clone()], false);
+        kept.add_pod_packs(&vfs);
+        assert_eq!(kept.packs.len(), 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Every stock pack (each folder of the site's `materials/src` with a `pack.json`, packed into MATERIALS.POD by its
+    /// `pack-materials.mjs`; `stock_packs`) is sound: it parses under a name no other pack has, every file of its `maps/`
+    /// decodes and is used (named by a rule, or the
     /// sidecar of a texture a rule names), every map a rule names is in the pack, a rule's normal, ORM and emissive maps
     /// are one size (and square for a terrain rule), every normal (a `_N` map or one a rule names as its `normalMap`)
     /// points outward with unit length, a `mapFeet` is a length, and its maps stay within 4 MiB. A ground terrain rule's
     /// normal map, at the rule's strength, is no steeper than `GROUND_SLOPE_MAX` (root mean square): how far its slopes
     /// spread is how far its sheen spreads, and the ground's kinds meet without one glittering beside the next.
     #[test]
-    fn every_built_in_pack_is_sound() {
+    fn every_stock_pack_is_sound() {
         /// The steepest root mean square slope (rise over run) a ground terrain rule's normal map draws at its strength:
         /// tussocks, clods and gravel at about 0.6, packed dirt and sand from 0.15.
         const GROUND_SLOPE_MAX: f32 = 0.7;
-        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/materials");
-        let built = LoadedMaterialPack::built_in_named();
+        let Some(root) = stock_packs() else { return };
         let mut dirs: Vec<PathBuf> =
             std::fs::read_dir(&root).unwrap().filter_map(|e| e.ok().map(|e| e.path())).filter(|d| d.join("pack.json").is_file()).collect();
         dirs.sort();
-        assert_eq!(dirs.len(), built.len(), "every pack folder is built in and parses");
         let mut names = BTreeSet::new();
         for dir in &dirs {
             let folder = dir.file_name().unwrap().to_string_lossy().into_owned();
-            let disk = LoadedMaterialPack::load_dir(dir).unwrap_or_else(|e| panic!("{e}"));
-            let (_, pack) = built.iter().find(|(d, _)| *d == folder).unwrap_or_else(|| panic!("{folder} not built in"));
+            let pack = LoadedMaterialPack::load_dir(dir).unwrap_or_else(|e| panic!("{e}"));
             assert!(names.insert(pack.manifest.name.to_ascii_lowercase()), "{folder}: pack name {:?} used twice", pack.manifest.name);
             assert_eq!(pack.manifest.format, omc_rules::materials::MATERIAL_PACK_FORMAT, "{folder}");
             assert!(!pack.manifest.rules.is_empty(), "{folder} has no rules");
 
-            let maps: Vec<&String> = disk.files.keys().filter(|k| k.starts_with("maps/")).collect();
-            assert_eq!(maps.len(), pack.files.len(), "{folder}: every map of the folder is built in");
-            let bytes: usize = pack.files.values().map(|f| if let FileSource::Built(b) = f { b.len() } else { 0 }).sum();
+            let maps: Vec<&String> = pack.files.keys().filter(|k| k.starts_with("maps/")).collect();
+            let bytes: usize = maps.iter().filter_map(|k| match &pack.files[*k] { FileSource::Disk(p) => std::fs::metadata(p).ok().map(|m| m.len() as usize), FileSource::Pod(..) => None }).sum();
             assert!(bytes <= 4 << 20, "{folder}: maps take {bytes} bytes, over 4 MiB");
             let mut images = HashMap::new();
             for rel in &maps {
-                let file = pack.resolve_file(rel).unwrap_or_else(|| panic!("{folder}/{rel} not built in"));
+                let file = pack.resolve_file(rel).unwrap_or_else(|| panic!("{folder}/{rel} not in the pack"));
                 let img = MaterialPackSet::load_pack_image(file).unwrap_or_else(|| panic!("{folder}/{rel} does not decode"));
                 images.insert(rel.to_string(), img);
             }
@@ -1573,13 +1657,14 @@ mod tests {
 
     #[test]
     fn shipped_snakebite_pbr_pack_resolves_and_decodes_all_maps() {
-        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/materials/snakebite-pbr");
+        let Some(root) = stock_packs() else { return };
+        let dir = root.join("snakebite-pbr");
         let pack = LoadedMaterialPack::load_dir(&dir).expect("snakebite-pbr pack must parse");
         assert_eq!(pack.manifest.format, omc_rules::materials::MATERIAL_PACK_FORMAT);
         assert_eq!(pack.manifest.rules.len(), 2);
 
         let stack = MaterialLayerStack::new(vec![pack.manifest.clone()], false);
-        let set = MaterialPackSet { packs: vec![pack], stack, warnings: Vec::new() };
+        let set = MaterialPackSet { packs: vec![pack], stack, warnings: Vec::new(), enabled_filter: Vec::new() };
 
         // The body sheets only: the tail and marker lamps are on sheet 1. The truck's tires and running gear are
         // the shared packs'.

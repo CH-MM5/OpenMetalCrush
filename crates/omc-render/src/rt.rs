@@ -469,6 +469,7 @@ impl<'a> RtBuilder<'a> {
             still_key: None,
             still_count: 0,
             moving_count: 0,
+            part_instances: Vec::new(),
             first: true,
         }
     }
@@ -708,6 +709,9 @@ pub struct RtScene {
     still_key: Option<StillKey>,
     still_count: usize,
     moving_count: usize,
+    /// Where each of the frame's parts (`RtFrame::parts`) went among what moves this frame, `u32::MAX` for none: a
+    /// truck's lamps' rays pass through its own parts (`truck_instances`, rt_beams.wgsl).
+    part_instances: Vec<u32>,
     first: bool,
     /// The beams' maps (`BEAM_BINDING`), the frame's beams, and the pass that traces them (`make_beams`, `trace_beams`).
     beam_map: wgpu::Buffer,
@@ -799,6 +803,14 @@ impl RtScene {
         pass.set_bind_group(0, &p.group, &[]);
         pass.dispatch_workgroups(BEAM_SIDE.div_ceil(8), BEAM_SIDE.div_ceil(8), n as u32);
         n
+    }
+
+    /// The instances among what moves this frame that the frame's parts `parts` went to (one truck's, which come
+    /// together), first and past the last; None where none went in.
+    pub fn truck_instances(&self, parts: std::ops::Range<usize>) -> Option<(u32, u32)> {
+        let placed = self.part_instances.get(parts)?.iter().copied().filter(|&i| i != u32::MAX);
+        let (lo, hi) = placed.fold((u32::MAX, 0), |(lo, hi), i| (lo.min(i), hi.max(i + 1)));
+        (lo < hi).then_some((lo, hi))
     }
 
     /// Whether the beams' maps are traced (`make_beams`): then the trucks' lamps can light what they fall on.
@@ -945,12 +957,16 @@ impl RtScene {
         let mut n = 0usize;
         let models = &self.models;
         let moving = &mut self.moving;
-        let mut put = |blas: &wgpu::Blas, record: u32, m: Mat4, mask: u8| {
+        let mut put = |blas: &wgpu::Blas, record: u32, m: Mat4, mask: u8| -> u32 {
             if n < room {
                 moving[n] = Some(wgpu::TlasInstance::new(blas, rows(&m), record, mask));
                 n += 1;
+                (n - 1) as u32
+            } else {
+                u32::MAX
             }
         };
+        let mut part_instances = Vec::with_capacity(f.parts.len());
         for &(part, m) in f.parts {
             let model = match part {
                 RtPart::Body { model } => self.trucks.get(model).and_then(|t| t.body),
@@ -958,15 +974,15 @@ impl RtScene {
                 RtPart::Axle { model, axle } => self.trucks.get(model).and_then(|t| t.axles.get(axle).copied().flatten()),
                 RtPart::Heli => self.heli,
                 RtPart::Dented { truck, model } => {
-                    if let (Some((_, _, blas)), Some(body)) = (self.dented.get(&truck), self.trucks.get(model).and_then(|t| t.body)) {
-                        put(blas, models[body].record, m, MASK_TRUCKS);
-                    }
+                    let placed = match (self.dented.get(&truck), self.trucks.get(model).and_then(|t| t.body)) {
+                        (Some((_, _, blas)), Some(body)) => put(blas, models[body].record, m, MASK_TRUCKS),
+                        _ => u32::MAX,
+                    };
+                    part_instances.push(placed);
                     continue;
                 }
             };
-            if let Some(md) = model.map(|k| &models[k]) {
-                put(&md.blas, md.record, m, MASK_TRUCKS);
-            }
+            part_instances.push(model.map_or(u32::MAX, |k| put(&models[k].blas, models[k].record, m, MASK_TRUCKS)));
         }
         for c in f.copies.iter().filter(|c| c[3] > 0.5) {
             let shift = Mat4::from_translation(Vec3::new(c[0], 0.0, c[1]));
@@ -984,6 +1000,7 @@ impl RtScene {
             self.moving[k] = None;
         }
         self.moving_count = n;
+        self.part_instances = part_instances;
     }
 }
 

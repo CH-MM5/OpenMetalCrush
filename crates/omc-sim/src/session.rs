@@ -364,18 +364,35 @@ impl Mtm2Ground for Ground {
     }
 }
 
+/// How far over a course point (or a carried truck) a mesh surface may be and still be where the helicopter sets a truck
+/// down, feet:
+/// OpenMTM2's spawn rule (spawn_ground.rs `REF_ABOVE_FT`). A converted track's course runs under its jumps and its
+/// heightfield lies far under the ground models (mcm1conversion's Sky Lane: the course up to 25 ft under the mesh, the
+/// heightfield 20 ft), and at 6 ft the helicopter carried computer trucks through the hills and set them down inside
+/// the ground, where they stuck or fell to the heightfield (OMC, user 2026-12-18; docs/OPENMTM2_BUGS.md). Overpasses
+/// keep more clearance than this over a course (CONVERTER_RULES: 18 ft).
+pub(crate) const SURFACE_ABOVE_FT: f64 = crate::spawn_ground::REF_ABOVE_FT;
+/// How far over a course point the ground may be where the course runs inside it (`World::course_ground`), feet: Sky
+/// Lane's course lies up to 26 ft under its jumps.
+const BURIED_UP_FT: f64 = 40.0;
+/// How far round a course point the meshes must lie over the terrain for it to count as inside the ground, feet.
+const COVER_RADIUS_FT: f64 = 48.0;
+
 /// A truck's ground in the air on meshes (`heliGround`): the drivable surface under the course height the helicopter
-/// carries it to, else the session's ground. The wheels never see it.
+/// carries it to or under the truck itself, whichever is higher (`carried`, its height as the step starts), else the
+/// session's ground. The wheels never see it.
 struct HeliGround<'a> {
     base: &'a Ground,
     meshes: &'a MeshGround,
     reference: f64,
+    carried: f64,
 }
 
 impl Mtm2Ground for HeliGround<'_> {
     fn height(&self, x: f64, z: f64) -> f64 {
         let base = self.base;
-        self.meshes.surface_below(x, self.reference + 6.0, z, 80.0, None, |x, z| base.height(x, z)).unwrap_or_else(|| base.height(x, z))
+        let from = if self.carried.is_finite() { self.reference.max(self.carried) } else { self.reference };
+        self.meshes.surface_below(x, from + SURFACE_ABOVE_FT, z, 400.0, None, |x, z| base.height(x, z)).unwrap_or_else(|| base.height(x, z))
     }
     fn normal(&self, x: f64, z: f64, out: &mut [f64; 3]) {
         self.base.normal(x, z, out)
@@ -1184,9 +1201,50 @@ impl World {
         self.tri_meshes.as_ref()?.surface_below(x, y, z, depth, None, |x, z| g.height(x, z))
     }
 
-    /// Where the helicopter sets a truck down (`courseGround`): on meshes the surface at the course's height there.
+    /// Where the helicopter sets a truck down (`courseGround`): on meshes the surface at the course's height there, up to
+    /// `SURFACE_ABOVE_FT` over it (6 ft in OpenMTM2; the computer trucks' course height, `CourseGround`, keeps 6).
+    /// Where the course runs inside the ground (a converted track's course under a jump), with only the bare terrain
+    /// under it and the meshes over the terrain all round (`mesh_covers_round`: the ground is the meshes, not a bridge
+    /// over a road), the lowest mesh face over it within `BURIED_UP_FT` (OMC, user 2026-12-18).
     fn course_ground(&self, x: f64, z: f64, y: f64) -> f64 {
-        (if y.is_finite() { self.surface_below(x, y + 6.0, z, 80.0) } else { None }).unwrap_or_else(|| self.ground.height(x, z))
+        let terrain = self.ground.height(x, z);
+        let found = if y.is_finite() { self.surface_below(x, y + SURFACE_ABOVE_FT, z, 80.0 + SURFACE_ABOVE_FT) } else { None };
+        match found {
+            Some(h) if h > terrain + 0.01 => h,
+            _ if y.is_finite() && self.tri_meshes.is_some() => {
+                let from = y + SURFACE_ABOVE_FT;
+                self.lowest_face_above(x, z, from, BURIED_UP_FT).filter(|_| self.mesh_covers_round(x, z)).or(found).unwrap_or(terrain)
+            }
+            _ => found.unwrap_or(terrain),
+        }
+    }
+
+    /// The lowest mesh face over `from` at (x, z), within `up` feet (none: no face, only the terrain).
+    fn lowest_face_above(&self, x: f64, z: f64, from: f64, up: f64) -> Option<f64> {
+        let terrain = |x: f64, z: f64| self.ground.height(x, z);
+        let mut top = from + up;
+        let mut lowest = None;
+        // Each face found from `top` down to `from`, then from just under it, until none is left.
+        for _ in 0..8 {
+            let Some(h) = self.surface_below(x, top, z, top - from).filter(|&h| h > from && h > terrain(x, z) + 0.01) else { break };
+            lowest = Some(h);
+            top = h - 0.05;
+            if top <= from {
+                break;
+            }
+        }
+        lowest
+    }
+
+    /// Whether the meshes lie over the terrain all round (x, z) (`COVER_RADIUS_FT`, eight ways): the ground there is the
+    /// meshes (a converted track's whole ground) rather than a deck over the terrain.
+    fn mesh_covers_round(&self, x: f64, z: f64) -> bool {
+        (0..8).all(|k| {
+            let a = k as f64 * std::f64::consts::FRAC_PI_4;
+            let (px, pz) = (x + a.sin() * COVER_RADIUS_FT, z + a.cos() * COVER_RADIUS_FT);
+            let t = self.ground.height(px, pz);
+            self.surface_below(px, t + BURIED_UP_FT, pz, BURIED_UP_FT).is_some_and(|h| h > t + 0.5)
+        })
     }
 
     /// What the helicopter clears in the air (`flightGround`).
@@ -4496,17 +4554,27 @@ impl Session {
         let lost = self.lost_wheels_of(i);
         let w = &self.world;
         let t = &mut self.trucks[i];
-        if w.tri_meshes.is_some() {
-            t.on_heli_ground = t.state.heli_timer > 0.0;
-        }
         let reference = heli_reference(t);
+        if let Some(m) = &w.tri_meshes {
+            let flying = t.state.heli_timer > 0.0;
+            // A lift just begun (`lift_off`) set its hover over the session's ground, the bare terrain under the
+            // meshes: from now on it is carried over the helicopter's (`HeliGround`), so the hover is made over that,
+            // and a truck inside or under the ground there is set over it (`lift_off`'s own rule for a truck under its
+            // ground). OMC, user 2026-12-18.
+            if flying && !t.on_heli_ground && t.state.hover > 0.0 {
+                let heli = HeliGround { base: &w.ground, meshes: m, reference, carried: t.state.pos[1] };
+                let hover = t.state.pos[1] - heli.height(t.state.pos[0], t.state.pos[2]);
+                t.state.hover = if hover < 0.0 { truck_radius(&t.params) * 2.0 } else { hover };
+            }
+            t.on_heli_ground = flying;
+        }
         let drop = mesh_limit_drop(&t.params.hubs);
         let limit = std::cell::Cell::new(t.state.pos[1] - drop);
         let below = || limit.get();
         let (heli, view);
         let base: &dyn Mtm2Ground = match (&w.tri_meshes, t.on_heli_ground, w.ground.evo_mesh()) {
             (Some(m), true, _) => {
-                heli = HeliGround { base: &w.ground, meshes: m, reference };
+                heli = HeliGround { base: &w.ground, meshes: m, reference, carried: t.state.pos[1] };
                 &heli
             }
             (_, _, Some(mesh)) => {
@@ -4593,7 +4661,7 @@ impl Session {
         let heli;
         let base: &dyn Mtm2Ground = match (&w.tri_meshes, t.on_heli_ground, w.ground.evo_mesh()) {
             (Some(m), true, _) => {
-                heli = HeliGround { base: &w.ground, meshes: m, reference };
+                heli = HeliGround { base: &w.ground, meshes: m, reference, carried: t.state.pos[1] };
                 &heli
             }
             // On 4x4 Evolution's mesh ground the post-step reads the meshes probe by probe (`post_step_below`), the ground

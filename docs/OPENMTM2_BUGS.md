@@ -720,6 +720,57 @@ keeps the art's places wherever the art has the control.
 - **OMC:** fixed (2026-12-13): `relief_mesh.rs` `put` keeps the normal whole (the vertex holds floats either way);
   rounded to bytes the normals are still the JS's (`js_mesh::the_mesh_is_openmtm2s`).
 
+### The helicopter sets trucks down inside a converted track's ground
+
+- **OpenMTM2:** `src/worker/sim-worker.js`: `heliGround` (the computer trucks' lift) and `courseGround` (the player's
+  drop) read the meshes from 6 ft over the course's height, and the game's lift (`liftOff`) takes its hover over the
+  truck's own ground, the bare terrain under the meshes.
+- **What happens:** on mcm1conversion's Sky Lane (MCSKYLANE.POD) the whole ground is ground models with triangle
+  collision. The course runs up to 26 ft under the jumps, and the heightfield lies up to 20 ft under the models. So the
+  helicopter carried computer trucks through the hills and set them down inside the ground, where they stuck (and
+  were lifted again and again) or fell through to the heightfield. The player's helicopter sometimes dropped the truck
+  inside the ground too (user report 2026-12-18, with images).
+- **OMC (fixed, 2026-12-18):** `session.rs`: `HeliGround` takes the highest surface up to `SURFACE_ABOVE_FT` (15 ft,
+  OpenMTM2's spawn rule) over the course's height or the carried truck, whichever is higher. A lift just begun has its
+  hover made over that, and a truck inside the ground there is set over it. `World::course_ground` reads 15 ft over the
+  course. Where the course runs inside the ground (only the bare terrain under it, the meshes over the terrain 48 ft
+  all round), the drop goes on the lowest mesh face within 40 ft over it. The computer trucks' course height
+  (`CourseGround`) keeps 6 ft: at 15, SNAKE under CP4 left OpenMTM2's trace. Measured on Sky Lane with 8 computer
+  trucks over 10 minutes: OpenMTM2's physics went from trucks stuck under the ground and lifted in loops to none. CP4's
+  physics went from 51 times under the ground (32 while driving) to 10, all while driving fast, which is CP4's own
+  40 ms step passing through a face (not fixed). Player drops at 130 course spots: 4 inside the ground before, none
+  after. Fixed the same way in OpenMTM2 (`sim-worker.js`).
+
+### The sky and the backdrop show through Foggy with the fog as a volume
+
+- **OpenMTM2:** `src/render/weather-scene.js`: `skyShown` drew the sky in every weather when the fog is a volume, and
+  the track's backdrop was drawn in every weather, for the volume to veil.
+- **What happens:** in Foggy (and Dense Fog, Snow and Pitch Black, the weathers that show fog alone) the realistic sky's
+  clouds and the backdrop's hills showed through the fog (user report 2026-12-18, with an image).
+- **OMC (fixed, 2026-12-18):** `renderer.rs` `sky_in_weather`: the sky, the realistic sky and the backdrop are drawn
+  only in the weathers with a sky, the fog as a volume or not. Fixed the same way in OpenMTM2: `skyShown` no longer
+  reads the volume, and `applyFog` hides the backdrop (and tells the volume there is none) in those weathers.
+
+### An MTM1 track's start lights stay near black with "Truck lamps" off
+
+- **OpenMTM2:** `src/worker/track-build.js` `startLightColours` filled the lamps with level palette indices 1 (red)
+  and 2 (green), MONSTER.EXE 2.00.42's (`FUN_00548de0`), on every track. MTM1's `0x41d830` fills `STRTRED.RAW` with
+  0x9c and `STRTGRN.RAW` with 0xd6 (`MTM1_MONSTER_EXE_ANALYSIS.md` 5.6); an MTM1 palette holds (8, 8, 8) and
+  (16, 16, 16) at 1 and 2, so on CIRC1 to CIRC5, CASTLE, DEMO and ISLAND neither lamp lit.
+- **OMC:** copied it in `omc-assets` `track.rs` (`render.start_light_colours`).
+- **Fixed in both (2026-12-18, user):** `START_LIGHT_INDICES` and `MTM1_START_LIGHT_INDICES` in both builds; MTM1
+  tracks take 0x9c and 0xd6.
+
+### Far scenery paler than the fog in Foggy, Dense Fog and Snow
+
+- **OpenMTM2:** `src/render/atmosphere.js` `mtmFogOver` gives what the fog hides its tint toward the sun (`mtmFogTint`)
+  lit as the fog where the eye stands (`mtmFogHere`). Where the weather draws no sky the picture behind the world is
+  the plain fog colour, so far trees and hills hidden by the fog came out paler than it (Foggy on TPARK at Max:
+  158 against 138).
+- **OMC:** copied it in `atmosphere.wgsl` `over_from`.
+- **Fixed in both (2026-12-18, user):** in the no-sky weathers what the fog hides wholly takes the fog's own colour
+  (`mtmFog[ 9 ].x`, `atmosphere.fills`; OMC `misc.w`); partly fogged things keep the tint.
+
 ## Found in OpenMTM2-Server (the LAN codecs OMC ports natively)
 
 These are in the server project's code that OMC speaks directly instead of through the desktop helper. They are

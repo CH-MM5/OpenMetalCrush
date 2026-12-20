@@ -47,7 +47,8 @@ struct View {
     // The lights on the ground (light.wgsl `pools_light`; renderer.rs `PoolLight`): each one's place (scene) and strength,
     // its aim and reach (0 without end), the cosines of its edge (three.js `coneCos`, `penumbraCos`) and its decay, its
     // colour; x of `pools` how many are summed (0 while none is lit), y 1 where the classic ground is lit (the weathers
-    // that light the lamps: weather-scene.js `set`).
+    // that light the lamps: weather-scene.js `set`), z their light on a model as a share of the ground's (light.wgsl
+    // `pools_light_of`, lamps.wgsl `lamp_knee`; light_rig.rs `model_glow`).
     pool_at: array<vec4<f32>, 16>,
     pool_way: array<vec4<f32>, 16>,
     pool_cone: array<vec4<f32>, 16>,

@@ -969,7 +969,8 @@ impl MaterialLayerStack {
             out.auto_synthesize = false;
         }
         // Ground of every kind shares one reflectance, so kinds meet without a seam in their sheen.
-        if matches!(q.scope, MaterialScope::Terrain | MaterialScope::GroundBox) && !reflectance_set && out.preset.is_ground() {
+        let typed_model = q.scope == MaterialScope::TrackModel && q.tty_value.is_some();
+        if (matches!(q.scope, MaterialScope::Terrain | MaterialScope::GroundBox) || typed_model) && !reflectance_set && out.preset.is_ground() {
             out.reflectance = GROUND_REFLECTANCE;
         }
         out
@@ -987,6 +988,8 @@ fn base_for_query(q: &MaterialQuery<'_>) -> ResolvedMaterial {
         MaterialScope::TruckCockpit => ResolvedMaterial::from_preset(SurfacePreset::Plastic),
         MaterialScope::Terrain => ResolvedMaterial::from_preset(q.tty_value.map(tty_surface_preset).unwrap_or(SurfacePreset::Dirt)),
         MaterialScope::GroundBox => ResolvedMaterial::from_preset(q.tty_value.map(tty_surface_preset).unwrap_or(SurfacePreset::Concrete)),
+        // A surface model's face (its .SRF type, `tty_value`) is the ground it says.
+        MaterialScope::TrackModel if !q.cutout && q.tty_value.is_some() => ResolvedMaterial::from_preset(q.tty_value.map(tty_surface_preset).unwrap_or(SurfacePreset::Dirt)),
         MaterialScope::TrackModel | MaterialScope::Any => {
             if q.cutout {
                 ResolvedMaterial::from_preset(SurfacePreset::Foliage)
@@ -1140,6 +1143,18 @@ mod tests {
         assert!(glob_match("TPARK", "tpark"));
         assert!(!glob_match("BIG?OOT", "BIGFOOT2"));
         assert!(!glob_match("*GLASS*", "RUBBER_TIRE"));
+    }
+
+    #[test]
+    fn a_surface_models_face_is_the_ground_its_srf_says() {
+        let stack = MaterialLayerStack::new(Vec::new(), true);
+        let typed = stack.resolve(&MaterialQuery { scope: MaterialScope::TrackModel, texture: Some("MTR02.RAW"), tty_value: Some(200), ..Default::default() });
+        assert_eq!(typed.preset, SurfacePreset::Dirt);
+        assert_eq!(typed.reflectance, GROUND_REFLECTANCE);
+        let plain = stack.resolve(&MaterialQuery { scope: MaterialScope::TrackModel, texture: Some("MTR02.RAW"), ..Default::default() });
+        assert_eq!(plain.preset, SurfacePreset::Concrete);
+        let cutout = stack.resolve(&MaterialQuery { scope: MaterialScope::TrackModel, texture: Some("MTR02.RAW"), tty_value: Some(200), cutout: true, ..Default::default() });
+        assert_eq!(cutout.preset, SurfacePreset::Foliage);
     }
 
     #[test]

@@ -458,10 +458,10 @@ fn pbr_mat_gpu(p: &crate::scene::PbrMaterial) -> PbrMatGpu {
 }
 
 /// The lights on the ground as view.wgsl reads them: each one's place and strength, its aim and reach, the cosines of
-/// its edge (three.js `coneCos`, `penumbraCos`) and its decay, its colour; how many are summed, and the classic
-/// ground lit.
+/// its edge (three.js `coneCos`, `penumbraCos`) and its decay, its colour; how many are summed, the classic ground
+/// lit, and their light on a model as a share of the ground's (`light_rig::model_glow`).
 #[allow(clippy::type_complexity)]
-fn pool_uniform(pools: &[PoolLight], ground_lit: bool) -> ([[f32; 4]; POOL_LIGHTS], [[f32; 4]; POOL_LIGHTS], [[f32; 4]; POOL_LIGHTS], [[f32; 4]; POOL_LIGHTS], [f32; 4]) {
+fn pool_uniform(pools: &[PoolLight], ground_lit: bool, model_glow: f32) -> ([[f32; 4]; POOL_LIGHTS], [[f32; 4]; POOL_LIGHTS], [[f32; 4]; POOL_LIGHTS], [[f32; 4]; POOL_LIGHTS], [f32; 4]) {
     let (mut at, mut way, mut cone, mut colour) = ([[0.0; 4]; POOL_LIGHTS], [[0.0; 4]; POOL_LIGHTS], [[0.0; 4]; POOL_LIGHTS], [[0.0; 4]; POOL_LIGHTS]);
     for (i, p) in pools.iter().take(POOL_LIGHTS).enumerate() {
         let d = (Vec3::from(p.target) - Vec3::from(p.position)).normalize_or(Vec3::NEG_Y);
@@ -470,7 +470,7 @@ fn pool_uniform(pools: &[PoolLight], ground_lit: bool) -> ([[f32; 4]; POOL_LIGHT
         cone[i] = [p.angle.cos(), (p.angle * (1.0 - p.penumbra)).cos(), p.decay, if p.vehicle { 1.0 } else { 0.0 }];
         colour[i] = [p.colour[0], p.colour[1], p.colour[2], 0.0];
     }
-    (at, way, cone, colour, [pools.len().min(POOL_LIGHTS) as f32, ground_lit as u32 as f32, 0.0, 0.0])
+    (at, way, cone, colour, [pools.len().min(POOL_LIGHTS) as f32, ground_lit as u32 as f32, model_glow, 0.0])
 }
 
 #[repr(C)]
@@ -531,9 +531,37 @@ struct Draw {
 /// Instances a truck takes: the body, four wheels, two axles, two driveshafts.
 const TRUCK_SLOTS: usize = 9;
 
-/// The least air the ray-traced lamps' beams are seen in on the darkest night (truck_lights.rs `BEAM_AIR`, a clear
-/// night's 0.04): a slight haze, less as the weather's light grows, none in full daylight.
-const RT_AIR_FLOOR: f64 = 0.25;
+/// How far off a ray-traced lamp's light in the air is still seen, feet: no farther than the weather's fog ends, nor than
+/// the air thins its light to a twentieth (`LAMP_AIR` times `rt_air` a foot, lamps.wgsl `lamp_falloff`). A beam wholly
+/// past it is not drawn: in the fogs every truck's beams were drawn over the screen though the fog had taken their light,
+/// and Foggy ran at half Clear's frame rate (OMC, user 2026-12-18).
+fn shaft_seen_ft(weather: i32, rt_air: f64) -> f32 {
+    let thinned = if rt_air > 0.0 { 20f64.ln() / (LAMP_AIR * rt_air) } else { f64::INFINITY };
+    let fog = omc_rules::weather::weather_look(weather).fog_end_ft.unwrap_or(f64::INFINITY);
+    thinned.min(fog) as f32
+}
+
+/// How near the eye a beam's frustum comes (`SHAFT_VERTS` vertices, glow.rs `shaft_frame`: the lamp is vertex 6, the
+/// end 9), feet: from the eye to its axis, less its radius at the end.
+fn shaft_nearest_ft(v: &[crate::glow::ShaftVertex], eye: Vec3) -> f32 {
+    let (lamp, end) = (Vec3::from(v[6].pos), Vec3::from(v[9].pos));
+    let axis = end - lamp;
+    let t = ((eye - lamp).dot(axis) / axis.length_squared().max(1e-6)).clamp(0.0, 1.0);
+    ((lamp + axis * t) - eye).length() - v[0].shape[2].max(0.0)
+}
+
+/// Whether the weather shows the sky (weather-scene.js `skyShown`): not in the weathers without one (the fogs, Snow,
+/// Pitch Black), with or without Volumetric weather. OpenMTM2 draws it behind the volume there, which on a far view did
+/// not hide it: the sky's clouds and the track's backdrop showed through Foggy, and the realistic sky marched its deck
+/// behind the fog every frame (OMC, user 2026-12-18; docs/OPENMTM2_BUGS.md).
+pub(crate) fn sky_in_weather(weather: i32) -> bool {
+    !omc_rules::weather::weather_look(weather).no_sky
+}
+
+/// The least air the ray-traced lamps' beams are seen in on the darkest night (truck_lights.rs `TRACED_BEAM_AIR`): a
+/// clear day's haze (user 2026-12-18: at 0.1 Pitch Black's beams looked like fog), less as the weather's light grows,
+/// none in full daylight.
+const RT_AIR_FLOOR: f64 = 0.04;
 
 /// How much of the ray-traced lamps' light the air scatters (and so takes out of their way) a foot, for each unit of the
 /// air that shows a beam (`rt_air`): a clear night's haze 0.003 a foot, a night's 0.006 (seen for some 500 ft), dense
@@ -2173,8 +2201,8 @@ impl Renderer {
         if let Some(t) = &self.track {
             sun = t.sun;
             instance_count = t.instance_count;
-            // The start lights (track-scene.js `setStartLights`): during the countdown red takes palette index 1 and
-            // green 0; after it, red 0 and green 2.
+            // The start lights (track-scene.js `setStartLights`): during the countdown red takes its lit colour (palette
+            // index 1, MTM1 0x9c) and green the off one (0); after it, red 0 and green its own (2, MTM1 0xd6): track.rs `START_LIGHT_INDICES`.
             if let Some(cols) = t.lamp_colours {
                 let lin = |k: usize| {
                     let [r, g, b] = cols[k].map(|v| srgb_to_linear(v as f32 / 255.0));
@@ -2219,12 +2247,12 @@ impl Renderer {
         // The realistic sky (real_sky.rs): the sun where the weather has it (lighting `sun_direction`, Dusk's low sun)
         // with Natural light or without, so the sky, the shadows and the flare agree; the sky worked out for it, and
         // its colours in the painted sky's place for the lights and the paint.
-        let sky_weather = !omc_rules::weather::weather_look(f.light.weather).no_sky || self.track.as_ref().is_some_and(|t| t.weather.atmosphere.on);
+        let sky_weather = sky_in_weather(f.light.weather);
         if let (Some(r), None) = (self.real_sky.as_mut(), f.layer) {
             let way = omc_rules::lighting::sun_direction(f.light.weather, level_sun.as_dvec3().to_array(), false);
             level_sun = Vec3::new(way[0] as f32, way[1] as f32, way[2] as f32);
             let size = self.post.as_ref().map(|_| crate::post::scene_size([self.config.width, self.config.height], self.visuals.render_scale)).unwrap_or([self.config.width, self.config.height]);
-            let frame = crate::real_sky::SkyFrame { weather: f.light.weather, to_sun: level_sun, eye, forward: fwd, view, proj, size, time_s: f.time_s, dome_radius: 6000f32.min(far * 0.95), shown: sky_weather };
+            let frame = crate::real_sky::SkyFrame { weather: f.light.weather, to_sun: level_sun, eye, forward: fwd, view, proj, size, time_s: f.time_s, dome_radius: 6000f32.min(far * 0.95), shown: sky_weather, night: self.visuals.night_sky };
             r.frame(&self.device, &self.queue, &frame, true);
             if let (Some(ls), Some(tones)) = (light_scene.as_mut(), r.tones()) {
                 ls.tones = tones;
@@ -2237,7 +2265,9 @@ impl Renderer {
         // The track's own light tint on every light, in every weather (weather-scene.js `applyLight`: the sun's colour,
         // the hemisphere's sky and ground colours or the ambient light's, times `tint`); the shaders' white lights
         // without Natural light and the classic look's unlit ground take it from `view.tint`.
-        let light_tint = self.track.as_ref().map_or([1.0; 3], |t| t.light_tint);
+        // Night's scenery darker (`light_rig::night_scene`), as a tint on every light.
+        let night = crate::light_rig::night_scene(f.light.weather);
+        let light_tint = self.track.as_ref().map_or([1.0; 3], |t| t.light_tint).map(|c| c * night);
         crate::light_rig::tint_light(&mut lit, light_tint);
         let sun = lit.to_sun.to_array();
         // The light on the water (water.rs), the sky it mirrors and the fog that veils its horizon.
@@ -2292,26 +2322,31 @@ impl Renderer {
         };
         // The ray-traced lamps (docs/RAY_TRACING.md): every beam is its lamp's light in the air (glow.wgsl `lamp_air`), the
         // base look's too, in air that shows a little of it however clear the night (`rt_air`). With the beams' maps the
-        // trucks' lamps light what they fall on themselves (lamps.wgsl `lamps_light`), in place of their pools, while
+        // trucks' lamps light what they fall on themselves (lamps.wgsl `lamps_light_of`), in place of their pools, while
         // every one of them is mapped.
         let traced_lamps = self.visuals.rt.lamp_shadows && self.visuals.pools && self.track.as_ref().is_some_and(|t| t.rt.is_some());
         let air = omc_rules::truck_lights::beam_air(f.light.weather);
-        let rt_air = air.max(RT_AIR_FLOOR * (1.0 - omc_rules::weather::weather_look(f.light.weather).light).clamp(0.0, 1.0));
-        let truck_beams = f.race.lamps.iter().filter(|l| l.beam.is_some() && f.race.inside != Some(l.truck)).count();
+        let rt_air = omc_rules::truck_lights::traced_beam_air(f.light.weather).max(RT_AIR_FLOOR * (1.0 - omc_rules::weather::weather_look(f.light.weather).light).clamp(0.0, 1.0));
+        let truck_beams = f.race.lamps.iter().filter(|l| l.beam.is_some()).count();
         let lamp_lights = traced_lamps && truck_beams <= crate::rt::BEAM_MAX && self.track.as_ref().and_then(|t| t.rt.as_ref()).is_some_and(|r| r.borrow().maps_beams());
         // The lights on the ground, where the race's pipelines sum them (`RenderVisuals::pools`): the headlights' pools,
-        // the gantry's light and the track lights' nearest pools. Where the lamps are lights only the pool of the truck
-        // the cockpit view sits in is left, as its lamps are not drawn (`inside`). The rear lights' pools on the road
-        // (`RaceDraw::rear_pools`) stay with either: no beam of theirs is a light.
+        // the gantry's light and the track lights' nearest pools. Where the lamps are lights there are no truck pools: the
+        // truck the cockpit view sits in lights the way with its lamps' lights too, its lamps undrawn (`inside`), so the
+        // cockpit and the outside views see one light (its pool lit the road far more strongly; user, 2026-12-17). The
+        // rear lights' pools on the road (`RaceDraw::rear_pools`) stay with either: no beam of theirs is a light.
         let race_pools: Vec<PoolLight> = if lamp_lights {
-            let inside = f.race.inside.and_then(|k| self.truck_sphere(f, k));
-            let owners = self.pool_owners(f, f.race.pools);
-            f.race.pools.iter().zip(owners).filter(|(_, o)| inside.is_some_and(|(c, _)| o[3] > 0.0 && Vec3::new(o[0], o[1], o[2]) == c)).map(|(p, _)| *p).collect()
+            Vec::new()
         } else {
             f.race.pools.to_vec()
         };
-        let pools: Vec<PoolLight> = race_pools.into_iter().chain(gantry.light).chain(crate::track_lights::pools(&track_lights)).chain(f.race.rear_pools.iter().copied()).collect();
-        let pool_u = pool_uniform(if self.visuals.pools { &pools } else { &[] }, self.visuals.pools && f.race.ground_lit);
+        let pools: Vec<PoolLight> = race_pools
+            .into_iter()
+            .chain(gantry.light)
+            .chain(crate::track_lights::pools(&track_lights))
+            .chain(f.race.rear_pools.iter().copied())
+            .map(|p| PoolLight { intensity: p.intensity * night, ..p })
+            .collect();
+        let pool_u = pool_uniform(if self.visuals.pools { &pools } else { &[] }, self.visuals.pools && f.race.ground_lit, crate::light_rig::model_glow(self.visuals.night_glow));
         let mut u = ViewUniform {
             view_proj: (drawn_proj * view).to_cols_array(),
             eye: [eye.x, eye.y, eye.z, mip_bias],
@@ -2377,7 +2412,7 @@ impl Renderer {
                 flash: f.light.flash,
                 to_sun: lit.to_sun,
                 draw_distance_ft: f.draw_distance_ft,
-                backdrop: f.backdrops && !t.backdrops.is_empty(),
+                backdrop: f.backdrops && sky_in_weather(f.light.weather) && !t.backdrops.is_empty(),
                 eye,
                 proj,
                 view,
@@ -2425,7 +2460,7 @@ impl Renderer {
         }
         // The ground's levels of detail and its weather this frame (ground.rs).
         if let (Some(t), None) = (self.track.as_mut(), f.layer) {
-            let sky_shown = !omc_rules::weather::weather_look(f.light.weather).no_sky || t.weather.atmosphere.on;
+            let sky_shown = sky_in_weather(f.light.weather);
             if let Some(g) = t.ground.as_mut() {
                 let frame = crate::ground::GroundFrame {
                     eye_game: c.position,
@@ -2486,6 +2521,8 @@ impl Renderer {
         // What moves as the rays see it (rt.rs): the trucks' parts and the helicopters, each with its matrix.
         let tracing = self.track.as_ref().is_some_and(|t| t.rt.is_some()) && f.layer.is_none();
         let mut rt_parts: Vec<(crate::rt::RtPart, Mat4)> = Vec::new();
+        // Each truck's parts among `rt_parts`: its lamps' rays pass through them (rt_beams.wgsl).
+        let mut rt_truck_parts: Vec<Option<(usize, usize)>> = vec![None; f.trucks.len()];
         // Each truck's body matrix, drawn or not (the 3D cockpit hangs from the one the view sits in), and the 3D
         // cockpit's draws (the cab, its parts, its lit lamps) with their instances.
         let mut bodies: Vec<Option<Mat4>> = vec![None; f.trucks.len()];
@@ -2618,9 +2655,11 @@ impl Renderer {
                 if tracing {
                     use crate::rt::RtPart;
                     let body_part = if self.truck_parts.dented.contains_key(&k_truck) { RtPart::Dented { truck: k_truck, model: d.model } } else { RtPart::Body { model: d.model } };
+                    let first = rt_parts.len();
                     rt_parts.push((body_part, body));
                     rt_parts.extend((0..4).filter(|&k| !look.hidden_tires.get(k).copied().unwrap_or(false)).map(|k| (RtPart::Wheel { model: d.model, wheel: k }, wheels[k])));
                     rt_parts.extend((0..2).filter(|&k| !look.hidden_axles.get(k).copied().unwrap_or(false)).map(|k| (RtPart::Axle { model: d.model, axle: k }, axles[k])));
+                    rt_truck_parts[k_truck] = Some((first, rt_parts.len()));
                 }
                 if let Some(mp) = self.motion.as_mut().filter(|_| track_motion) {
                     let body_slot = mp.push_instance(crate::motion::truck_part_key(k_truck, 0), body);
@@ -2823,13 +2862,19 @@ impl Renderer {
         let daylight = omc_rules::weather::weather_look(f.light.weather).light;
         let pool_strength = |rich: bool| (omc_rules::truck_lights::POOL_STRENGTH * if rich { omc_rules::truck_lights::headlight_reach(daylight) } else { 1.0 }) as f32;
         let mut truck_shafts = 0usize;
+        // The truck of each of the trucks' beams, in order.
+        let mut shaft_trucks: Vec<usize> = Vec::new();
+        // And its light where it is not drawn in the air (the cockpit's truck's: its shaft is drawn dark).
+        let mut inside_light: Vec<Option<[f32; 3]>> = Vec::new();
         if let Some(t) = &self.track {
             let axes = |v: &Mat4| (Vec3::new(v.x_axis.x, v.y_axis.x, v.z_axis.x), Vec3::new(v.x_axis.y, v.y_axis.y, v.z_axis.y));
             let (right, up_axis) = axes(&view);
             let mirror_axes = mirror_view.filter(|_| mirror_draws).map(|(_, _, v, _)| axes(&v));
             let scene_local = |p: [f32; 3]| Vec3::new(p[0], p[1], -p[2]);
             for l in f.race.lamps {
-                if f.race.inside == Some(l.truck) {
+                // The truck the cockpit view sits in: only its lamps' lights, where they are lights (`race_pools`).
+                let inside = f.race.inside == Some(l.truck);
+                if inside && !lamp_lights {
                     continue;
                 }
                 let (Some(Some(body)), Some(d)) = (bodies.get(l.truck), f.trucks.get(l.truck)) else { continue };
@@ -2839,9 +2884,14 @@ impl Renderer {
                         // A "Truck lamps" beam's strength is its level times the air (race_looks.rs); a base look's its
                         // level times its cone's opacity: either as that level of its lamp's light (glow.rs `lamp_shaft`).
                         let level = if l.rich { intensity as f64 / (omc_rules::truck_lights::SHAFT_INTENSITY * air) } else { intensity as f64 / omc_rules::truck_lights::BEAM_INTENSITY };
-                        let strength = level as f32 * crate::glow::lamp_strength(&beam, pool_strength(l.rich), crate::glow::LAMP_SHARE);
-                        shaft_verts.extend(crate::glow::lamp_shaft(body, scene_local(at), scene_local(dir), &beam, eye, l.tone.map(|c| c * strength)));
+                        let strength = level as f32 * crate::glow::lamp_strength(&beam, pool_strength(l.rich), crate::glow::LAMP_SHARE) * crate::light_rig::night_scene(f.light.weather);
+                        // The truck the cockpit view sits in: its light, not its light in the air, which from just behind its
+                        // lamps was a white blot on the road ahead (`inside_light`).
+                        let light = l.tone.map(|c| c * strength);
+                        shaft_verts.extend(crate::glow::lamp_shaft(body, scene_local(at), scene_local(dir), &beam, eye, if inside { [0.0; 3] } else { light }));
                         truck_shafts += 1;
+                        shaft_trucks.push(l.truck);
+                        inside_light.push(inside.then_some(light));
                     } else if l.rich {
                         // The eye the shaft is aimed at is the frame's camera's, the mirror's too (`aimShaft`).
                         let beam = crate::scene::Beam { rim: beam.base + (beam.rim - beam.base).max(0.0) * 1.5, ..beam };
@@ -2850,6 +2900,9 @@ impl Renderer {
                         let verts = crate::glow::beam_cone(body, scene_local(at), scene_local(dir), &beam, intensity);
                         crate::glow::push_run(&mut beam_runs, &mut beam_verts, fuzz.array as usize + 1, &verts);
                     }
+                }
+                if inside {
+                    continue;
                 }
                 // The lens: the base look's bitmap at its opacity; "Truck lamps"' bitmap glowing, as large as the TRK
                 // makes it, or without one a soft round glow 2.6 radii across in the lamp's tone (`createRichLamps`).
@@ -2910,7 +2963,28 @@ impl Renderer {
                 self.queue.write_buffer(buf, 0, bytes);
             }
         }
-        let shaft_count = if self.shafts.is_some() { shaft_verts.len() as u32 } else { 0 };
+        // The beams drawn, as runs of their vertices: with ray-traced lamps, not one wholly farther off than the eye sees
+        // its light in the air (`shaft_seen_ft`). All stay in the buffer, whose beams the maps and the light read.
+        let shaft_ranges: Vec<std::ops::Range<u32>> = if self.shafts.is_none() {
+            Vec::new()
+        } else if traced_lamps {
+            let seen = shaft_seen_ft(f.light.weather, rt_air);
+            let mut runs: Vec<std::ops::Range<u32>> = Vec::new();
+            for (k, c) in shaft_verts.as_chunks::<{ crate::glow::SHAFT_VERTS }>().0.iter().enumerate() {
+                if shaft_nearest_ft(c, eye) > seen {
+                    continue;
+                }
+                let r = (k * crate::glow::SHAFT_VERTS) as u32..((k + 1) * crate::glow::SHAFT_VERTS) as u32;
+                match runs.last_mut() {
+                    Some(last) if last.end == r.start => last.end = r.end,
+                    _ => runs.push(r),
+                }
+            }
+            runs
+        } else {
+            vec![0..shaft_verts.len() as u32]
+        };
+        let shaft_count: u32 = shaft_ranges.iter().map(|r| r.end - r.start).sum();
         let shift = |runs: &mut Vec<crate::glow::GlowRun>, by: usize| runs.iter_mut().for_each(|r| r.first += by as u32);
         shift(&mut lens_runs, beam_verts.len());
         shift(&mut mirror_lens_runs, beam_verts.len() + lens_verts.len());
@@ -2967,7 +3041,26 @@ impl Renderer {
                 );
                 // The beams' maps (rt_beams.wgsl), which their light in the air reads (glow.wgsl `fs_shaft`).
                 if traced_lamps {
-                    let beams: Vec<crate::rt::BeamFrame> = shaft_verts.as_chunks::<{ crate::glow::SHAFT_VERTS }>().0.iter().take(crate::rt::BEAM_MAX).enumerate().map(|(i, c)| crate::glow::shaft_frame(c, lamp_lights && i < truck_shafts)).collect();
+                    // A truck's beam's rays pass through its own truck (x.w and y.w its instances, first and past the last):
+                    // a roof lamp's light met its own cab and hood, a dark arc on what stood ahead (user, 2026-12-17).
+                    let own = |i: usize| shaft_trucks.get(i).and_then(|&t| rt_truck_parts.get(t).copied().flatten()).and_then(|(a, e)| rt.borrow().truck_instances(a..e));
+                    let beams: Vec<crate::rt::BeamFrame> = shaft_verts
+                        .as_chunks::<{ crate::glow::SHAFT_VERTS }>()
+                        .0
+                        .iter()
+                        .take(crate::rt::BEAM_MAX)
+                        .enumerate()
+                        .map(|(i, c)| {
+                            let mut b = crate::glow::shaft_frame(c, lamp_lights && i < truck_shafts);
+                            if let Some(Some([r, g, bl])) = inside_light.get(i).filter(|_| i < truck_shafts) {
+                                (b.light[0], b.light[1], b.light[2]) = (*r, *g, *bl);
+                            }
+                            if let Some((first, end)) = own(i).filter(|_| i < truck_shafts) {
+                                (b.x[3], b.y[3]) = (first as f32, end as f32);
+                            }
+                            b
+                        })
+                        .collect();
                     mapped_beams = rt.borrow().trace_beams(&self.queue, &mut encoder, &beams, self.timer.as_ref()) as u32;
                 }
             }
@@ -3183,7 +3276,7 @@ impl Renderer {
                     fade_from: (t.weather.atmosphere.uniform.s[7][3] > 0.5).then(|| (me, t.weather.atmosphere.uniform.s[1][0], t.world_ft as f32)),
                     // Not in the weathers that show fog alone, but with the fog as a volume, which veils it, in every
                     // weather (weather-scene.js `skyShown`).
-                    sky_weather: !omc_rules::weather::weather_look(f.light.weather).no_sky || t.weather.atmosphere.on,
+                    sky_weather: sky_in_weather(f.light.weather),
                     flare: t.weather.flare.as_ref().filter(|_| f.layer.is_none()),
                     truck_reflections: true,
                     ground_seen: None,
@@ -3227,7 +3320,7 @@ impl Renderer {
                 }
                 if glow_follows {
                     let target = GlowTarget { view: &mt.gamma, resolve: sampled.then_some(&mt.shown_gamma), depth: &mt.depth, keep_depth: false };
-                    let shafts = self.shafts.as_ref().map(|b| (&b.0, shaft_count, mapped_beams));
+                    let shafts = self.shafts.as_ref().map(|b| (&b.0, shaft_ranges.as_slice(), mapped_beams));
                     let beam_depth = (self.pipelines.set.shaft_depth && mt.readable).then(|| beam_depth_group(&self.device, &self.pipelines, &mt.depth));
                     draw_glow(&mut encoder, target, &self.pipelines, t, self.glow.as_ref().map(|g| &g.0), shafts, beam_depth.as_ref(), &mirror_glow, None, &mut stats);
                 }
@@ -3310,7 +3403,7 @@ impl Renderer {
                         precipitation: None,
                         fields_in_world: true,
                         fade_from: None,
-                        sky_weather: !omc_rules::weather::weather_look(f.light.weather).no_sky || t.weather.atmosphere.on,
+                        sky_weather: sky_in_weather(f.light.weather),
                         flare: None,
                         truck_reflections: false,
                         // Coarse far off only for "Realistic water", which blurs it; MTM2's own mirror keeps its ground.
@@ -3454,7 +3547,7 @@ impl Renderer {
                     fade_from: (t.weather.atmosphere.uniform.s[7][3] > 0.5).then(|| (eye, t.weather.atmosphere.uniform.s[1][0], t.world_ft as f32)),
                     // Not in the weathers that show fog alone, but with the fog as a volume, which veils it, in every
                     // weather (weather-scene.js `skyShown`).
-                    sky_weather: !omc_rules::weather::weather_look(f.light.weather).no_sky || t.weather.atmosphere.on,
+                    sky_weather: sky_in_weather(f.light.weather),
                     flare: t.weather.flare.as_ref().filter(|_| f.layer.is_none()),
                     truck_reflections: true,
                     ground_seen: None,
@@ -3487,7 +3580,7 @@ impl Renderer {
         if let (Some(t), true) = (&self.track, lamps_lit) {
             // The particles' pass resolves the samples where it follows.
             let target = GlowTarget { view: glow_at.view, resolve: if after_lamps { None } else { glow_at.resolve }, depth: depth_view, keep_depth: after_lamps };
-            let shafts = self.shafts.as_ref().map(|b| (&b.0, shaft_count, mapped_beams));
+            let shafts = self.shafts.as_ref().map(|b| (&b.0, shaft_ranges.as_slice(), mapped_beams));
             let beam_depth = (self.pipelines.set.shaft_depth && traced_lamps).then(|| beam_depth_group(&self.device, &self.pipelines, depth_view));
             draw_glow(&mut encoder, target, &self.pipelines, t, self.glow.as_ref().map(|g| &g.0), shafts, beam_depth.as_ref(), &main_glow, timer, &mut stats);
         }
@@ -3560,6 +3653,7 @@ impl Renderer {
                 // Without Natural light the sun's and the ambient light's colours are the track's tint on the game's
                 // white lights (`light_rig::tint_light`).
                 ground: [u.ground_light[0], u.ground_light[1], u.ground_light[2], u.sun[3]],
+                glow_cut: crate::light_rig::glow_cut(f.light.weather, self.visuals.night_glow),
             };
             let unshifted_clouds = f.layer.is_none() && self.real_sky.as_ref().is_some_and(|r| r.unshifted_clouds());
             p.write(&self.queue, drawn_proj, view, taa_frame, motion_valid, post_light, unshifted_clouds);
@@ -3865,7 +3959,8 @@ fn draw_world(w: &WorldDraw, pass: &mut wgpu::RenderPass, stats: &mut FrameStats
     // it. Drawn after the solid world, it painted over those parts wherever only sky was behind them.
     sky(pass, stats);
     // The backdrops after it, behind everything (`drawBackdropFirst`), when they are shown.
-    let backdrops_first = w.backdrops && !t.backdrops.is_empty();
+    // Not in a weather without a sky (`sky_in_weather`): the fog hides the far land as it hides the sky.
+    let backdrops_first = w.backdrops && w.sky_weather && !t.backdrops.is_empty();
     if backdrops_first {
         pass.set_bind_group(0, &t.static_group, &[]);
         pass.set_vertex_buffer(0, t.vertices.slice(..));
@@ -4064,9 +4159,9 @@ struct GlowTarget<'a> {
 /// (the first; rt.rs `trace_beams`). `beam_depth`: with ray-traced lamp shadows the scene's depth the beams read
 /// (`beam_depth_group`), without which they are not drawn; the pass's depth is then only read.
 #[allow(clippy::too_many_arguments)]
-fn draw_glow(encoder: &mut wgpu::CommandEncoder, target: GlowTarget, pipelines: &Pipelines, t: &Track, buf: Option<&wgpu::Buffer>, shafts: Option<(&wgpu::Buffer, u32, u32)>, beam_depth: Option<&wgpu::BindGroup>, runs: &[crate::glow::GlowRun], timer: Option<&GpuTimer>, stats: &mut FrameStats) {
+fn draw_glow(encoder: &mut wgpu::CommandEncoder, target: GlowTarget, pipelines: &Pipelines, t: &Track, buf: Option<&wgpu::Buffer>, shafts: Option<(&wgpu::Buffer, &[std::ops::Range<u32>], u32)>, beam_depth: Option<&wgpu::BindGroup>, runs: &[crate::glow::GlowRun], timer: Option<&GpuTimer>, stats: &mut FrameStats) {
     let beam_depth = beam_depth.filter(|_| pipelines.set.shaft_depth);
-    let shafts = shafts.filter(|s| s.1 > 0 && (beam_depth.is_some() || !pipelines.set.shaft_depth));
+    let shafts = shafts.filter(|s| !s.1.is_empty() && (beam_depth.is_some() || !pipelines.set.shaft_depth));
     let runs = if buf.is_some() { runs } else { &[] };
     if runs.is_empty() && shafts.is_none() {
         return;
@@ -4090,31 +4185,30 @@ fn draw_glow(encoder: &mut wgpu::CommandEncoder, target: GlowTarget, pipelines: 
     });
     pass.set_bind_group(0, &t.truck_group, &[]);
     // "Truck lamps"' beams as light in the air first (`renderOrder` 1), then the lenses.
-    if let Some((sb, count, mapped)) = shafts {
+    if let Some((sb, ranges, mapped)) = shafts {
         pass.set_bind_group(1, &t.arrays[0], &[]);
         if let Some(g) = beam_depth {
             pass.set_bind_group(2, g, &[]);
         }
         pass.set_vertex_buffer(0, sb.slice(..));
         // The beams with a map read it; those past them trace rays (glow.wgsl `RT_BEAM_MAPPED`).
-        let split = match &pipelines.set.shaft_mapped {
-            Some(p) => {
-                let split = (mapped * crate::glow::SHAFT_VERTS as u32).min(count);
-                if split > 0 {
-                    pass.set_pipeline(p);
-                    pass.draw(0..split, 0..1);
+        let split = if pipelines.set.shaft_mapped.is_some() { mapped * crate::glow::SHAFT_VERTS as u32 } else { 0 };
+        for (pipe, lo, hi) in [(pipelines.set.shaft_mapped.as_ref(), 0, split), (Some(&pipelines.set.shaft), split, u32::MAX)] {
+            let Some(p) = pipe else { continue };
+            let mut set = false;
+            for r in ranges {
+                let (a, b) = (r.start.max(lo), r.end.min(hi));
+                if a < b {
+                    if !set {
+                        pass.set_pipeline(p);
+                        set = true;
+                    }
+                    pass.draw(a..b, 0..1);
                     stats.draw_calls += 1;
+                    stats.triangles += ((b - a) / 3) as u64;
                 }
-                split
             }
-            None => 0,
-        };
-        if split < count {
-            pass.set_pipeline(&pipelines.set.shaft);
-            pass.draw(split..count, 0..1);
-            stats.draw_calls += 1;
         }
-        stats.triangles += (count / 3) as u64;
     }
     let Some(buf) = buf.filter(|_| !runs.is_empty()) else { return };
     pass.set_pipeline(&pipelines.set.glow);

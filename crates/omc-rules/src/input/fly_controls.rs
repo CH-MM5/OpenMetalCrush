@@ -128,7 +128,7 @@ fn axis_words(scheme: FlyControls, axis: FlyAxis) -> &'static [&'static str] {
 /// The keys of a scheme as lines for the screen (the fly-by's O key), "Up: forward", and after them the keys every
 /// scheme has. `following` adds what the keys do while the camera follows the course; `course` whether the track has
 /// one to follow.
-pub fn fly_key_lines(scheme: FlyControls, following: bool, course: bool, t: &Strings) -> Vec<String> {
+pub fn fly_key_lines(scheme: FlyControls, following: bool, course: bool, watched: bool, t: &Strings) -> Vec<String> {
     let mut lines = Vec::new();
     for &(axis, keys) in fly_keys(scheme) {
         let words = axis_words(scheme, axis);
@@ -150,7 +150,13 @@ pub fn fly_key_lines(scheme: FlyControls, following: bool, course: bool, t: &Str
         lines.push(t.tr(if following { "T: stop following the course" } else { "T: follow the course" }));
     }
     lines.push(t.tr("O: show or hide this list"));
-    lines.push(t.tr("Esc: pause"));
+    // A watched race: P holds the race, Escape opens the pause menu (OMC only; user 2026-12-18).
+    if watched {
+        lines.push(t.tr("P: pause the race"));
+        lines.push(t.tr("Esc: pause menu"));
+    } else {
+        lines.push(t.tr("Esc: pause"));
+    }
     lines
 }
 
@@ -185,13 +191,16 @@ mod tests {
     fn the_list_of_keys_the_o_key_shows_each_schemes_own_then_the_common_ones() {
         let t = Strings::default();
         let has = |lines: &[String], s: &str| lines.iter().any(|l| l == s);
-        let traxx = fly_key_lines(Traxx, false, true, &t);
+        let traxx = fly_key_lines(Traxx, false, true, false, &t);
         assert!(has(&traxx, "Up: forward") && has(&traxx, "A: climb") && has(&traxx, "Mouse drag: look"));
         assert!(has(&traxx, "T: follow the course") && has(&traxx, "O: show or hide this list"));
-        let hb = fly_key_lines(Hb, true, true, &t);
+        let hb = fly_key_lines(Hb, true, true, false, &t);
         assert!(has(&hb, "X: faster") && has(&hb, "F: turbo thrust") && has(&hb, "Up: nose down"));
         assert!(has(&hb, "T: stop following the course") && has(&hb, "Up, Down: follow faster, slower"));
         assert!(!hb.iter().any(|l| l.starts_with("Mouse")));
-        assert!(!fly_key_lines(Tv, false, false, &t).iter().any(|l| l.contains("the course")));
+        assert!(!fly_key_lines(Tv, false, false, false, &t).iter().any(|l| l.contains("the course")));
+        assert_eq!(traxx.last().map(String::as_str), Some("Esc: pause"));
+        let watched = fly_key_lines(Traxx, false, true, true, &t);
+        assert_eq!(watched[watched.len() - 2..], ["P: pause the race".to_string(), "Esc: pause menu".to_string()]);
     }
 }

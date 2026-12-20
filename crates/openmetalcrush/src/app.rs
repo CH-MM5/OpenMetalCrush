@@ -275,10 +275,16 @@ pub struct App {
     /// When the views' tilts and zooms the keys or the wheel last changed are written (`keep_camera`).
     camera_save_at: Option<Instant>,
     flyer: Option<omc_rules::fly_controller::FlyController>,
+    /// What a watched race's free camera shows over the view, which the O key cycles (race.js `flyShows`, in the
+    /// user's order): nothing (0), the race's lap and clock (1), those and the list of keys (2). It starts at 2.
+    fly_shows: u8,
     /// The message table the free camera and the replay were given (`Shell::strings_generation`).
     strings_seen: u64,
     /// Spectator mode, or the player out of the race (Leave and watch): the race is watched (`watching`).
     watching: bool,
+    /// A watched race held with P (OMC only; user 2026-12-18): the simulation stopped without the pause menu, the free
+    /// camera still flying. Not in a network race, which stops for no one.
+    race_held: bool,
     /// The player drives a 4x4 Evolution vehicle on its own figures (race.js `playerEvo`): the 4WD indicator.
     player_evo: bool,
     /// The cockpit view shows MTM2's dashboard (race.js `fullCockpit`): not for a CPR car or a 4x4 Evolution truck, whose
@@ -441,8 +447,10 @@ impl App {
             gold: crate::gold::Gold::new(false, omc_rules::z_zoom::ZOOM_ONE),
             camera_save_at: None,
             flyer: None,
+            fly_shows: 2,
             strings_seen: 0,
             watching: false,
+            race_held: false,
             player_evo: false,
             full_cockpit: true,
             shown_transfer: None,
@@ -478,6 +486,7 @@ impl App {
     pub(crate) fn menu_race_from(&mut self, request: &omc_ui::bitmap::context::RaceRequest, built: crate::menu_race::Built, catalog: &omc_rules::catalog::Catalog, tournament: Option<omc_rules::tournament::Run>) {
         self.menu_flow = Some(MenuFlow { demo: request.demo, request: Some(request.clone()), ..Default::default() });
         self.watching = request.spectator;
+        self.race_held = false;
         let catalog = std::rc::Rc::new(catalog.clone());
         {
             let mut d = self.desk.borrow_mut();
@@ -631,18 +640,25 @@ impl App {
                 base_fov: omc_rules::cameras::fov_base(Some(s.chase_fov)),
                 world_ft: self.world_ft,
                 strings: (*self.shell.strings()).clone(),
+                // A watched race cycles the lap, the clock and the list with O; a fly-by only shows and hides the list.
+                own_list_key: !self.fly_by(),
                 ..Default::default()
             };
             self.flyer = Some(omc_rules::fly_controller::FlyController::new(o));
+            self.fly_shows = 2;
         }
-        // A fly-by flies from the start, behind the course's first point (`fly-by.js`).
-        if self.fly_by() {
+        // A fly-by flies from the start, behind the course's first point (`fly-by.js`); so does Spectator mode's free
+        // camera, which it starts in (OMC only; user 2026-12-18).
+        if self.fly_by() || spectator {
             let terrain = self.terrain.as_ref();
             let height = |x: f64, z: f64| terrain.map(|t| terrain_height_at(t, x, z)).unwrap_or(0.0);
             let (pos, yaw) = crate::fly_by::start_pose(&self.straights, self.world_ft, &height);
             if let Some(f) = self.flyer.as_mut() {
                 f.place(pos, Some(yaw), Some(-0.12));
                 f.set_enabled(true);
+                if spectator {
+                    f.show_list(self.fly_shows == 2);
+                }
             }
         }
     }
@@ -686,9 +702,10 @@ impl App {
         if self.net.is_some() {
             return;
         }
-        self.audio.set_paused(on);
+        // Held with P, the race stays stopped when the menu closes.
+        self.audio.set_paused(on || self.race_held);
         if let (Some(r), false) = (&self.run, self.fly_by()) {
-            r.sim.send(SimCommand::Pause(on));
+            r.sim.send(SimCommand::Pause(on || self.race_held));
         }
         if let Some(f) = self.flyer.as_mut() {
             f.release();
@@ -816,6 +833,14 @@ impl App {
         if gold.taken {
             return;
         }
+        // A watched race: P holds the race and lets it go, without the pause menu (Escape's); the cameras still move
+        // (OMC only; user 2026-12-18). A network race stops for no one.
+        if self.watching && !combination && name == "KeyP" {
+            if !repeat && self.net.is_none() {
+                self.set_held(!self.race_held);
+            }
+            return;
+        }
         // The free camera of a watched race (ui/fly-controller.js) takes its keys while it flies.
         if let Some(f) = self.flyer.as_mut().filter(|f| f.enabled()) {
             use omc_rules::fly_controller::FlyKeyOutcome;
@@ -830,7 +855,12 @@ impl App {
                     self.flash_for(c.text, c.seconds);
                     return;
                 }
-                FlyKeyOutcome::Held | FlyKeyOutcome::ListToggled | FlyKeyOutcome::ListKey => return,
+                FlyKeyOutcome::ListKey => {
+                    self.fly_shows = (self.fly_shows + 1) % 3;
+                    f.show_list(self.fly_shows == 2);
+                    return;
+                }
+                FlyKeyOutcome::Held | FlyKeyOutcome::ListToggled => return,
                 FlyKeyOutcome::Ignored => {}
             }
         }
@@ -839,6 +869,10 @@ impl App {
             if b.is("pause", &name) {
                 self.set_paused(true);
             }
+            return;
+        }
+        // A fly-by has the one camera, the fly-by's: no view, truck, look or dashboard key acts on it (user 2026-12-17).
+        if self.fly_by() && (["camera", "nextTruck", "dashboard", "recenterCamera", "viewForward", "viewBackward", "toggleMirror"].iter().any(|id| b.is(id, &name)) || self.rig.shortcut(&name, combination).is_some()) {
             return;
         }
         if b.is("recenterCamera", &name) && !combination {
@@ -1174,7 +1208,7 @@ impl App {
             crate::tire_debris::TireDebris::new(evo_on, mtm1_on, art, self.world_ft, race.effects.water_ft, race.effects.autumn, 0x3c6e_f372_fe94_f82b)
         });
         self.effects = fx_on.then(|| {
-            let mut fx = crate::race_effects::RaceEffects::new(crate::race_effects::EffectsWorld { puddles, ..race.effects }, self.truck_count, self.weather, 0x9e37_79b9_7f4a_7c15);
+            let mut fx = crate::race_effects::RaceEffects::new(crate::race_effects::EffectsWorld { puddles, surfaces: race.surface_models.clone(), ..race.effects }, self.truck_count, self.weather, 0x9e37_79b9_7f4a_7c15);
             fx.drawn = race.ground.clone();
             fx
         });
@@ -1303,7 +1337,9 @@ impl App {
         self.chat = (!net_race && !demo && !self.fly_by() && omc_rules::options_lists::solo_chat_on(&self.shell.settings))
             .then(|| crate::race_chat::RaceChat::local(self.names.first().filter(|n| !n.is_empty()).cloned().unwrap_or_else(|| self.t("You"))));
         if self.watching {
-            self.flash_for(self.t("Spectator mode. Left, Right: another truck. V: view. B: free camera"), 8.0);
+            let spectator = self.request().is_some_and(|r| r.spectator);
+            let words = if spectator { "Spectator mode, free camera. B: watch the trucks. P: pause the race. Esc: pause menu" } else { "Spectator mode. Left, Right: another truck. V: view. B: free camera. P: pause the race" };
+            self.flash_for(self.t(words), 8.0);
         }
         let track_notices = std::mem::take(&mut race.track_notices);
         if !track_notices.is_empty() && !demo {
@@ -1886,6 +1922,10 @@ impl App {
             // CP4 beta 0.54 hotfix 4's chase cameras and the surface models (race.js `surfaces: surfaceSight`).
             let sight = self.surface_models.as_deref().map(|m| move |a: [f64; 3], b: [f64; 3]| m.segment_hit(&a, &b));
             let world = CameraWorld { height: &drawn_height, straights: &self.straights, centroid, surfaces: sight.as_ref().map(|f| f as omc_rules::cameras::BlockedFn) };
+            // The 2D cockpit's art over the view (the dashboard drawn: no 3D cockpit for the truck), where the mouse
+            // does not look round (user 2026-12-17).
+            let has_3d = self.shell.settings.cockpit3d && self.slot_models.get(target).and_then(|m| self.looks.truck_cockpits.get(*m).copied().flatten()).is_some_and(|k| k < self.looks.cockpit_layouts.len());
+            self.rig.cockpit_art = self.rig.view == 0 && dash_mode == 0 && self.full_cockpit && !has_3d && !vr_active;
             let mut view = self.rig.frame_with_pad_turn(&watched, keys, pad_tilt, pad_camera.turn, if self.frozen { 0.0 } else { dt }, &world);
             // The free camera of a watched race flies instead (ui/fly-controller.js `step`, `apply`).
             if let Some(f) = self.flyer.as_mut().filter(|f| f.enabled()) {
@@ -2212,6 +2252,7 @@ impl App {
             cockpit_mode,
             look: self.rig.cockpit_panel_turn(),
             flying: self.flyer.as_ref().is_some_and(|f| f.enabled()) || fly_by,
+            fly_board: self.fly_shows != 0,
             // The panels' FPS counter shows the rate where they are up; the HUD's own in a race without them.
             fps: self.fps_shown.filter(|_| self.shell.ui.is_none()),
             paused: self.paused && self.replay.is_none(),
@@ -3704,6 +3745,19 @@ impl App {
         self.flash_for(self.shell.strings().t("Watching <<1>> (<<2>>)", &[&truck, &driver]), 2.0);
     }
 
+    /// A watched race held or let go (P): the simulation and its sound stop, the menu is not shown.
+    fn set_held(&mut self, on: bool) {
+        self.race_held = on;
+        if !self.paused {
+            self.audio.set_paused(on);
+            if let Some(r) = &self.run {
+                r.sim.send(SimCommand::Pause(on));
+            }
+        }
+        let words = if on { "Race paused. P: resume" } else { "Race resumed" };
+        self.flash_for(self.t(words), 2.0);
+    }
+
     /// The free camera on or off in a watched race: it starts where the race's camera is (`setFlying`).
     fn set_flying(&mut self, on: bool) {
         let (pos, fwd) = self.last_camera;
@@ -3714,7 +3768,7 @@ impl App {
         if on {
             f.place(pos, Some(fwd[0].atan2(fwd[2])), Some(fwd[1].clamp(-1.0, 1.0).asin()));
             f.set_enabled(true);
-            f.show_list(true);
+            f.show_list(self.fly_shows == 2);
             let c = f.announce();
             self.flash_for(c.text, c.seconds);
         } else {
@@ -3888,7 +3942,7 @@ impl App {
         if !self.run.as_ref().is_some_and(|r| r.renderer.drawn_for_other_picture()) {
             return;
         }
-        let hold = !self.paused && self.net.is_none() && !self.fly_by();
+        let hold = !self.paused && !self.race_held && self.net.is_none() && !self.fly_by();
         // Nothing kept (no headset could be switched to as the race began): the renderer lets the world go instead.
         let (Some(run), Some(mut load)) = (self.run.as_mut(), self.kept_load.take()) else { return };
         if hold {

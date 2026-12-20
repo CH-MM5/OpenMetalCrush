@@ -100,6 +100,10 @@ pub struct ModelMesh {
     pub normals: Vec<f32>,
     /// 6 floats a triangle.
     pub uvs: Vec<f32>,
+    /// A track model's .SRF surface type for this texture, as the engine's code (type x 100, the `.TTY` terrain values;
+    /// openphotex `srf_type_code`): its PBR material is that ground's, as the terrain's is (OMC only). None for a model
+    /// without one, or a texture its .SRF does not type.
+    pub surface: Option<i32>,
 }
 
 /// A keyframe of an animated model: each mesh's positions and normals at that frame.

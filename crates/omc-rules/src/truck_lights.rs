@@ -269,6 +269,16 @@ pub fn beam_air(weather: i32) -> f64 {
     usize::try_from(weather).ok().and_then(|w| BEAM_AIR.get(w).copied()).unwrap_or(BEAM_AIR[0])
 }
 
+/// How much there is in the air to scatter a ray-traced lamp's light, by weather (OMC only, user 2026-12-17): `BEAM_AIR`
+/// is how much of the game's drawn beam shows, and as real haze its Dusk, Night and Pitch Black (half Foggy's) filled
+/// a clear evening with fog lit white by every lamp. The fogs, Rain and Snow keep theirs; the dark clear weathers a clear
+/// day's haze, a beam seen faintly near its lamp: at 0.1 to 0.15 Pitch Black's beams still looked like fog, which it has
+/// none of (its fog is the dark, user 2026-12-18).
+pub const TRACED_BEAM_AIR: [f64; 10] = [0.04, 0.08, 1.3, 1.7, 0.6, 0.7, 0.04, 0.04, 0.04, 0.04];
+pub fn traced_beam_air(weather: i32) -> f64 {
+    usize::try_from(weather).ok().and_then(|w| TRACED_BEAM_AIR.get(w).copied()).unwrap_or(TRACED_BEAM_AIR[0])
+}
+
 /// How strongly a lit headlight lights the ground, against its strength in the dark (`headlightReach`).
 pub fn headlight_reach(daylight: f64) -> f64 {
     (1.2 - 1.15 * daylight).clamp(0.06, 1.0)
@@ -702,6 +712,14 @@ mod tests {
         }
         const { assert!(BEAM_AIR[0] <= 0.05 && BEAM_AIR[1] < 0.1) };
         assert_eq!(beam_air(99), BEAM_AIR[0]);
+        // Traced, the fogs, Rain and Snow as drawn; the dark clear weathers a haze well under the drawn beam's.
+        for w in [2, 3, 4, 5] {
+            assert_eq!(TRACED_BEAM_AIR[w], BEAM_AIR[w]);
+        }
+        for dark in [6, 7, 8] {
+            assert!(TRACED_BEAM_AIR[dark] <= BEAM_AIR[dark] * 0.3 && TRACED_BEAM_AIR[dark] >= BEAM_AIR[0]);
+        }
+        assert_eq!(traced_beam_air(99), TRACED_BEAM_AIR[0]);
         assert_eq!(headlight_reach(0.0), 1.0);
         // Against the dark in full, faint in Dusk's and Rain's light, a trace in the day's.
         assert_eq!(beam_contrast(0.25), 1.0);

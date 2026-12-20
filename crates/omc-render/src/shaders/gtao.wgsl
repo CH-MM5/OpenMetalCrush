@@ -9,7 +9,7 @@
 enable wgpu_ray_query;
 #import omc::post::{post, Quad, quad, t0, t1, t2, linear_sampler, scene_depth, ao_seen, ao_lit}
 #ifdef RTAO
-#import omc::rt::{rt_nearest, rt_hemisphere, rt_noise, RT_MASK_ALL}
+#import omc::rt::{rt_nearest, rt_hemisphere, rt_noise, RT_MASK_ALL, RT_MASK_CARDS}
 #endif
 
 const PI: f32 = 3.14159265;
@@ -279,7 +279,8 @@ fn fs_rtao(q: Quad) -> @location(0) vec4<f32> {
     for (var i = 0u; i < RTAO_RAYS; i++) {
         let k = vec2<f32>(f32(i) * 17.0, f32(i) * 31.0);
         let u = vec2<f32>(rt_noise(q.clip.xy + k, post.extra.z), rt_noise(q.clip.xy + k + vec2<f32>(43.0, 7.0), post.extra.z));
-        let h = rt_nearest(origin, rt_hemisphere(n, u), RTAO_RADIUS_FT, RT_MASK_ALL);
+        // Not the cards: a camera-facing card's ray would hit its own tree turned to the sun (rtgi.wgsl `fs_rtgi`).
+        let h = rt_nearest(origin, rt_hemisphere(n, u), RTAO_RADIUS_FT, RT_MASK_ALL & ~RT_MASK_CARDS);
         let f = h.t / RTAO_RADIUS_FT;
         open += select(1.0, f * f, h.hit != 0u);
     }

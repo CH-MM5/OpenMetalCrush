@@ -134,7 +134,7 @@ pub(crate) const SHAFT_VERTS: usize = BEAM_SIDES * 12;
 /// The beam is a lamp's light in the air (`lamp_shaft`), whose light reaches on past it (`LAMP_REACH` against
 /// `AIR_REACH`). The ways its map holds (rt_beams.wgsl) are those its lamp's light goes along (lamps.wgsl), the cone
 /// through its lens (its radius at the lamp) from `lamp_back` behind it. With `lights` its light lights what it falls on
-/// (lamps.wgsl `lamps_light`). For the beams' maps the rays trace (rt.rs `trace_beams`).
+/// (lamps.wgsl `lamps_light_of`). For the beams' maps the rays trace (rt.rs `trace_beams`).
 pub(crate) fn shaft_frame(v: &[ShaftVertex], lights: bool) -> crate::rt::BeamFrame {
     let lamp = Vec3::from(v[6].pos);
     let z = (Vec3::from(v[9].pos) - lamp).normalize_or(Vec3::Z);
@@ -148,16 +148,19 @@ pub(crate) fn shaft_frame(v: &[ShaftVertex], lights: bool) -> crate::rt::BeamFra
     crate::rt::BeamFrame { lamp: w(lamp), x: w(x), y: w(y), z: w(z), shape: [reach, base, base + slope * reach, slope], light: [r, g, b, lights as u32 as f32] }
 }
 
-/// A lamp's light across its beam goes out this many times as wide as its drawn cone (lamps.wgsl `lamp_profile`).
-pub(crate) const LAMP_OUTER: f32 = 1.3;
+/// A lamp's light across its beam goes out this many times as wide as its drawn cone (lamps.wgsl `lamp_profile`). At
+/// 1.3 (its bell the drawn cone's) a headlight lit a spot some 11 degrees across against its pool's 49 and more, and
+/// the road was dark about it (user, 2026-12-17): its bell is now twice the cone's.
+pub(crate) const LAMP_OUTER: f32 = 2.6;
 /// How far a lamp's light reaches, as a share of its drawn cone's length: as far as its pool did (`POOL_REACH`).
 const LAMP_REACH: f32 = omc_rules::truck_lights::POOL_REACH as f32;
 /// How far its light in the air is drawn, as a share of the cone's length, let down to nothing there (glow.wgsl
 /// `lamp_air`): past it the air it lights shows little, and the beams' frusta would cover much more of the picture.
 const AIR_REACH: f32 = 1.5;
 /// Where along its drawn cone a lamp lights the ground as strongly as its truck's pool did, as a share of the cone's
-/// length (`lamp_strength`): nearer, more strongly, as a lamp does; farther, less.
-const LAMP_AT: f32 = 0.6;
+/// length (`lamp_strength`; lamps.wgsl `LAMP_GROUND_AT` is it over `LAMP_REACH`): nearer, more strongly, as a lamp does;
+/// farther, less. At 0.6 with the light falling off as the square the road was dark past the cone (user, 2026-12-17).
+const LAMP_AT: f32 = 1.0;
 /// The share of its truck's pool a headlight's light is: a pair of them light as one pool did.
 pub(crate) const LAMP_SHARE: f32 = 0.5;
 /// The least radius of a lamp's lens, feet: a headlight's glass is some inches across, though a cone may start at a point.
@@ -178,9 +181,9 @@ fn lamp_back(beam: &Beam) -> f32 {
     lens / slope
 }
 
-/// The strength of a lamp's light (lamps.wgsl, its light falling off as the square of the distance from where it comes
-/// from, `lamp_back`), so that `LAMP_AT` along its drawn cone, straight ahead, it gives `share` of what a pool of
-/// `strength` (renderer.rs `PoolLight`, which does not fall off) gave there.
+/// The strength of a lamp's light (lamps.wgsl, its light falling off from where it comes from, `lamp_back`: in the air as
+/// the square of the distance, on the ground as the distance), so that `LAMP_AT` along its drawn cone, straight ahead, it
+/// gives `share` of what a pool of `strength` (renderer.rs `PoolLight`, which does not fall off) gave there.
 pub(crate) fn lamp_strength(beam: &Beam, strength: f32, share: f32) -> f32 {
     let at = LAMP_AT * beam.length.max(1e-3) + lamp_back(beam);
     share * strength * at * at
@@ -302,6 +305,12 @@ mod tests {
     use crate::scene::TextureRef;
 
     #[test]
+    fn the_ground_light_matches_its_pool_where_the_strength_says() {
+        let at = LAMP_AT / LAMP_REACH;
+        assert!(include_str!("shaders/lamps.wgsl").contains(&format!("const LAMP_GROUND_AT: f32 = {at};")), "lamps.wgsl LAMP_GROUND_AT != {at}");
+    }
+
+    #[test]
     fn a_beam_runs_from_the_lamp_along_its_aim() {
         let beam = Beam { length: 75.0, base: 0.5, rim: 10.0, fuzz: Some(TextureRef { array: 0, layer: 3 }) };
         let v = beam_cone(&Mat4::IDENTITY, Vec3::new(1.0, 3.0, -8.0), Vec3::new(0.0, 0.0, -1.0), &beam, 0.14);
@@ -366,8 +375,8 @@ mod tests {
     }
 
     /// A lamp's light in the air is drawn half again its drawn cone's length and `LAMP_OUTER` as wide, from its lens: the
-    /// cone through the lens from `lamp_back` behind it. A pair of them, 0.6 of the cone along, light as its truck's pool
-    /// did.
+    /// cone through the lens from `lamp_back` behind it. A pair of them, `LAMP_AT` of the cone along, light as its truck's
+    /// pool did.
     #[test]
     fn a_lamps_light_reaches_past_its_drawn_cone() {
         let beam = Beam { length: 75.0, base: 0.5, rim: 10.0, fuzz: None };
@@ -380,7 +389,7 @@ mod tests {
         let back = lamp_back(&beam);
         assert!((back - 0.5 / slope).abs() < 1e-4 && (rim / (len + back) - base / back).abs() < 1e-5);
         let s = lamp_strength(&beam, 2.4, LAMP_SHARE);
-        assert!((2.0 * s / (45.0 + back).powi(2) - 2.4).abs() < 1e-4);
+        assert!((2.0 * s / (LAMP_AT * 75.0 + back).powi(2) - 2.4).abs() < 1e-4);
         // A cone from a point still leaves a lens.
         let point = Beam { length: 40.0, base: 0.0, rim: 3.0, fuzz: None };
         let v = lamp_shaft(&Mat4::IDENTITY, Vec3::ZERO, Vec3::Z, &point, Vec3::new(0.0, 3.0, 20.0), [1.0; 3]);
@@ -404,8 +413,8 @@ mod tests {
         assert!((lamp_glare(&beam, Vec3::ZERO, 7.0, Some(Vec3::X), eye).strength - side).abs() < 1e-5);
         assert!((lamp_glare(&beam, Vec3::ZERO, 7.0, None, eye).strength - side).abs() < 1e-5);
         assert!((g.strength - side * (1.0 + GLARE_IN_BEAM)).abs() < 1e-4);
-        // At its drawn cone's edge its light is about an eighth of its middle's.
-        let edge = lamp_glare(&beam, Vec3::ZERO, 7.0, Some(Vec3::new(9.5 / 75.0, 0.0, -1.0)), eye).strength / side - 1.0;
+        // At twice its drawn cone's edge its light is about an eighth of its middle's.
+        let edge = lamp_glare(&beam, Vec3::ZERO, 7.0, Some(Vec3::new(19.0 / 75.0, 0.0, -1.0)), eye).strength / side - 1.0;
         assert!(edge > 0.1 * GLARE_IN_BEAM && edge < 0.15 * GLARE_IN_BEAM, "{edge}");
         // A cone from a point still has a lens.
         let point = Beam { length: 40.0, base: 0.0, rim: 3.0, fuzz: None };

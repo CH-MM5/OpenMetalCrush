@@ -192,6 +192,12 @@ struct ShaftOut {
     @location(5) @interpolate(flat) lamp: vec3<f32>,
     // Which of the frame's beams this is (glow.rs `SHAFT_VERTS` vertices each, drawn from the first).
     @location(6) @interpolate(flat) beam: u32,
+    // With ray-traced lamp shadows, how much of the beam's face at this point the fog lets through (`rich_seen`), taken
+    // at its vertices: in a fog with billows (Foggy), which has no picture of the ways (atmosphere.rs `work`), each
+    // fragment marched the fog's whole line again on top of the world's, and the beams' frusta cover much of the
+    // picture (Foggy ran at half Clear's frame rate; OMC, user 2026-12-18). A beam's face spans some feet, over which
+    // the fog changes smoothly.
+    @location(7) seen: f32,
 };
 
 const SHAFT_STEPS: i32 = 10;
@@ -209,6 +215,11 @@ fn vs_shaft(v: ShaftIn, @builtin(vertex_index) index: u32) -> ShaftOut {
     out.tint = v.tint;
     out.world = v.position;
     out.lamp = v.lamp;
+#ifdef RT_LAMP_SHADOWS
+    out.seen = rich_seen(v.position, vec2<f32>(f32(index % 64u), f32(index / 64u)));
+#else
+    out.seen = 1.0;
+#endif
     return out;
 }
 
@@ -299,6 +310,8 @@ fn lamp_span(eye: vec3<f32>, way: vec3<f32>, widest: f32, near: f32, far: f32) -
 // pixel's are shifted from frame to frame, for the temporal anti-aliasing to gather. With RT_BEAM_MAPPED a point's
 // light is cut as its beam's map says; without (the beams past rt.rs `BEAM_MAX`), by a ray back to the lamp.
 const LAMP_STEPS: i32 = 6;
+// Less light in the air than this a pixel, linear, is not drawn: under a hundredth of an 8-bit step.
+const SHAFT_UNSEEN: f32 = 1e-5;
 // The nearest a line of sight is taken to pass where a lamp's light comes from, feet, so a line through it still sums.
 const LAMP_NEAREST: f32 = 0.1;
 fn lamp_air(in: ShaftOut, eye: vec3<f32>, way: vec3<f32>, t0: f32, t1: f32, scale: f32) -> vec3<f32> {
@@ -406,7 +419,12 @@ fn fs_shaft(in: ShaftOut, @builtin(front_facing) front: bool) -> @location(0) ve
     if t_end <= t0 {
         discard;
     }
-    return vec4<f32>(srgb(lamp_air(in, eye, way, t0, t_end, scale) * rich_seen(in.world, in.clip.xy)), 1.0);
+    // Where the line takes no light nothing is drawn.
+    let air = lamp_air(in, eye, way, t0, t_end, scale);
+    if max(air.r, max(air.g, air.b)) < SHAFT_UNSEEN {
+        discard;
+    }
+    return vec4<f32>(srgb(air * in.seen), 1.0);
 #else
     // The places summed are shifted from point to point of the picture, which trades their steps for a fine grain.
     let shift = fract(52.9829189 * fract(dot(in.clip.xy, vec2<f32>(0.06711056, 0.00583715))));

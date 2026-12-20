@@ -11,9 +11,9 @@ enable wgpu_ray_query;
 #import omc::tone::tone_curve
 #ifdef RT_LAMP_SHADOWS
 // The lamps' shadows by rays (rt.wgsl, docs/RAY_TRACING.md), an OpenMetalCrush desktop addition: three.js's spot lights
-// here cast none. The trucks' lamps are lights of their own then (lamps.wgsl `lamps_light`), in place of their pools.
-#import omc::rt::{rt_blocked, RT_MASK_ALL}
-#import omc::lamps::lamps_light
+// here cast none. The trucks' lamps are lights of their own then (lamps.wgsl `lamps_light_of`), in place of their pools.
+#import omc::rt::{rt_blocked, RT_MASK_ALL, RT_MASK_CARDS}
+#import omc::lamps::lamps_light_of
 #endif
 
 const PI: f32 = 3.14159265;
@@ -79,13 +79,30 @@ fn tone(color: vec3<f32>) -> vec3<f32> {
     return color;
 }
 
+// The pools' light on a model (`model`): `view.pools.z` of the ground's (two thirds times Options' "Night glow",
+// light_rig.rs `model_glow`), as the traced lamps' levels off (lamps.wgsl `lamp_knee`): a face turned to a truck's
+// lamps glowed in their pool's light (user 2026-12-18).
+fn model_pools() -> f32 {
+    return view.pools.z;
+}
+
 #ifdef POOLS
 // The spot lights on what is lit (three.js `SpotLight` in a Lambert material; render/weather-scene.js's headlight pools,
 // start-lamps.js's light): each one's irradiance at `world` on a face turned to `n`, no shadow, summed for every light
 // shown, put out or not (game/truck-lights.js `placeHeadlightPools`). It goes through the Lambert BRDF as the rest:
 // `c * pools_light(world, n) / PI` beside `lambert`.
 fn pools_light(world: vec3<f32>, n: vec3<f32>) -> vec3<f32> {
+    return pools_light_of(world, n, false, false);
+}
+
+// `pools_light` on a model (`model`: the lamps' light levels off, lamps.wgsl `LAMP_KNEE`), or a camera-facing card
+// (`card`): its rays leave the cards out, as the sun's do (view.wgsl
+// `sun_shadow_of`), for its own tree stands turned to the sun in the scene the rays see and crosses it down its middle.
+fn pools_light_of(world: vec3<f32>, n: vec3<f32>, card: bool, model: bool) -> vec3<f32> {
     var sum = vec3<f32>(0.0);
+#ifdef RT_LAMP_SHADOWS
+    let mask = select(RT_MASK_ALL, RT_MASK_ALL & ~RT_MASK_CARDS, card);
+#endif
     let count = u32(view.pools.x);
     for (var i = 0u; i < count; i++) {
         let to = view.pool_at[i].xyz - world;
@@ -111,15 +128,16 @@ fn pools_light(world: vec3<f32>, n: vec3<f32>) -> vec3<f32> {
         if lit > 1e-4 {
             let lift = select(-n, n, dot(n, l) >= 0.0);
             let reach = d - max(RT_LAMP_GAP, owner_exit(view.pool_owner[i], view.pool_at[i].xyz, -l));
-            if reach > 0.0 && rt_blocked(world + lift * 0.03 + l * 0.03, l, reach, RT_MASK_ALL) {
+            if reach > 0.0 && rt_blocked(world + lift * 0.03 + l * 0.03, l, reach, mask) {
                 continue;
             }
         }
 #endif
         sum += view.pool_colour[i].rgb * lit;
     }
+    sum *= select(1.0, model_pools(), model);
 #ifdef RT_LAMP_SHADOWS
-    sum += lamps_light(world, n);
+    sum += lamps_light_of(world, n, card, model);
 #endif
     return sum;
 }

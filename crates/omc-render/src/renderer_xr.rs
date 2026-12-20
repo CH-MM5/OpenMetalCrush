@@ -450,7 +450,7 @@ impl Renderer {
         // The realistic sky (real_sky.rs) as the desktop's frame works it out (renderer.rs `render`), for the eyes'
         // middle: its clouds marched once for both eyes, through a lens as wide as the two together (`both_eyes_fov`),
         // at the eyes' sharpness. The menus' preview windows draw no realistic sky.
-        let sky_weather = !omc_rules::weather::weather_look(f.light.weather).no_sky || self.track.as_ref().is_some_and(|t| t.weather.atmosphere.on);
+        let sky_weather = crate::renderer::sky_in_weather(f.light.weather);
         if let (Some(r), true) = (self.real_sky.as_mut(), draw_track) {
             let way = omc_rules::lighting::sun_direction(f.light.weather, level_sun.as_dvec3().to_array(), false);
             level_sun = Vec3::new(way[0] as f32, way[1] as f32, way[2] as f32);
@@ -464,7 +464,7 @@ impl Renderer {
             } else {
                 (cyclops_view, cyclops_proj, eye_size)
             };
-            let frame = crate::real_sky::SkyFrame { weather: f.light.weather, to_sun: level_sun, eye, forward: fwd, view, proj, size, time_s: f.time_s, dome_radius: 6000f32.min(far * 0.95), shown: sky_weather };
+            let frame = crate::real_sky::SkyFrame { weather: f.light.weather, to_sun: level_sun, eye, forward: fwd, view, proj, size, time_s: f.time_s, dome_radius: 6000f32.min(far * 0.95), shown: sky_weather, night: self.visuals.night_sky };
             r.frame(&self.device, &self.queue, &frame, both);
             if let (Some(ls), Some(tones)) = (light_scene.as_mut(), r.tones()) {
                 ls.tones = tones;
@@ -474,8 +474,10 @@ impl Renderer {
             Some(ls) => crate::light_rig::frame_light(ls, self.visuals.light, level_sun, &f.light),
             None => crate::light_rig::FrameLight { to_sun: level_sun, sun_light: [f.light.sun; 3], sky: [f.light.ambient; 3], ground: [f.light.ambient; 3], shadow: 1.0 },
         };
-        // The track's own light tint, as the window's (`Renderer::frame`).
-        let light_tint = self.track.as_ref().map_or([1.0; 3], |t| t.light_tint);
+        // The track's own light tint, as the window's (`Renderer::frame`), and Night's scenery darker
+        // (`light_rig::night_scene`).
+        let night = crate::light_rig::night_scene(f.light.weather);
+        let light_tint = self.track.as_ref().map_or([1.0; 3], |t| t.light_tint).map(|c| c * night);
         crate::light_rig::tint_light(&mut lit, light_tint);
         let sun = lit.to_sun.to_array();
         let sky_on = self.track.as_ref().is_some_and(|t| t.sky.is_some());
@@ -503,8 +505,8 @@ impl Renderer {
             Some(t) => omc_rules::track_lights::lights_frame(&t.track_lights, c.position, c.forward, omc_rules::weather::weather_look(f.light.weather).headlights, self.visuals.on.lamps, t.world_ft),
             None => Default::default(),
         };
-        let pools: Vec<PoolLight> = f.race.pools.iter().copied().chain(gantry.light).chain(crate::track_lights::pools(&track_lights)).chain(f.race.rear_pools.iter().copied()).collect();
-        let pool_u = pool_uniform(if self.visuals.pools { &pools } else { &[] }, self.visuals.pools && f.race.ground_lit);
+        let pools: Vec<PoolLight> = f.race.pools.iter().copied().chain(gantry.light).chain(crate::track_lights::pools(&track_lights)).chain(f.race.rear_pools.iter().copied()).map(|p| PoolLight { intensity: p.intensity * night, ..p }).collect();
+        let pool_u = pool_uniform(if self.visuals.pools { &pools } else { &[] }, self.visuals.pools && f.race.ground_lit, crate::light_rig::model_glow(self.visuals.night_glow));
 
         let mut base_u = ViewUniform {
             view_proj: (cyclops_proj * cyclops_view).to_cols_array(),
@@ -563,7 +565,7 @@ impl Renderer {
                     flash: f.light.flash,
                     to_sun: lit.to_sun,
                     draw_distance_ft: f.draw_distance_ft,
-                    backdrop: f.backdrops && !t.backdrops.is_empty(),
+                    backdrop: f.backdrops && crate::renderer::sky_in_weather(f.light.weather) && !t.backdrops.is_empty(),
                     eye,
                     proj: cyclops_proj,
                     view: cyclops_view,
@@ -581,7 +583,7 @@ impl Renderer {
                     // Sun disc in stereo; 2D flat lens flare overlay is disabled in headset.
                     fl.hide();
                 }
-                let sky_shown = !omc_rules::weather::weather_look(f.light.weather).no_sky || t.weather.atmosphere.on;
+                let sky_shown = crate::renderer::sky_in_weather(f.light.weather);
                 if let Some(g) = t.ground.as_mut() {
                     let frame = crate::ground::GroundFrame {
                         eye_game: c.position,
@@ -1149,7 +1151,7 @@ impl Renderer {
                             precipitation: t.weather.precipitation.as_ref(),
                             fields_in_world: false,
                             fade_from: (t.weather.atmosphere.uniform.s[7][3] > 0.5).then(|| (ep, t.weather.atmosphere.uniform.s[1][0], t.world_ft as f32)),
-                            sky_weather: !omc_rules::weather::weather_look(f.light.weather).no_sky || t.weather.atmosphere.on,
+                            sky_weather: crate::renderer::sky_in_weather(f.light.weather),
                             flare: t.weather.flare.as_ref(),
                             truck_reflections: true,
                             ground_seen: None,
@@ -1218,7 +1220,7 @@ impl Renderer {
                     precipitation: None,
                     fields_in_world: false,
                     fade_from: (t.weather.atmosphere.uniform.s[7][3] > 0.5).then(|| (views[i].0, t.weather.atmosphere.uniform.s[1][0], t.world_ft as f32)),
-                    sky_weather: !omc_rules::weather::weather_look(f.light.weather).no_sky || t.weather.atmosphere.on,
+                    sky_weather: crate::renderer::sky_in_weather(f.light.weather),
                     flare: None,
                     truck_reflections: true,
                     ground_seen: None,
@@ -1291,7 +1293,8 @@ impl Renderer {
                     keep_depth: more_after_lamps,
                 };
                 // No beams' maps in the headset: every beam traces its own rays.
-                let shafts = self.shafts.as_ref().map(|b| (&b.0, shaft_count, 0));
+                let all_shafts = [0..shaft_count];
+                let shafts = self.shafts.as_ref().map(|b| (&b.0, &all_shafts[..], 0));
                 draw_glow(&mut encoder, target, &self.pipelines, t, self.glow.as_ref().map(|g| &g.0), shafts, None, &main_glow, None, &mut stats);
             }
             let more_after_classic = rich_particles || precip_after || has_overlays;

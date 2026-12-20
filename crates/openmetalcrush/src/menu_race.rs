@@ -326,7 +326,7 @@ pub fn build_with(
     let replay = crate::replay::race_replay(&sit, weather, entrants, &build.replay, &build.sim.checkpoints);
     let name = build.render.track_name.clone().or(build.render.title.clone()).unwrap_or_else(|| track.name.clone());
     let hud = crate::race_hud::HudRace::new(
-        crate::hud_art::HudArt::load(vfs, weather, if summit_race { "summit" } else { "circuit" }).with_system_font(settings.system_font),
+        crate::hud_art::HudArt::load(vfs, weather, if summit_race { "summit" } else { "circuit" }, Some(&sit)).with_system_font(settings.system_font),
         &hud_course,
         &build.sim.checkpoints,
         build.sim.course_open,

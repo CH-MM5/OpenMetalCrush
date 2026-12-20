@@ -4,7 +4,7 @@
 // its beam by `lamp_profile`, thinned by the air it crosses, and cut where its map by rays (rt_beams.wgsl) says
 // something stands in the way. The light in the air (glow.wgsl `fs_shaft`) is what the air
 // scatters of it toward the eye (`air_phase`); the light on what it falls on (light.wgsl `pools_light`) is
-// `lamps_light`. One lamp, one light: the beam in the air and the patch it throws on the ground are the same light.
+// `lamps_light_of`. One lamp, one light: the beam in the air and the patch it throws on the ground are the same light.
 enable wgpu_ray_query;
 #define_import_path omc::lamps
 #import omc::view::view
@@ -33,9 +33,9 @@ const LAMP_SIDE: u32 = 256u;
 const LAMP_HEAD: u32 = 4u;
 const LAMP_MAX: u32 = 64u;
 
-// A beam's light across it (glow.rs `LAMP_OUTER`): a bell, exp(-2 (way / way of its drawn cone)^2), which at its drawn
-// cone's edge is about an eighth of its middle's, let down to nothing at `LAMP_OUTER` times that way, where its light
-// ends. `u2` is the square of the way's share of that last way. The bell's value there, and the bell in those units.
+// A beam's light across it (glow.rs `LAMP_OUTER`): a bell, exp(-2 (way / twice the way of its drawn cone)^2), which at
+// twice its drawn cone's edge is about an eighth of its middle's, let down to nothing at `LAMP_OUTER` times the cone's
+// way, where its light ends. `u2` is the square of the way's share of that last way. The bell's value there, and the bell in those units.
 const LAMP_FLOOR: f32 = 0.034047455;
 const LAMP_BELL: f32 = 3.38;
 fn lamp_profile(u2: f32) -> f32 {
@@ -62,7 +62,10 @@ fn lamp_back(lens: f32, spread: f32) -> f32 {
 // How much more strongly the air shows a lamp's light than its thinning of the light says (as engines give each light
 // a volumetric scattering intensity): the haze and dust lit about a race's lamps, more than the weather's air holds,
 // shown without dimming the light on the ground as so much air would (glow.wgsl `lamp_air`).
-const AIR_GLOW: f32 = 4.0;
+// Lowered with the traced air (truck_lights.rs `TRACED_BEAM_AIR`; user, 2026-12-17): at 4 the lamps at Dusk and Night
+// lit the air white about every truck; then as the lamps grew stronger and wider (glow.rs `LAMP_AT`, `LAMP_OUTER`) the
+// air kept about as bright.
+const AIR_GLOW: f32 = 0.5;
 
 // How much of the light the air scatters along a way at `c` (the cosine) from the way it came: two Henyey-Greenstein
 // lobes, mostly forward (haze and fog send most of it on) and some back, as fog lights up before a car's own lamps.
@@ -115,11 +118,32 @@ fn lamp_seen(beam: u32, p: vec3<f32>, d: f32, bias: f32) -> f32 {
     return mix(mix(a, b, w.x), mix(c, e, w.x), w.y);
 }
 
+// Where along a beam its light on the ground is its pool's share, as a share of its reach (glow.rs `LAMP_AT` over
+// `LAMP_REACH`, a drawn cone's length): nearer it is more, farther less, as the distance.
+const LAMP_GROUND_AT: f32 = 0.25;
+
+// How strongly a beam lights a model's face at most (`model`), as a share of what it gives one turned square to it at
+// `LAMP_GROUND_AT` of its reach (its pool's light), reached softly (`lamp_knee`). The ground takes a beam at a slant and
+// keeps all of it; a face turned to the lamps (a truck's tailgate before another's lamps, a sign by the road) took
+// five times the road's light and more, and at Dusk and Night yellow paint glowed as if lit from within (user,
+// 2026-12-17). `LAMP_KNEE` times `view.pools.z` (two thirds times Options' "Night glow", light_rig.rs
+// `model_glow`): at 0.1 the yellow paint still glowed (user, 2026-12-18).
+const LAMP_KNEE: f32 = 0.1;
+fn lamp_knee(x: f32) -> f32 {
+    let knee = max(LAMP_KNEE * view.pools.z, 1e-5);
+    // Held to 10 before tanh, which is 1 there: GPUs work tanh out through exponentials, which overflow to NaN a few
+    // feet from a lamp (x / knee in the hundreds), and the face was drawn black (user, 2026-12-18).
+    return knee * tanh(min(x / knee, 10.0));
+}
+
 // The light the trucks' lamps throw on a face at `world` turned to `n` (irradiance, through the Lambert BRDF as
 // `pools_light`'s): each mapped beam that lights what it falls on (`lamp_count`), where the face is in its light. A
 // face is itself what stops its own way in its beam's map, so its own distance is let by as far as a texel of the map
 // spans along it at its slant.
-fn lamps_light(world: vec3<f32>, n: vec3<f32>) -> vec3<f32> {
+// On a model (`model`, not the ground) it levels off at `lamp_knee`'s.
+// On a camera-facing card (`card`) it is lit wherever its beams reach, their maps unread: they hold its own tree turned
+// to the sun (rt.rs `fill_still`), which crosses it down its middle.
+fn lamps_light_of(world: vec3<f32>, n: vec3<f32>, card: bool, model: bool) -> vec3<f32> {
     var sum = vec3<f32>(0.0);
     let count = lamp_count();
     for (var i = 0u; i < count; i++) {
@@ -146,11 +170,16 @@ fn lamps_light(world: vec3<f32>, n: vec3<f32>) -> vec3<f32> {
         }
         let texel = d * 2.0 * spread / f32(LAMP_SIDE);
         let slant = sqrt(max(1.0 - nl * nl, 0.0)) / max(nl, 0.05);
-        let seen = lamp_seen(i, p, d, 0.3 + 1.5 * texel * (1.0 + slant));
+        let seen = select(lamp_seen(i, p, d, 0.3 + 1.5 * texel * (1.0 + slant)), 1.0, card);
         if seen <= 0.0 {
             continue;
         }
-        sum += b.light.rgb * (lamp_profile(u2) * lamp_falloff(d - back, reach) * nl * seen / d2);
+        // As the distance, not its square, from where it matches its pool (`LAMP_GROUND_AT`): its pool did not fall off at
+        // all, and as the square the road went dark a cone's length out (user, 2026-12-17).
+        // Its light there against a face turned square to it at `at`, before the knee.
+        let at = LAMP_GROUND_AT * reach + back;
+        let x = lamp_profile(u2) * lamp_falloff(d - back, reach) * nl * seen * at / d;
+        sum += b.light.rgb * (select(x, lamp_knee(x), model) / (at * at));
     }
     return sum;
 }

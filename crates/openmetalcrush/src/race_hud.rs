@@ -182,6 +182,8 @@ pub struct HudState<'a> {
     pub look: u32,
     /// The camera flies free (a watched race): the timing board gives way, the names stay.
     pub flying: bool,
+    /// The free camera's lap and clock are shown (the O key's cycle, race.js `flyShows`).
+    pub fly_board: bool,
     pub fps: Option<f64>,
     pub paused: bool,
     pub names: &'a [String],
@@ -273,7 +275,8 @@ impl RaceHud {
             }
             self.map(&mut c, &art, s);
             name_tags(&mut c, &art, s);
-            let gauges_on = if cockpit_view { s.cockpit_mode == 1 || art.cockpit.as_ref().is_none_or(|c| c.layout.is_none()) && s.cockpit_mode == 0 } else { s.settings.dashboard };
+            // A flown camera (a fly-by, a watched race's free camera) sits in no truck: no gauges (user 2026-12-17).
+            let gauges_on = if s.flying { false } else if cockpit_view { s.cockpit_mode == 1 || art.cockpit.as_ref().is_none_or(|c| c.layout.is_none()) && s.cockpit_mode == 0 } else { s.settings.dashboard };
             if gauges_on {
                 gauges_draw(&mut c, &art, s, scale);
             }
@@ -345,6 +348,7 @@ impl RaceHud {
             cockpit_mode: 0,
             look: 0,
             flying: l.flying,
+            fly_board: false,
             fps: None,
             paused: false,
             names: &[],
@@ -437,7 +441,8 @@ impl RaceHud {
         // `points`).
         let mark_of = |i: usize| s.mode.and_then(|m| m.map_marks.get(i).copied().flatten());
         let points: &[([f64; 3], Rgb)] = s.mode.map_or(&[], |m| &m.map_points);
-        let current = s.race.and_then(|r| r.trucks.get(s.watched)).filter(|t| !t.finished).map(|t| t.checkpoint);
+        // The free camera chases no checkpoint: every one is drawn as the others are (user 2026-12-18).
+        let current = s.race.and_then(|r| r.trucks.get(s.watched)).filter(|t| !t.finished && !s.flying).map(|t| t.checkpoint);
         let world = self.race.world_ft;
         match st.map_style {
             MapStyle::Classic => {
@@ -760,6 +765,7 @@ fn timing_board(c: &mut Canvas, art: &HudArt, s: &HudState, scale: f64) {
     let tr = s.tr;
     let rows: Vec<Row> = match s.race {
         None => return,
+        Some(_) if s.flying && !s.fly_board => return,
         Some(r) if s.flying => {
             // The free camera: the race's lap (the leader's) and its clock, at the top in the middle.
             let leader = r.trucks.iter().find(|t| t.place == 1).or(r.trucks.first());
@@ -1027,7 +1033,8 @@ fn stretch(shape: &mut omc_render::HudShape, sx: f32, sy: f32) {
 /// The finder (cockpit.js `setFinder`, race.js): the ring, the arrow and dot green when lined up, the number.
 fn finder(c: &mut Canvas, cp: &CockpitArt, art: &HudArt, s: &HudState, gates: &[Option<MapGate>], scale: f64) {
     let Some(r) = s.race else { return };
-    if !s.settings.finder || r.summit.is_some() {
+    // Not for the free camera, which chases no checkpoint (user 2026-12-18).
+    if !s.settings.finder || r.summit.is_some() || s.flying {
         return;
     }
     let Some(me) = s.trucks.first() else { return };

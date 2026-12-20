@@ -7,7 +7,8 @@
 //! whichever copy of the world, has glows and the light: the others are a world away.
 
 use crate::renderer::{GantryGlow, PoolLight};
-use crate::scene::{PlacedModel, StartLamp};
+use crate::forest::{ForestLod, ForestScene};
+use crate::scene::{PlacedModel, SceneMesh, StartLamp};
 use glam::{Mat3, Mat4, Vec3};
 use omc_rules::truck_lights::{start_lamp_count, start_lamp_glow, start_lamps_lit, START_LAMPS, START_LIGHT_AIM, START_LIGHT_ANGLE};
 
@@ -38,29 +39,43 @@ impl GantryBar {
 }
 
 /// Every placed model's lamp bars (start-lamps.js `BARS`: the parts drawn with STRTRED.RAW or STRTGRN.RAW), each part's
-/// box from its own vertices (three.js `computeBoundingBox` of the bar's mesh).
-pub(crate) fn bars_of(objects: &[PlacedModel]) -> Vec<GantryBar> {
+/// box from its own vertices (three.js `computeBoundingBox` of the bar's mesh). OMC: a box that nothing runs into at the
+/// scenery detail is drawn in the forest's chunks (track.rs `forest`), TPARK's TP4STRT.BIN among them from Low up, so the
+/// forest's models are read too, their placements the chunks' that draw them as models (user 2026-12-18: the gantry
+/// stayed dark with "Truck lamps").
+pub(crate) fn bars_of(objects: &[PlacedModel], forest: Option<&ForestScene>) -> Vec<GantryBar> {
     let mut out = Vec::new();
     for obj in objects.iter().filter(|o| !o.placements.is_empty()) {
-        for part in &obj.mesh.parts {
-            let Some(kind) = part.material.lamp else { continue };
-            let (mut min, mut max) = (Vec3::splat(f32::MAX), Vec3::splat(f32::MIN));
-            for &i in &obj.mesh.indices[part.first_index as usize..(part.first_index + part.index_count) as usize] {
-                let k = i as usize * 3;
-                if let Some(p) = obj.mesh.positions.get(k..k + 3) {
-                    let p = Vec3::new(p[0], p[1], p[2]);
-                    (min, max) = (min.min(p), max.max(p));
-                }
-            }
-            if min.x > max.x {
-                continue;
-            }
-            let count = start_lamp_count((max.x - min.x) as f64);
-            let placements = obj.placements.iter().map(|p| Mat4::from_cols_array(&p.matrix)).collect();
-            out.push(GantryBar { red: kind == StartLamp::Red, min, max, count, placements });
+        bars_in(&obj.mesh, obj.placements.iter().map(|p| Mat4::from_cols_array(&p.matrix)).collect(), &mut out);
+    }
+    for (k, model) in forest.into_iter().flat_map(|f| f.models.iter().enumerate()).filter(|(_, m)| !m.card) {
+        let chunks = forest.into_iter().flat_map(|f| f.chunks.iter()).filter(|c| c.model == k && c.lod != ForestLod::Card);
+        let placements: Vec<Mat4> = chunks.flat_map(|c| c.matrices.iter().map(Mat4::from_cols_array)).collect();
+        if !placements.is_empty() {
+            bars_in(&model.mesh, placements, &mut out);
         }
     }
     out
+}
+
+/// A mesh's lamp bars, placed at `placements`.
+fn bars_in(mesh: &SceneMesh, placements: Vec<Mat4>, out: &mut Vec<GantryBar>) {
+    for part in &mesh.parts {
+        let Some(kind) = part.material.lamp else { continue };
+        let (mut min, mut max) = (Vec3::splat(f32::MAX), Vec3::splat(f32::MIN));
+        for &i in &mesh.indices[part.first_index as usize..(part.first_index + part.index_count) as usize] {
+            let k = i as usize * 3;
+            if let Some(p) = mesh.positions.get(k..k + 3) {
+                let p = Vec3::new(p[0], p[1], p[2]);
+                (min, max) = (min.min(p), max.max(p));
+            }
+        }
+        if min.x > max.x {
+            continue;
+        }
+        let count = start_lamp_count((max.x - min.x) as f64);
+        out.push(GantryBar { red: kind == StartLamp::Red, min, max, count, placements: placements.clone() });
+    }
 }
 
 /// The gantry this frame (start-lamps.js `set`, `update`).
@@ -186,6 +201,30 @@ mod tests {
         assert_eq!(f.bars[3], [9.0, 5.0, 0.5, 1.0]);
         assert_eq!(f.bars[5][3], 2.0);
         assert_eq!(f.faces[0], bar(true).face(), "the first red bar is the fallback");
+    }
+
+    #[test]
+    fn a_gantry_drawn_in_the_forest_has_its_bars() {
+        use crate::scene::{Material, MeshPart};
+        // A red bar from x -6.5 to -3.9 and a plain part, as TPARK's TP4STRT.BIN is drawn from Low up.
+        let mesh = SceneMesh {
+            positions: vec![-6.5, 9.1, 0.0, -3.9, 11.3, 0.0, -5.0, 10.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0],
+            indices: (0..6).collect(),
+            parts: vec![
+                MeshPart { first_index: 0, index_count: 3, material: Material { lamp: Some(StartLamp::Red), ..Default::default() } },
+                MeshPart { first_index: 3, index_count: 3, material: Material::default() },
+            ],
+            ..Default::default()
+        };
+        let mut forest = ForestScene::new(8192.0, true);
+        forest.models.push(crate::forest::ForestModel { mesh, card: false });
+        forest.add(0, Mat4::from_translation(Vec3::new(1449.5, 192.2, -4060.5)).to_cols_array(), None);
+        let bars = bars_of(&[], Some(&forest));
+        assert_eq!(bars.len(), 1);
+        assert!(bars[0].red);
+        assert_eq!((bars[0].min.x, bars[0].max.x), (-6.5, -3.9));
+        assert_eq!(bars[0].placements, vec![Mat4::from_translation(Vec3::new(1449.5, 192.2, -4060.5))]);
+        assert!(bars_of(&[], None).is_empty());
     }
 
     #[test]

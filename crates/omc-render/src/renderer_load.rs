@@ -1284,7 +1284,7 @@ impl Loader {
             g
         });
         self.track = Some(Track {
-            gantry: if self.visuals.on.lamps { crate::start_lamps::bars_of(&scene.objects) } else { Vec::new() },
+            gantry: if self.visuals.on.lamps { crate::start_lamps::bars_of(&scene.objects, scene.forest.as_ref()) } else { Vec::new() },
             track_lights: scene.track_lights.clone(),
             ground,
             world_ft: if scene.world_ft > 0.0 { scene.world_ft as f64 } else { 8192.0 },

@@ -345,7 +345,7 @@ impl FlyController {
 
     /// The list's lines (`flyKeyLines`), "Up: forward": the key before the first ": ", what it does after.
     pub fn key_lines(&self) -> Vec<String> {
-        fly_key_lines(self.scheme, self.following, self.tour.is_some(), &self.t)
+        fly_key_lines(self.scheme, self.following, self.tour.is_some(), self.own_list_key, &self.t)
     }
 }
 

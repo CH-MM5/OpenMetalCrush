@@ -17,7 +17,7 @@
 #endif
 #ifdef POOLS
 // The lights on the ground (light.wgsl): the headlights' pools, the start gantry's light.
-#import omc::light::pools_light
+#import omc::light::pools_light_of
 #endif
 #ifdef CP3
 // Community Patch 3's shading (track-scene.js `modelMaterial`): a lit record's Phong, the sky it mirrors and its
@@ -30,7 +30,7 @@
 // mipmapped sky IBL, tangent-space normals, packed ORM+clearcoat maps, emissive maps and weather wetness.
 #import omc::pbr::{PbrSurface, pbr_perturb_normal, pbr_wet_surface, pbr_sun_light, pbr_indirect_light, pbr_sky_radiance}
 #ifdef POOLS
-#import omc::pbr::pbr_pools_light
+#import omc::pbr::pbr_pools_light_of
 #endif
 #endif
 
@@ -581,7 +581,7 @@ fn fs_main(in: VertexOut, @builtin(front_facing) front: bool) -> @location(0) ve
 #endif
         rgb = pbr_sun_light(surf, view_dir, shadow) + pbr_indirect_light(surf, view_dir, env_base, env_coat);
 #ifdef POOLS
-        rgb += pbr_pools_light(surf, in.world, view_dir);
+        rgb += pbr_pools_light_of(surf, in.world, view_dir, (in.inst_flags & 1u) != 0u, true);
 #endif
         // Emissive from material layer scalar and optional emissive map (with automatic Dusk/Night modulation).
         let night_only = (pbr_mat.maps.w & 1u) != 0u;
@@ -626,7 +626,7 @@ fn fs_main(in: VertexOut, @builtin(front_facing) front: bool) -> @location(0) ve
         rgb = lambert_foliage(albedo, n, shadow, foliage, occlusion);
 #endif
 #ifdef POOLS
-        rgb += albedo * pools_light(in.world, n) / 3.14159265;
+        rgb += albedo * pools_light_of(in.world, n, (in.inst_flags & 1u) != 0u, true) / 3.14159265;
 #endif
 #ifdef GLOSS
         if gloss > 0.0 {

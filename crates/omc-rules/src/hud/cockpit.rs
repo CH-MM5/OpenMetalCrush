@@ -99,6 +99,90 @@ pub fn shade_indices(raw: &[u8], row: Option<&[u8]>) -> Vec<u8> {
     }
 }
 
+/// The game's own nearest-colour weights (`0x55d230`): red, green, blue, and the brightness term.
+const NEAREST_WEIGHTS: [f64; 4] = [0.3, 0.59, 0.11, 0.15];
+const INV_SQRT3: f64 = 0.57735027;
+/// An LVL's line 1 on an old-MTM level, which takes `ART\OLDMTM.ACT` and `FOG\OLDMTM.MAP` (cockpit-art.js).
+pub const OLD_MTM_LEVEL: f64 = 4.0;
+
+/// `nearestEntry`: the palette entry from `lo` to `hi` nearest the colour (r, g, b), the first of equals, as
+/// `0x55d230` weighs it. `bright` holds each entry's `|rgb| / sqrt(3)` (`0xaed3c8`), or is None when the game's table
+/// is still zero. `palette` is an .ACT's bytes as the game reads them.
+pub fn nearest_entry(palette: &[u8], r: f64, g: f64, b: f64, lo: usize, hi: usize, bright: Option<&[f32]>) -> u8 {
+    let light = ((r * r + g * g + b * b).sqrt() * INV_SQRT3) as f32 as f64;
+    let mut best = lo;
+    let mut best_distance = 1e30f32 as f64;
+    for i in lo..=hi {
+        let dr = r - palette[i * 3] as f64;
+        let dg = g - palette[i * 3 + 1] as f64;
+        let db = b - palette[i * 3 + 2] as f64;
+        let dl = (light - bright.map_or(0.0, |t| t[i] as f64)).abs();
+        let distance = db * db * NEAREST_WEIGHTS[2] + dg * dg * NEAREST_WEIGHTS[1] + dl * dl * NEAREST_WEIGHTS[3] + dr * dr * NEAREST_WEIGHTS[0];
+        if distance < best_distance {
+            best_distance = distance as f32 as f64;
+            best = i;
+        }
+    }
+    best as u8
+}
+
+/// `buildPaletteLookup`: the RGB555 lookup the game builds when a level has no `FOG\<palette>.MAP` (`0x55f310`):
+/// each cell's colour (r5 * 8, g5 * 8, b5 * 8) matched to entries 10 to 229, entry 0 kept 0; with the entries'
+/// brightness table it fills on the way.
+pub fn build_palette_lookup(palette: &[u8]) -> (Vec<u8>, Vec<f32>) {
+    let bright: Vec<f32> = (0..256)
+        .map(|i| {
+            let (r, g, b) = (palette[i * 3] as f64, palette[i * 3 + 1] as f64, palette[i * 3 + 2] as f64);
+            ((r * r + g * g + b * b).sqrt() * INV_SQRT3) as f32
+        })
+        .collect();
+    let mut lookup = Vec::with_capacity(32768);
+    for r5 in 0..32 {
+        for g5 in 0..32 {
+            for b5 in 0..32 {
+                lookup.push(nearest_entry(palette, (r5 * 8) as f64, (g5 * 8) as f64, (b5 * 8) as f64, 10, 229, Some(&bright)));
+            }
+        }
+    }
+    lookup[0] = 0;
+    (lookup, bright)
+}
+
+/// `raceShadeRow`: the race's light table row for a level from 1 to 16 (`0x55ec60`, built from the level's palette as
+/// a race loads): entries 10 to 245 go to the entry from 10 to 245 nearest their colour at level / 16 of the way from
+/// entry 0's (black in every stock palette), entries 0 to 9 and 246 to 255 stay.
+pub fn race_shade_row(palette: &[u8], level: usize, bright: Option<&[f32]>) -> Vec<u8> {
+    let mut row = vec![0u8; 256];
+    for (i, out) in row.iter_mut().enumerate() {
+        if !(10..=245).contains(&i) {
+            *out = i as u8;
+            continue;
+        }
+        // The game adds a sixteenth of the way once per row, in single precision, and truncates.
+        let at = [0, 1, 2].map(|c| {
+            let step = (palette[i * 3 + c] as f32 - palette[c] as f32) * 0.0625;
+            let mut sum = 0f32;
+            for _ in 0..level {
+                sum += step;
+            }
+            sum.trunc() as f64
+        });
+        *out = nearest_entry(palette, at[0], at[1], at[2], 10, 245, bright);
+    }
+    row
+}
+
+/// `toRacePalette`: a bitmap's indices moved into the race's palette (`0x4e4250`): each colour of its own palette
+/// (raw .ACT bytes) through the RGB555 lookup; index 0, the cutout, stays 0.
+pub fn to_race_palette(raw: &[u8], own: &[u8], lookup: &[u8]) -> Vec<u8> {
+    let mut map = [0u8; 256];
+    for (i, m) in map.iter_mut().enumerate().skip(1) {
+        let (r, g, b) = (own[i * 3] as usize >> 3, own[i * 3 + 1] as usize >> 3, own[i * 3 + 2] as usize >> 3);
+        *m = lookup[(r << 10) | (g << 5) | b];
+    }
+    raw.iter().map(|&p| map[p as usize]).collect()
+}
+
 /// The rear-view mirror's camera (race.js `mirrorCamera`): 40 degrees top to bottom, its window's shape, the
 /// cockpit's near plane and the race's draw distance.
 pub const MIRROR_FOV_DEG: f64 = 40.0;
@@ -146,6 +230,20 @@ pub fn mirror_target_size(window: [f64; 4]) -> [u32; 2] {
 
 #[cfg(test)]
 mod tests {
+    /// A darker row maps each colour to a darker entry of the same palette; the cutout and the reserved ends stay.
+    #[test]
+    fn the_race_light_table_darkens_into_the_palette() {
+        let pal: Vec<u8> = (0..256).flat_map(|i| [i as u8, i as u8, i as u8]).collect();
+        let row = race_shade_row(&pal, 8, None);
+        assert_eq!(row[5], 5);
+        assert_eq!(row[250], 250);
+        assert_eq!(row[200], 100);
+        let (lookup, _) = build_palette_lookup(&pal);
+        assert_eq!(lookup[0], 0);
+        let own: Vec<u8> = (0..256).flat_map(|i| [i as u8, i as u8, i as u8]).collect();
+        assert_eq!(to_race_palette(&[0, 200], &own, &lookup), vec![0, 200]);
+    }
+
     use super::*;
 
     #[test]

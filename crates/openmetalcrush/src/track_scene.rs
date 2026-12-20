@@ -51,6 +51,8 @@ struct PbrCacheKey {
     cp3_normal: Option<TextureId>,
     cp3_ao: Option<TextureId>,
     flags: u8,
+    /// A surface model's .SRF type (`ModelMesh::surface`).
+    surface: Option<i32>,
 }
 
 /// Packs textures into arrays by size.
@@ -369,6 +371,7 @@ fn pbr_cache_key(ctx: PbrCtx<'_>, m: &ModelMesh) -> PbrCacheKey {
         cp3_normal: m.normal_texture,
         cp3_ao: m.ao_texture,
         flags,
+        surface: m.surface,
     }
 }
 
@@ -397,6 +400,8 @@ fn build_pbr_material(
             blended: m.blended,
             shiny: m.shiny,
             foliage: m.translucency > 0.0,
+            // A surface model's face its .SRF's ground (`ModelMesh::surface`).
+            tty_value: m.surface.filter(|_| ctx.scope == MaterialScope::TrackModel),
             ..Default::default()
         };
         let res = pbr.packs.stack.resolve(&q);

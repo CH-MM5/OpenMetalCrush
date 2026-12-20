@@ -50,7 +50,7 @@ clean-room rules. Any omitted field in a higher layer preserves the value from l
    - Clean-room pattern matching for common surface categories (`*CHROME*`, `*GLASS*`, `*TIRE*`, `*WOOD*`, `*BRICK*`, `*ROCK*`, `*ASPH*`, `*METAL*`, `*RUST*`, `*TREE*`, `*LITE*`, `*CAR*`, etc.), plus model flags (`foliage`, `blended`, `shiny`). They match the ground's textures by stem too, so a road or
      grate tile whose `.TTY` value says nothing (`0`) still reads as asphalt or metal.
 3. **External Material Layer Packs (Layer 2+)**:
-   - The packs built into OpenMetalCrush: every folder of `assets/materials/` with a `pack.json` (see "Built-in packs").
+   - The stock packs in MATERIALS.POD when it is mounted (see "Stock packs").
    - Discovered automatically from `<config>/materials/<pack>/`, `<exe>/materials/<pack>/`, `<install>/materials/<pack>/`, and any `--material-pack <dir>` paths.
    - Sorted by manifest `priority` (ascending, so higher priority wins).
 
@@ -58,13 +58,19 @@ clean-room rules. Any omitted field in a higher layer preserves the value from l
 
 A pack is a plain directory containing `pack.json` (or `materials.json`) and an optional `maps/` subfolder of
 original PNG or TGA material textures. `docs/examples/material-pack/pack.json` is a minimal starter manifest showing
-scalar rules, wildcards, and UV-region overrides; the built-in packs below are complete examples.
+scalar rules, wildcards, and UV-region overrides; the stock packs below are complete examples.
 
-### Built-in packs
+### Stock packs
 
-Every folder of `assets/materials/` with a `pack.json` is built into the binary (`omc-assets` `build.rs`,
-`BUILT_IN_PACKS`), so it is on whenever PBR material layers are, with no folder to install; a pack of the same name
-found on disk takes its place, and `pbrPacks` filters them as any other. Each is clean-room: a `pack.json`, original
+No pack is built into OpenMetalCrush, and none is kept in this repository: the stock trucks' and tracks' packs are
+`MATERIALS.POD`, an optional download from https://openmtm2.github.io/materials/, whose sources (each pack's folder,
+`pbrgen.py` and `pack-materials.mjs`) are in the openmtm2.github.io repository's `materials/src`, as the standalone
+pack's are in its `freepack/`. `node materials/src/pack-materials.mjs` there packs every folder with a `pack.json` into
+one POD2, as `MATERIALS\<pack>\pack.json` and `MATERIALS\<pack>\maps\<file>`.
+It is mounted as any POD through `POD.INI` (as the standalone pack's archives are); the track build
+finds the packs in the mounted PODs (`omc-assets` `LoadedMaterialPack::in_pods`, `MaterialPackSet::add_pod_packs`).
+A pack of the same name found on disk takes its place, and `pbrPacks` filters them as any other. Without
+MATERIALS.POD, PBR material layers still work with the in-memory synthesis alone. Each is clean-room: a `pack.json`, original
 maps made by its own `generate.py` (with `pbrgen.py`) from measured regions, shapes and seeded noise, and zero game
 pixels. Together they cover every stock truck and every stock track:
 
@@ -221,7 +227,7 @@ Authoring advice:
 - Keep a ground map's slopes moderate: its root mean square slope (rise over run, the map's own times
   `normalStrength`) at most 0.7. Tussocks, clods and gravel look right at about 0.6, packed dirt and sand from 0.15.
   How far the slopes spread is how far the sheen spreads, so a map much steeper than its neighbours glitters and its
-  patch of ground stands out. `every_built_in_pack_is_sound` holds the built-in packs' ground rules to it; scale
+  patch of ground stands out. `every_stock_pack_is_sound` holds the stock packs' ground rules to it; scale
   `normalStrength` rather than redrawing the map.
 - `--dump-materials` lists the track's ground textures, one rule each (`Terrain texture <STEM> (<kind>, .TTY
   <value>, slot <n>)`), after the rule for each surface kind, ready to be given maps.
@@ -229,7 +235,7 @@ Authoring advice:
 ## Authoring workflow (step-by-step playbook)
 
 Follow this repeatable clean-room workflow when building a dedicated PBR layer pack for a stock truck, track
-object, or full track (modeled on `assets/materials/snakebite-pbr/`):
+object, or full track (modeled on the site repository's `materials/src/snakebite-pbr/`):
 
 1. **List exact target stems and scopes (clean-room)**:
    Run OpenMetalCrush once with `--dump-materials` against a local install to export a starter JSON listing
@@ -255,11 +261,11 @@ object, or full track (modeled on `assets/materials/snakebite-pbr/`):
    pixel coordinates). Never copy extracted game files, raw textures, or diffuse screenshots into the repo.
 
 3. **Generate original maps procedurally (`generate.py`)**:
-   Write a generator script (see `assets/materials/snakebite-pbr/generate.py`) that builds 100% original maps
+   Write a generator script (see `materials/src/snakebite-pbr/generate.py`) that builds 100% original maps
    from pure math and procedural noise (reading zero game files). A model's maps are drawn at the stock texture's
    size (see "Known limits"), so a map larger than that only helps if that limit is lifted; terrain maps keep their
-   own size (see "Terrain maps"). `assets/materials/pbrgen.py`
-   holds the shared helpers the built-in packs use (a `Surface` painted region by region, masks in stock texture
+   own size (see "Terrain maps"). `materials/src/pbrgen.py`
+   holds the shared helpers the stock packs use (a `Surface` painted region by region, masks in stock texture
    pixels, seeded tileable noise, profiles for seams, rivets, corrugation, bricks and planks, and the encodings
    below); a pack's `generate.py` imports it from the parent folder. Measured regions are numbers in the script,
    never pixels read from the stock art:
@@ -296,7 +302,7 @@ object, or full track (modeled on `assets/materials/snakebite-pbr/`):
    ```
    openmetalcrush --install "<MTM2_DIR>" --track TPARK --truck <TRUCK>.TRK \
      --weather 0 --view 6 --size 1280x720 --graphics max --realistic-sky --rt all \
-     --pbr --material-pack assets/materials/<pack-dir> \
+     --pbr --material-pack <site>/materials/src/<pack-dir> \
      --settle 0.1 --bench 0.1 --freeze --shot /tmp/side_pbr.bmp
    ```
 
@@ -309,16 +315,17 @@ object, or full track (modeled on `assets/materials/snakebite-pbr/`):
      the pack has to beat), before tuning relief, roughness, and glow strength.
 
 6. **Validate and audit clean-room compliance**:
-   - `python3 assets/materials/pbrgen.py check assets/materials/<pack>` runs the checks of
-     `every_built_in_pack_is_sound` (below) without a build.
-   - A folder of `assets/materials/` with a `pack.json` is built in by `omc-assets` `build.rs`, and
-     `every_built_in_pack_is_sound` checks it: its name is no other pack's, every file of its `maps/` is built in,
+   - `python3 materials/src/pbrgen.py check materials/src/<pack>` (in the site repository) runs the checks of
+     `every_stock_pack_is_sound` (below) without a build.
+   - A folder of the site's `materials/src/` with a `pack.json` goes into MATERIALS.POD (`pack-materials.mjs`), and
+     `every_stock_pack_is_sound` checks it (it reads `OMC_MATERIALS_SRC`, else the site repository checked out beside
+     this one, and skips without either): its name is no other pack's, every file of its `maps/`
      decodes and is used (named by a rule, or the sidecar of a texture a rule names), every map a rule names is in
      the pack, a rule's normal, ORM and emissive maps are one size, a terrain rule's maps are square and its
      `mapFeet` a positive number, every normal map (named by a rule or a sidecar) points outward with unit length,
-     and its maps take 4 MiB at most (every built-in pack is in the binary).
+     and its maps take 4 MiB at most.
    - Run `cargo check --workspace --tests`, `cargo test -p omc-assets --lib materials`, and verify `git status`
-     contains only `pack.json`, `generate.py`, and original material maps (zero game files).
+     (in the site repository) contains only `pack.json`, `generate.py`, and original material maps (zero game files).
 
 ## In-memory PBR map synthesis
 

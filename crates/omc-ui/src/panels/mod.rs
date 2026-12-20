@@ -40,6 +40,8 @@ pub struct PodRow {
     pub size: Option<u64>,
     pub removable: bool,
     pub install: bool,
+    /// Listed but its file does not exist: shown as missing, never mounted.
+    pub missing: bool,
 }
 
 /// What Setup and Reload POD.INI learn of a Monster Truck Madness 2 folder (install/inspect-source.js `inspectSource`).

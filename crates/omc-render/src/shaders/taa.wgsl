@@ -146,7 +146,10 @@ fn fs_main(q: Quad) -> Out {
             let sp = clamp(p + vec2<i32>(i, j), vec2<i32>(0), in_size - 1);
             let suv = (vec2<f32>(sp) + 0.5) / in_size_f;
             let sc = safe(scene_at(sp, suv));
-            let delta = (vec2<f32>(sp) + 0.5) - in_pos;
+            // Where the sample's point is without this frame's shift (aa.rs `jitter_taau`: the picture moved `post.sky.xy`
+            // of it, right and down): weighed at its centre, each sample stood still while the shift went round it, and
+            // the picture's finest detail far off shook by the shift (user 2026-12-17).
+            let delta = (vec2<f32>(sp) + 0.5) - post.sky.xy * in_size_f - in_pos;
             let w = exp(-2.2 * dot(delta, delta));
             accum += sc * w;
             w_sum += w;
@@ -183,7 +186,11 @@ fn fs_main(q: Quad) -> Out {
         if !is_dynamic {
             let world = (post.cam_world * vec4<f32>(view_h.xyz, 1.0)).xyz;
             let prev_clip = before(world, sky);
-            prev_uv = vec2<f32>(prev_clip.x / prev_clip.w * 0.5 + 0.5, 0.5 - prev_clip.y / prev_clip.w * 0.5);
+            // The nearest point of the 3x3 gives the move (as the motion vectors are read there), laid on the pixel's own
+            // place: taken as the frame before's place of that point itself, a still camera read the steady picture up to
+            // a pixel and a half off, a different way each frame as the shift went round (user 2026-12-17).
+            let then = vec2<f32>(prev_clip.x / prev_clip.w * 0.5 + 0.5, 0.5 - prev_clip.y / prev_clip.w * 0.5);
+            prev_uv = q.uv + then - (at_uv - post.sky.xy);
             let z_point = -(post.prev_view * vec4<f32>(world, 1.0)).z;
             let kept = vec2<i32>(textureDimensions(t1));
             let z_hist = textureLoad(t1, clamp(vec2<i32>(floor(prev_uv * vec2<f32>(kept))), vec2<i32>(0), kept - 1), 0).a;

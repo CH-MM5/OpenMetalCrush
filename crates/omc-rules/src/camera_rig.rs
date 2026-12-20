@@ -111,6 +111,12 @@ pub struct CameraRig {
     heading_by: f64,
     cockpit_look: (f64, f64),
     cockpit_back: bool,
+    /// A View or Camera Up/Down key is held in the cockpit: the head turns from straight ahead, the mouse's look set
+    /// aside until it is let go, as Look Back is (user 2026-12-17).
+    cockpit_keys: bool,
+    /// The 2D cockpit's art is drawn over the view: its four pictures are the cab, so the mouse does not look round
+    /// (user 2026-12-17). The app sets it each frame.
+    pub cockpit_art: bool,
     chase: ChaseCamera,
     pub look: CameraLook,
     fov: f64,
@@ -148,7 +154,7 @@ impl CameraRig {
         let short = settings.short_view_cycle.as_ref().map(|list| short_views(Some(list))).unwrap_or_default();
         let view = saved_view.filter(|v| views.contains(v) || short.contains(v)).unwrap_or(views[2.min(views.len() - 1)]);
         let look = CameraLook::new(settings.look, None);
-        CameraRig { settings, view, target: 0, last_view: None, pitch_by: 0.0, heading_by: 0.0, cockpit_look: (0.0, 0.0), cockpit_back: false, chase: ChaseCamera::new(), look, fov: 60.0, replay_turn: 0.0, replay_zoom: 1.0, kept_tilt: BTreeMap::new(), kept_turn: BTreeMap::new(), kept_changed: false, held_back: false, hood_eyes: Vec::new() }
+        CameraRig { settings, view, target: 0, last_view: None, pitch_by: 0.0, heading_by: 0.0, cockpit_look: (0.0, 0.0), cockpit_back: false, cockpit_keys: false, cockpit_art: false, chase: ChaseCamera::new(), look, fov: 60.0, replay_turn: 0.0, replay_zoom: 1.0, kept_tilt: BTreeMap::new(), kept_turn: BTreeMap::new(), kept_changed: false, held_back: false, hood_eyes: Vec::new() }
     }
 
     /// The tilt of each view and the wheel's zoom of each view kept from the last races (race.js `keptTilt`,
@@ -342,7 +348,11 @@ impl CameraRig {
     /// other way round from the chase views' `CameraLook` yaw).
     pub fn cockpit_angles(&self) -> (f64, (f64, f64)) {
         let (yaw, pitch) = self.cockpit_look;
-        (if self.cockpit_back { PI } else { 0.0 }, (yaw - self.look.mouse_yaw(), (pitch + self.look.pitch()).clamp(-crate::camera_look::LOOK_PITCH_MAX, crate::camera_look::LOOK_PITCH_MAX)))
+        let turn = if self.cockpit_back { PI } else { 0.0 };
+        if self.cockpit_keys || self.cockpit_art {
+            return (turn, (yaw, pitch));
+        }
+        (turn, (yaw - self.look.mouse_yaw(), (pitch + self.look.pitch()).clamp(-crate::camera_look::LOOK_PITCH_MAX, crate::camera_look::LOOK_PITCH_MAX)))
     }
 
     /// The original 2D dashboard only has four pictures; choose the nearest of those panels.
@@ -359,21 +369,30 @@ impl CameraRig {
             // The explicit rear view is momentary; it does not inherit any previous head offset.
             self.cockpit_back = keys.look_back && !keys.look_forward;
             self.cockpit_look = (0.0, 0.0);
+            self.cockpit_keys = true;
             return;
         }
         self.cockpit_back = false;
+        let was_keys = self.cockpit_keys;
+        self.cockpit_keys = keys.view_left || keys.view_right || (!keys.shift && (keys.camera_up || keys.camera_down));
         let x = (keys.view_right as i32 - keys.view_left as i32) as f64;
         let y = (keys.camera_up as i32 - keys.camera_down as i32) as f64;
         let y = if self.settings.tilt_swap { -y } else { y };
         let stick = (if keys.view_left || keys.view_right { x } else { pad_turn },
             if !keys.shift && (keys.camera_up || keys.camera_down) { y } else { pad_tilt });
-        self.cockpit_look = crate::cockpit3d::step_cockpit_look(self.cockpit_look, Some(stick), dt);
+        // The keys turn the head at once, and let go it faces ahead at once, as Look Back does: no swing between
+        // (user 2026-12-18). The pad's stick still eases it.
+        self.cockpit_look = if self.cockpit_keys || was_keys {
+            crate::cockpit3d::cockpit_look_target(stick)
+        } else {
+            crate::cockpit3d::step_cockpit_look(self.cockpit_look, Some(stick), dt)
+        };
     }
 
     /// The mouse moved: look round, on every view but BlimpCam and RaceCam: round the truck on the chase views, round
     /// the cab in the cockpit (3D, 2D or none) and the Hood (user 2026-12-15).
     pub fn mouse_move(&mut self, dx: f64, dy: f64, buttons_held: bool) {
-        if self.view != 3 && self.view != 4 && crate::camera_look::looks_with(self.look.options, buttons_held) {
+        if self.view != 3 && self.view != 4 && !(self.view == 0 && self.cockpit_art) && crate::camera_look::looks_with(self.look.options, buttons_held) {
             self.look.move_by(dx, dy);
         }
     }

@@ -164,9 +164,11 @@ impl PanelHost for DesktopHost<'_> {
         file_game(path)
     }
     fn pod_rows(&mut self, mounts: &Mounts) -> Vec<PodRow> {
-        mount_all(mounts)
+        let mounted = mount_all(mounts);
+        mounted
             .infos
             .into_iter()
+            .chain(mounted.missing)
             .map(|i| PodRow {
                 key: i.key,
                 name: i.name,
@@ -179,6 +181,7 @@ impl PanelHost for DesktopHost<'_> {
                 size: i.size,
                 removable: i.removable,
                 install: i.install,
+                missing: i.missing,
             })
             .collect()
     }

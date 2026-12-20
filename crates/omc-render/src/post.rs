@@ -227,6 +227,9 @@ pub struct PostLight {
     /// Ground hemisphere light (rgb; without Natural light the classic ambient in the track's tint) and classic sun
     /// strength (w).
     pub ground: [f32; 4],
+    /// How much less the lens glows in this weather, 0 none (`light_rig::glow_cut`): the glow's strength is
+    /// `GLOW_STRENGTH` times one less it.
+    pub glow_cut: f32,
 }
 
 /// The frame's numbers every pass reads (post.wgsl `Post`).
@@ -795,7 +798,7 @@ impl Post {
         let u = PostUniform {
             // The TAA pass cleans the raw scene through the lens; the lens's passes clean it where TAA has not.
             flags: [if self.chain.taa { taa_clean as u32 as f32 } else { clean as u32 as f32 }, self.tone as u32 as f32, corners, brightest],
-            glow: [glow_from, glow_width, GLOW_STRENGTH, GLOW_RADIUS],
+            glow: [glow_from, glow_width, GLOW_STRENGTH * (1.0 - light.glow_cut), GLOW_RADIUS],
             texel: [1.0 / size[0] as f32, 1.0 / size[1] as f32, f.keep, self.under],
             taa: [TAA_DEPTH_FT as f32, TAA_DEPTH_SHARE as f32, 0.0, 0.0],
             inv_proj: f.inv_proj.to_cols_array(),

@@ -3,10 +3,11 @@
 enable wgpu_ray_query;
 #define_import_path omc::pbr
 #import omc::view::view
-#import omc::light::{sun_light, ambient_light}
+#import omc::light::{sun_light, ambient_light, model_pools}
 #ifdef RT_LAMP_SHADOWS
-#import omc::rt::{rt_blocked, RT_MASK_ALL}
+#import omc::rt::{rt_blocked, RT_MASK_ALL, RT_MASK_CARDS}
 #import omc::light::owner_exit
+#import omc::lamps::lamps_light_of
 #endif
 
 const PBR_PI: f32 = 3.14159265;
@@ -213,7 +214,15 @@ fn pbr_sun_light(s: PbrSurface, v: vec3<f32>, shadow: f32) -> vec3<f32> {
 #ifdef POOLS
 // Evaluates all active spot lights (truck headlights, start gantry, CP3 track lights) with full PBR specular.
 fn pbr_pools_light(s: PbrSurface, world: vec3<f32>, v: vec3<f32>) -> vec3<f32> {
+    return pbr_pools_light_of(s, world, v, false, false);
+}
+
+// `pbr_pools_light` on a model or a camera-facing card (`model`, `card`; light.wgsl `pools_light_of`).
+fn pbr_pools_light_of(s: PbrSurface, world: vec3<f32>, v: vec3<f32>, card: bool, model: bool) -> vec3<f32> {
     var sum = vec3<f32>(0.0);
+#ifdef RT_LAMP_SHADOWS
+    let mask = select(RT_MASK_ALL, RT_MASK_ALL & ~RT_MASK_CARDS, card);
+#endif
     let count = u32(view.pools.x);
     for (var i = 0u; i < count; i++) {
         let to = view.pool_at[i].xyz - world;
@@ -238,12 +247,18 @@ fn pbr_pools_light(s: PbrSurface, world: vec3<f32>, v: vec3<f32>) -> vec3<f32> {
 #ifdef RT_LAMP_SHADOWS
         let lift = select(-s.normal, s.normal, dot(s.normal, l) >= 0.0);
         let reach = d - max(PBR_LAMP_GAP, owner_exit(view.pool_owner[i], view.pool_at[i].xyz, -l));
-        if reach > 0.0 && rt_blocked(world + lift * 0.03 + l * 0.03, l, reach, RT_MASK_ALL) {
+        if reach > 0.0 && rt_blocked(world + lift * 0.03 + l * 0.03, l, reach, mask) {
             continue;
         }
 #endif
         sum += pbr_direct_light(s, v, l, view.pool_colour[i].rgb * atten);
     }
+    sum *= select(1.0, model_pools(), model);
+#ifdef RT_LAMP_SHADOWS
+    // The trucks' lamps as lights (lamps.wgsl), diffuse: with PBR materials on they lit nothing, the trucks and the
+    // PBR ground dark in a lamp's light (user, 2026-12-17).
+    sum += s.albedo * (1.0 - s.metallic) * lamps_light_of(world, s.normal, card, model) / PBR_PI;
+#endif
     return sum;
 }
 #endif

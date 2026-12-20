@@ -22,7 +22,11 @@ struct VertexOut {
 @vertex
 fn vs_main(@location(0) position: vec3<f32>, @location(1) uv: vec2<f32>) -> VertexOut {
     var out: VertexOut;
-    out.world = view.eye.xyz + position * sky.eye.w;
+    // On the sphere: the cap's corners (sky.rs `dome`, its flat square over the rings) are some 1.27 radii out, and the
+    // dome is 0.95 of the far plane where the race sees less than 6000 ft, so they went past it and a sliver of the
+    // cap was cut away: black overhead (The Heights, user 2026-12-17). A point moved along its own way covers the same
+    // ways from the eye, so the sky drawn is the same.
+    out.world = view.eye.xyz + normalize(position) * sky.eye.w;
     out.clip = view.view_proj * vec4<f32>(out.world, 1.0);
     return out;
 }
@@ -97,11 +101,12 @@ fn disc(dir: vec3<f32>) -> vec3<f32> {
     return sky.disc.rgb * edge * limb;
 }
 
-// The sky behind the clouds along `dir`: the air, the disc and the stars where it is dark enough to see them.
+// The sky behind the clouds along `dir`: the air (as `sky.misc.w` draws it), the disc and the stars where it is dark
+// enough to see them (as `sky.lights.x` draws them).
 fn behind(dir: vec3<f32>) -> vec3<f32> {
     let air = air_seen(dir);
     let dark = 1.0 - smoothstep(0.015, 0.12, luma(air));
-    return air + disc(dir) + stars(dir) * sky.air.y * dark;
+    return air * sky.misc.w + (disc(dir) + stars(dir) * sky.air.y * dark) * sky.lights.x;
 }
 
 fn finish(c: vec3<f32>, world: vec3<f32>) -> vec4<f32> {
@@ -116,7 +121,7 @@ fn finish(c: vec3<f32>, world: vec3<f32>) -> vec4<f32> {
 fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
     let dir = normalize(in.world - view.eye.xyz);
     let clouds = textureSampleLevel(cloud_picture, clamp_sampler, in.clip.xy / sky.size.zw, 0.0);
-    return finish(behind(dir) * clouds.a + clouds.rgb, in.world);
+    return finish(behind(dir) * clouds.a + clouds.rgb * sky.misc.w, in.world);
 }
 
 // The headset's eyes: the clouds marched once for both (real_sky.rs, xr `both_eyes_fov`), each fragment's way found in
@@ -127,7 +132,7 @@ fn fs_both(in: VertexOut) -> @location(0) vec4<f32> {
     let at = sky.view_proj * vec4<f32>(dir, 0.0);
     let ndc = at.xy / max(at.w, 1e-4);
     let clouds = textureSampleLevel(cloud_picture, clamp_sampler, vec2<f32>(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5), 0.0);
-    return finish(behind(dir) * clouds.a + clouds.rgb, in.world);
+    return finish(behind(dir) * clouds.a + clouds.rgb * sky.misc.w, in.world);
 }
 
 // The round picture holds the air with the clouds over it (a: how much shows behind them).
@@ -137,5 +142,5 @@ fn fs_round(in: VertexOut) -> @location(0) vec4<f32> {
     // Round the horizon it repeats, so there is no seam where the turn starts again.
     let r = textureSampleLevel(round_picture, repeat_sampler, sky_round_uv(dir, 0.0), 0.0);
     let dark = 1.0 - smoothstep(0.015, 0.12, luma(r.rgb));
-    return finish(r.rgb + (disc(dir) + stars(dir) * sky.air.y * dark) * r.a, in.world);
+    return finish(r.rgb * sky.misc.w + (disc(dir) + stars(dir) * sky.air.y * dark) * r.a * sky.lights.x, in.world);
 }

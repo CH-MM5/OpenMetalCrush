@@ -114,12 +114,66 @@ pub fn sun_glint(weather: i32) -> (f32, f32) {
     }
 }
 
-/// How bright the sky dome is drawn in a weather (OMC only): Night's art darkened, the rest as painted.
-pub fn sky_shade(weather: i32) -> f32 {
+/// How much bright paint glows at Dusk, Night and Pitch Black (OMC only): two thirds of the lens's glow (post.rs
+/// `PostLight::glow_cut`) and of the lamps' light on a model (view.wgsl `pools.z`: light.wgsl `pools_light_of`,
+/// lamps.wgsl `lamp_knee`), where yellow paint and signs glowed as if lit from within (user 2026-12-18), times
+/// Options' "Night glow" (`amount`, 1 for OMC's own).
+pub const DARK_GLOW: f32 = 2.0 / 3.0;
+/// The share of the lens's glow cut in `weather`, 0 none.
+pub fn glow_cut(weather: i32, amount: f32) -> f32 {
     match weather {
-        7 => 0.35,
+        6..=8 => (1.0 - DARK_GLOW * amount.max(0.0)).max(-1.0),
+        _ => 0.0,
+    }
+}
+/// The lamps' light on a model as a share of the ground's (view.wgsl `pools.z`).
+pub fn model_glow(amount: f32) -> f32 {
+    DARK_GLOW * amount.max(0.0)
+}
+
+/// How bright the scenery is lit at Night (OMC only): the terrain, the surface meshes, the models, the ground boxes and
+/// the trucks, the sun's and the sky's light on them and the lamps' (their pools and beams), 30% darker than the
+/// weather's own light, which read as too bright for a night (user 2026-12-18). The sky is `dark_sky`'s.
+pub fn night_scene(weather: i32) -> f32 {
+    if weather == 7 {
+        0.7
+    } else {
+        1.0
+    }
+}
+
+/// How much darker the sky is drawn at Dusk, Night and Pitch Black, painted or realistic (OMC only; a quarter darker,
+/// user 2026-12-17).
+pub fn dark_sky(weather: i32) -> f32 {
+    match weather {
+        6..=8 => 0.75,
         _ => 1.0,
     }
+}
+
+/// How bright the realistic sky is drawn (real_sky.rs, sky_dome.wgsl): `dark_sky`, and at Dusk and Night a quarter
+/// darker again (user 2026-12-18); at Night and Pitch Black a tenth of that, which at a quarter still read as too
+/// bright (user 2026-12-18), times Options' "Night sky brightness" (`amount`, 1 for OMC's own).
+/// The stars and the moon keep `real_sky_lights`.
+pub const NIGHT_SKY: f32 = 0.1;
+pub fn real_sky_shade(weather: i32, amount: f32) -> f32 {
+    let night = if matches!(weather, 7 | 8) { NIGHT_SKY * amount.max(0.0) } else { 1.0 };
+    real_sky_lights(weather) * night
+}
+/// How bright the realistic sky's stars and sun or moon are drawn: `dark_sky`, and at Dusk and Night a quarter darker
+/// again, not Night's tenth (`real_sky_shade`), which would put them out.
+pub fn real_sky_lights(weather: i32) -> f32 {
+    dark_sky(weather) * if matches!(weather, 6 | 7) { 0.75 } else { 1.0 }
+}
+
+/// How bright the sky dome is drawn in a weather (OMC only): Night's art darkened, the rest as painted, and Dusk, Night
+/// and Pitch Black a quarter darker again (`dark_sky`).
+pub fn sky_shade(weather: i32) -> f32 {
+    let art = match weather {
+        7 => 0.35,
+        _ => 1.0,
+    };
+    art * dark_sky(weather)
 }
 
 /// How a track's backdrop (the far scenery round the horizon) is drawn where the sun does not light it, in a weather,
