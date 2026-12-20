@@ -735,6 +735,7 @@ impl OptionsPanel {
                         row(ui, &t.s("Direct Camera Selection"), Some(&hint), |ui| {
                             ui.add(egui::Label::new("1-0 / Numpad 1-0").truncate()).on_hover_text(hint.as_str());
                         });
+                        look_back_options(ui, t, &mut self.draft);
                     }
                     control_heading(ui, &t.s(action.group.label()));
                     group = Some(action.group);
@@ -768,11 +769,12 @@ impl OptionsPanel {
         for id in pad_actions() {
             let action = ACTIONS.iter().find(|a| a.id == id).expect("pad action has a shared label");
             if group != Some(action.group) {
-                control_heading(ui, &t.s(action.group.label()));
-                if action.group == ActionGroup::Camera {
+                if group == Some(ActionGroup::Camera) {
+                    look_back_options(ui, t, s);
                     ui.checkbox(&mut s.pad_camera_rotation, t.s("Enable Right Stick Camera Control"))
                         .on_hover_text(t.s("Disables both axes of the right stick for camera rotation only. Camera buttons, zoom and quick chat still work."));
                 }
+                control_heading(ui, &t.s(action.group.label()));
                 group = Some(action.group);
             }
             let label = action.label;
@@ -1614,7 +1616,18 @@ const JSON: &[FileFilter<'static>] = &[("Settings", &["json"])];
 
 const WHEELS_DAMAGE_HINT: &str = "Hard hits, bad landings and rolls wear the wheels and dent the body; a worn wheel or a violent crash knocks one off, a huge one a whole axle. The truck limps on until they come back on, or press X for the pit crew (two seconds standing still; it fixes the body too). The timing board's Wheels line shows what is left before a wheel comes off, and N shows every truck's. Needs Crash damage. Not in Combat (it has its own), a classic network game or under MTM1 physics. Online rooms race by the owner's setting. From the next race";
 
-/// The Keys section headings use a separate real bold face, keeping the normal binding rows compact.
+/// Both device pages edit these same two camera behavior settings.
+fn look_back_options(ui: &mut Ui, t: &Tr, s: &mut Settings) {
+    control_heading(ui, &t.s("Camera Behavior"));
+    ui.checkbox(&mut s.momentary_cockpit_look_back, t.s("Momentary Look Back (Cockpit)"));
+    ui.add(egui::Label::new(t.s("Checked: Hold Look Back to look behind you from the cockpit; release to look forward. Unchecked: The rear view stays active until you press Look Forward.")).wrap());
+    ui.add_space(5.0);
+    ui.checkbox(&mut s.momentary_external_look_back, t.s("Momentary Look Back (External Views)"));
+    ui.add(egui::Label::new(t.s("Checked: Hold Look Back to look behind the truck in external views; release to look forward. Unchecked: The rear view stays active until you press Look Forward.")).wrap());
+    ui.add_space(5.0);
+}
+
+/// The section headings use a separate real bold face, keeping the ordinary rows compact.
 fn control_heading(ui: &mut Ui, text: &str) {
     ui.add_space(6.0);
     let size = egui::TextStyle::Body.resolve(ui.style()).size + 2.0;
@@ -1747,9 +1760,8 @@ mod tests {
         }
     }
 
-    /// Every tab and sub-tab drawn once, headless.
-    /// The dialog is never wider or taller than the window, and stays centred on it (`.options-modal`), whatever the
-    /// tab and however long its hints.
+    /// Cycle through every Options page and sub-page without changing the outer dialog.
+    /// The large shared rectangle stays centred and fits small screens, too.
     #[test]
     fn the_dialog_fits_the_window_on_every_page() {
         let mut host = Host::default();
