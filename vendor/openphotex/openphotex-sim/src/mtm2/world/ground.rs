@@ -13,7 +13,7 @@
 use crate::mtm2::collide::ramp::{ramp_height_at, SimRamp};
 use crate::mtm2::constants::{weather_grip, Mtm2Rules, MTM2_RULES};
 use crate::mtm2::math::Vec3;
-use crate::mtm2::world::surface::{terrain_surface_value, Mtm2SurfaceMap};
+use crate::mtm2::world::surface::{terrain_surface_value, GroundBoxTops, Mtm2SurfaceMap};
 use crate::mtm2::world::terrain::{
     ground_height_at, ground_normal_at, terrain_water_level_at, terrain_world_ft, Mtm2Terrain,
 };
@@ -76,6 +76,8 @@ pub struct TerrainGround {
     pub ramps: Vec<SimRamp>,
     pub rules: Mtm2Rules,
     snow: bool,
+    /// The level's ground boxes for the surface lookup (`GroundBoxTops`), None without boxes.
+    pub ground_box_tops: Option<GroundBoxTops>,
 }
 
 impl TerrainGround {
@@ -83,13 +85,19 @@ impl TerrainGround {
     pub fn snow(&self) -> bool {
         self.snow
     }
+
+    /// The level's ground boxes (`ra0`/`ra1` decoded heights, each `step_ft` over `base_ft`, `.CL0` faces, world
+    /// cells a side) for `surface`.
+    pub fn set_ground_boxes(&mut self, ra0: &[u16], ra1: &[u16], cl0: Option<&[u8]>, cells: usize, base_ft: f64, step_ft: f64) {
+        self.ground_box_tops = GroundBoxTops::new(ra0, ra1, cl0, cells, base_ft, step_ft);
+    }
 }
 
 /// The terrain-only ground. `water_level_ft` is the track's water (`terrain.water_level_ft` in the TS default).
 pub fn create_terrain_ground(
     terrain: Mtm2Terrain, surface: Option<Mtm2SurfaceMap>, weather: i32, water_level_ft: Option<f64>, rules: &Mtm2Rules,
 ) -> TerrainGround {
-    TerrainGround { terrain, surface, weather, water_level_ft, ramps: Vec::new(), rules: rules.clone(), snow: weather == 5 }
+    TerrainGround { terrain, surface, weather, water_level_ft, ramps: Vec::new(), rules: rules.clone(), snow: weather == 5, ground_box_tops: None }
 }
 
 impl Mtm2Ground for TerrainGround {
@@ -115,6 +123,7 @@ impl Mtm2Ground for TerrainGround {
                 self.snow,
                 self.rules.deep_water,
                 if self.rules.surface_at_point == Some(true) { Some(y) } else { None },
+                self.ground_box_tops.as_ref().map(|b| (b, y)),
             ),
             None => 200,
         }

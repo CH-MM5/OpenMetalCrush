@@ -425,6 +425,8 @@ pub struct Settings {
     /// 0 Rookie, 1 Intermediate, 2 Professional.
     pub difficulty: u32,
     pub laps: u32,
+    /// OMC remembers explicit race length edits by track file (minutes for Summit Rumble).
+    pub track_lengths: BTreeMap<String, u32>,
     pub weather: WeatherChoice,
     pub opponents: u32,
     pub net: NetSettings,
@@ -524,6 +526,9 @@ pub struct Settings {
     /// Mouse wheel zoom is independent of mouse look.
     pub mouse_wheel_zoom: bool,
     pub mouse_wheel_zoom_reverse: bool,
+    /// Shared keyboard/gamepad Look Back behavior for each camera group.
+    pub momentary_cockpit_look_back: bool,
+    pub momentary_external_look_back: bool,
     pub free_look_invert: bool,
     pub free_look_hold: bool,
     pub free_look_drag: bool,
@@ -659,6 +664,10 @@ pub struct Settings {
     pub evo_grass_range: u32,
     pub terrain_detail: bool,
     pub reflections: bool,
+    pub track_filter: String,
+    pub track_type: Option<String>,
+    pub track_filter_open: bool,
+    pub track_type_open: bool,
     pub show_hidden_tracks: bool,
     pub graphics: GraphicsChoice,
     pub terrain_smoothing: bool,
@@ -703,6 +712,7 @@ impl Default for Settings {
             detail_level: 2,
             difficulty: 1,
             laps: 3,
+            track_lengths: BTreeMap::new(),
             weather: WeatherChoice::Fixed(0),
             opponents: 3,
             net: NetSettings::default(),
@@ -787,6 +797,8 @@ impl Default for Settings {
             free_look: true,
             mouse_wheel_zoom: true,
             mouse_wheel_zoom_reverse: false,
+            momentary_cockpit_look_back: true,
+            momentary_external_look_back: true,
             free_look_invert: false,
             free_look_hold: false,
             free_look_drag: false,
@@ -883,6 +895,10 @@ impl Default for Settings {
             evo_grass_range: 2,
             terrain_detail: true,
             reflections: true,
+            track_filter: String::new(),
+            track_type: None,
+            track_filter_open: false,
+            track_type_open: false,
             show_hidden_tracks: true,
             graphics: GraphicsChoice::Off,
             terrain_smoothing: false,
@@ -1062,6 +1078,10 @@ impl Settings {
             return None;
         }
         Some(if self.mouse_wheel_zoom_reverse { -delta } else { delta })
+    }
+
+    pub fn track_length(&self, file: &str, race_type: &str, track_default: u32) -> u32 {
+        self.track_lengths.get(file).copied().filter(|n| (1..=99).contains(n)).unwrap_or_else(|| self.race_length(race_type, track_default))
     }
 
     /// A race's length on a track of `race_type` whose own is `track_default` (laps, or a Summit Rumble's minutes):
@@ -1342,6 +1362,32 @@ mod tests {
     }
 
     #[test]
+    fn track_lengths_survive_reload_and_leave_unedited_tracks_on_defaults() {
+        let mut s = load(json!({ "defaultCircuitLapsOn": true, "defaultCircuitLaps": 6 }));
+        s.track_lengths.insert("a.sit".into(), 2);
+        s.track_lengths.insert("b.sit".into(), 9);
+        let s = Settings::from_json(&s.to_json());
+        assert_eq!(s.track_length("a.sit", "circuit", 3), 2);
+        assert_eq!(s.track_length("b.sit", "circuit", 3), 9);
+        assert_eq!(s.track_length("c.sit", "circuit", 3), 6);
+        assert_eq!(s.track_length("d.sit", "rally", 1), 1);
+    }
+
+    #[test]
+    fn track_filters_keep_their_values_independently_of_visibility() {
+        let mut settings = load(json!({}));
+        assert!(!settings.track_filter_open && !settings.track_type_open);
+        settings.track_filter = "Mud".into();
+        settings.track_type = Some("Rally Race".into());
+        settings.track_type_open = true;
+        let restored = Settings::from_json(&settings.to_json());
+        assert_eq!(restored.track_filter, "Mud");
+        assert!(!restored.track_filter_open);
+        assert_eq!(restored.track_type.as_deref(), Some("Rally Race"));
+        assert!(restored.track_type_open);
+    }
+
+    #[test]
     fn old_saves_move_to_the_enhanced_look_and_the_hidden_tracks_once_and_drop_hidden_trucks() {
         let first = load(json!({ "look": "classic", "showHiddenTracks": false, "showHiddenTrucks": true, "laps": 5 }));
         assert_eq!(first.look, Look::Enhanced);
@@ -1445,6 +1491,17 @@ mod tests {
         assert!(load(json!({ "version": 13, "view": 1, "groundBoxGrain": true })).ground_box_grain);
         assert_eq!(d.cpr_skill, CprSkill::Rookie);
         assert!(d.free_look);
+    }
+
+    #[test]
+    fn look_back_modes_default_to_hold_and_persist_independently() {
+        let old = load(json!({ "freeLook": false }));
+        assert!(old.momentary_cockpit_look_back && old.momentary_external_look_back);
+        for (cockpit, external) in [(true, true), (true, false), (false, true), (false, false)] {
+            let settings = Settings { momentary_cockpit_look_back: cockpit, momentary_external_look_back: external, ..Default::default() };
+            let saved = Settings::from_json(&settings.to_json());
+            assert_eq!((saved.momentary_cockpit_look_back, saved.momentary_external_look_back), (cockpit, external));
+        }
     }
 
     #[test]
