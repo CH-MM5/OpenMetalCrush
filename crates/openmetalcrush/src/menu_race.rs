@@ -45,6 +45,8 @@ pub struct Built {
     pub mode: Option<(&'static omc_rules::extensions::Manifest, Option<serde_json::Value>)>,
     /// The imported mutators it runs, by name.
     pub mutators: Vec<String>,
+    /// A Hall of Fame ghost race's recorded truck model, built with the race for the ghost to draw.
+    pub ghost_model: Option<usize>,
 }
 
 /// The imported mutators the player has on, for a single race alone (race.js `mutators`).
@@ -74,6 +76,23 @@ pub(crate) fn race_time(req: &RaceRequest, hour: omc_rules::weather::TimeOfDay, 
     }
 }
 
+/// Puts the player on an exact recorded grid slot (`slot`) even when fewer entrants fill the grid: the slot's
+/// occupant, if any, takes the player's old slot so every entrant keeps its own.
+fn place_player_at_slot(seated: &mut [Entrant], slots: usize, slot: usize) {
+    if slots == 0 {
+        return;
+    }
+    let Some(me) = seated.iter().position(|e| e.player) else { return };
+    let want = slot.min(slots - 1);
+    if let Some(other) = seated.iter().enumerate().position(|(i, e)| i != me && e.slot == want) {
+        seated[other].slot = seated[me].slot;
+    }
+    seated[me].slot = want;
+}
+
+
+27 other conflicted commits exist — scope with `but resolve conflicts <branch>`.
+Resolve with `but resolve apply <path>[:<N>] --commit feat/ghost-racing --ours|--theirs` or pipe mixed content into `but resolve apply <path>:<N> --commit feat/ghost-racing`. `but resolve --ai` resolves everything at once.
 fn lap(times: &mut LoadTimes, stage: &'static str, since: &mut Instant) {
     let now = Instant::now();
     times.stages.push((stage, (now - *since).as_secs_f64() * 1e3));
@@ -126,6 +145,12 @@ pub fn build_with(
     let fallback = "BIGFOOT.TRK".to_string();
     let mut truck_files = vec![fallback.clone()];
     truck_files.extend(drivers.iter().map(|d| d.file.clone()));
+    // A Hall of Fame ghost race builds the recorded truck's model too, for the ghost.
+    if let Some(g) = &req.ghost {
+        if !truck_files.iter().any(|f| f.eq_ignore_ascii_case(&g.truck)) {
+            truck_files.push(g.truck.clone());
+        }
+    }
     let sit = track.path.clone();
     // The track's own files as its game sees them; what is not the track's (fonts, name clips) stays the install's.
     let home = omc_assets::track::scoped_view(vfs, track.scope.as_deref());
@@ -183,7 +208,12 @@ pub fn build_with(
     }
     let slots = build.sim.grid.len().max(1);
     let place = if req.spectator || req.demo { 0 } else { settings.start_place };
-    let seated: Vec<Entrant> = if req.drag.is_some() || req.net.is_some() { drivers.into_iter().filter(|e| e.slot < slots).collect() } else { seat_drivers(drivers, slots, random, place) };
+    let mut seated: Vec<Entrant> = if req.drag.is_some() || req.net.is_some() { drivers.into_iter().filter(|e| e.slot < slots).collect() } else { seat_drivers(drivers, slots, random, place) };
+    // A ghost race starts the player on the recorded human truck's own grid slot (`startSlot` in the conditions),
+    // even against a field smaller than the recording's.
+    if let Some(slot) = req.ghost.as_ref().and_then(|g| g.conditions.as_ref()).and_then(|c| c.start_slot()) {
+        place_player_at_slot(&mut seated, slots, slot);
+    }
     // Who drives each seated truck in the session (none offline).
     // A drag weekend's pass has them in the order of its own entrants, each in its lane.
     let in_lane = |e: &Entrant| req.drag.as_ref().and_then(|p| p.entrants.iter().position(|x| x.slot == e.slot)).and_then(|i| req.net.as_ref()?.entrants.get(i).cloned());
@@ -314,6 +344,7 @@ pub fn build_with(
     init.truck_scale = Some(truck_scale);
     let render_index = |file: &str| build.render.trucks.iter().position(|t| t.file.eq_ignore_ascii_case(&omc_assets::truck::truck_key(file)));
     let fallback_index = render_index(&fallback).unwrap_or(0);
+    let ghost_model = req.ghost.as_ref().map(|g| render_index(&g.truck).unwrap_or(fallback_index));
     let slot_models: Vec<usize> = by_slot.iter().take(init.trucks.len()).map(|e| render_index(&e.file).unwrap_or(fallback_index)).collect();
     let straights: Vec<Straight> = init.course.as_ref().map(|c| c.iter().map(|s| Straight { start_ft: s.start_ft, end_ft: s.end_ft }).collect()).unwrap_or_default();
     let line_straights = crate::track_scene::line_straights(init.course.as_deref());
@@ -459,7 +490,7 @@ pub fn build_with(
     let sit_text = home.read(&sit).ok().flatten().map(|b| openphotex::text::decode_latin1(&b));
     let tile_overlap = build.render.tile_overlap;
     let mode = extension.map(|e| (e, ext_race.map(|x| x.dress)));
-    Ok((race, times, Built { entrants: by_slot, player_slot, sit_text, laps: req.laps, tile_overlap, grid, net: net_seated, mode, mutators }))
+    Ok((race, times, Built { entrants: by_slot, player_slot, sit_text, laps: req.laps, tile_overlap, grid, net: net_seated, mode, mutators, ghost_model }))
 }
 
 #[cfg(test)]
@@ -494,6 +525,7 @@ mod tests {
             drag: None,
             net: None,
             game_mode: String::new(),
+            ghost: None,
         };
         let mut s = 7u64;
         let mut random = move || {
@@ -555,6 +587,7 @@ mod tests {
         let req = RaceRequest {
             track: track.into(), mode: mode.into(), laps: 2, difficulty: 1, opponents: (0..31).map(|i| own[i % own.len()].clone()).collect(), weather: Some(0), free_roam: false,
             truck: "BIGFOOT.TRK".into(), setup: None, demo: false, spectator: false, tournament: false, ai_speed: None, drag: None, net: None, game_mode: game_mode.into(),
+            ghost: None,
         };
         let mut s = 7u64;
         let mut random = move || {
@@ -576,5 +609,25 @@ mod tests {
         println!("{track} {game_mode}: closest {closest:.1} ft, {moved} moved, {:.2} ms a frame, {:?}", began.elapsed().as_secs_f64() * 1e3 / 300.0, race.session.take_extension_messages());
         assert!(closest > 9.0 && moved > 20, "{closest} {moved}");
         assert!(race.session.trucks.iter().all(|t| t.state.pos.iter().all(|v| v.is_finite())));
+    }
+
+    /// A ghost race gives the player the recorded grid slot directly, even when the field has fewer trucks than the
+    /// recording's grid had slots before it (a solo ghost race in slot 5 stays in slot 5, beside any occupant swapped out).
+    #[test]
+    fn a_ghost_race_places_the_player_on_the_recorded_grid_slot() {
+        let entrant = |name: &str, player: bool, slot: usize| Entrant { name: name.into(), file: "BIGFOOT.TRK".into(), player, slot };
+        let mut solo = vec![entrant("You", true, 0)];
+        place_player_at_slot(&mut solo, 8, 4);
+        assert_eq!(solo[0].slot, 4, "the player starts in the recording's own grid slot, not slot 0");
+        let mut field = vec![entrant("You", true, 1), entrant("A", false, 0), entrant("B", false, 4)];
+        place_player_at_slot(&mut field, 8, 4);
+        assert_eq!(field[0].slot, 4);
+        let mut slots: Vec<usize> = field.iter().map(|e| e.slot).collect();
+        slots.sort();
+        assert_eq!(slots, vec![0, 1, 4], "every entrant keeps a unique grid slot");
+        // A recording on a grid slot past the track's own slots is clamped, never out of range.
+        let mut past = vec![entrant("You", true, 0)];
+        place_player_at_slot(&mut past, 2, 9);
+        assert_eq!(past[0].slot, 1);
     }
 }

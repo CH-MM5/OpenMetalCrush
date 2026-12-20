@@ -29,56 +29,6 @@ use omc_render::{CameraInput, FrameInput, Hud, Light, MovedObject, Renderer, Tru
 use omc_rules::camera_rig::{CameraRig, CameraWorld, ViewKeys, WatchedTruck};
 use omc_rules::cameras::{course_centroid, Straight};
 use omc_rules::race_conditions::{append_conditions, parse_conditions, RaceConditions};
-use omc_rules::replay::{ring_replay, MovedBox, Playback, PlayedFrame, RecorderConfig, ReplayRecorder, TruckSnap, FRAME_SECONDS, RATES};
-── conflict 2 of 2
-<<< ours (new base)
-        // The game knows no .TR2: its replay names each such truck's .TRK (replay.js `classicTrucks`).
-        let named = if ring { classic_trucks(self.replay.clone(), &self.tr2_trucks) } else { Some(self.replay.clone()) };
-        let Some(replay) = named else {
-            let text = self.strings.tr("Not saved: Monster Truck Madness 2 cannot load a .TR2 truck that has no .TRK.");
-            self.say(text, 4.0);
-            return;
-        };
-        match save_rpl(&replay, ring) {
-||| base
-        match save_rpl(&self.replay, ring) {
->>> theirs (this commit)
-        match save_rpl_with_conditions(&self.replay, ring, self.conditions.as_ref()) {
-
-docs/CHANGELOG.md
-── conflict 1 of 1
-<<< ours (new base)
-
-||| base
-### Race look
-
-- **The 2D cockpit in weather** (`hud_art`, user report): in every weather but Clear the cockpit's dark parts (the roof,
-  the wheel, the dash) no longer turn see-through. Only the art's own cut-out colour is cut; a colour the weather's
-  light table darkens to black stays solid.
-- **Dust takes the scene's light** (Natural light, an OpenMetalCrush addition): the game's dust puffs dim in a shadow and
-  take the sun's colour at dusk, by the sky's and the sun's light and the sun's shadow cascades read at each puff
-  (`classic_effects.wgsl` `puff_light`); in the open they stay as bright as before. "Rich particles" puffs are kept from
-  the sun where the scene shades them (`particles.wgsl` `puff_sunlit`). With ray-traced sun shadows alone (no
-  cascades) the dust is not shadowed.
-
->>> theirs (this commit)
-### Race look
-
-- **The 2D cockpit in weather** (`hud_art`, user report): in every weather but Clear the cockpit's dark parts (the roof,
-  the wheel, the dash) no longer turn see-through. Only the art's own cut-out colour is cut; a colour the weather's
-  light table darkens to black stays solid.
-- **Dust takes the scene's light** (Natural light, an OpenMetalCrush addition): the game's dust puffs dim in a shadow and
-  take the sun's colour at dusk, by the sky's and the sun's light and the sun's shadow cascades read at each puff
-  (`classic_effects.wgsl` `puff_light`); in the open they stay as bright as before. "Rich particles" puffs are kept from
-  the sun where the scene shades them (`particles.wgsl` `puff_sunlit`). With ray-traced sun shadows alone (no
-  cascades) the dust is not shadowed.
-
-- **Hall of Fame replays (OMC only):** Options, Game, Save Hall of Fame replays keeps a replay of the human-driven truck
-  from every race that enters the Hall of Fame. On the Hall of Fame, pick an entry and press Enter, double-click it,
-  or click Replay to watch that run again. Off by default; replays are removed when their entry leaves its board.
-  Saved replays keep a trailing `OpenMTM2 conditions` block (ignored by classic MTM2 and Community Patch 3) with the
-  resolved physics model, shared race rules, start position, helicopter settings, wheel repair time and driving
-  options, so a replay reloaded later has its race conditions. Replays saved before this block still load.
 use omc_rules::replay::{classic_trucks, ring_replay, MovedBox, Playback, PlayedFrame, RecorderConfig, ReplayRecorder, TruckSnap, FRAME_SECONDS, RATES};
 
 use omc_rules::replay_gates::{Gate, Passed, ReplayGates};
