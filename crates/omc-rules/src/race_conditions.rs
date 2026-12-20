@@ -68,6 +68,16 @@ impl RaceConditions {
         self.rules.get("heliResponse").and_then(Value::as_str).and_then(HeliResponse::parse)
     }
 
+    /// The recorded 0-based grid slot, when the conditions came from a race that saved one.
+    pub fn start_slot(&self) -> Option<usize> {
+        self.rules.get("startSlot").and_then(Value::as_u64).map(|slot| slot as usize)
+    }
+
+    /// The recorded race difficulty, when the conditions have one.
+    pub fn difficulty(&self) -> Option<u32> {
+        self.rules.get("difficulty").and_then(Value::as_u64).map(|d| d as u32)
+    }
+
     /// The start position to use when racing again: the recorded grid slot (as a 1-based Start position) when there
     /// was one, else the stored Start position option.
     pub fn effective_start_place(&self) -> u32 {
@@ -148,7 +158,7 @@ mod tests {
     fn replay() -> MtmReplay {
         MtmReplay {
             level: "tpark.sit".into(), weather: 0.0, detail_level: 2.0, vehicles: vec![], objects: vec![],
-            records: vec![], samples: None, crush: None, penalties: None,
+            records: vec![], samples: None, crush: None, penalties: None, parts: None,
         }
     }
 

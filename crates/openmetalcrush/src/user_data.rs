@@ -9,7 +9,7 @@ use omc_rules::catalog::Catalog;
 use omc_rules::hall_of_fame::{empty_hall, normalize_hall, replay_keys, Hall};
 use omc_rules::profile::{normalize_profiles, Profiles};
 use omc_rules::tournament::{tournament_from_trn, trn_of, Tournament, MAX_TOURNAMENTS};
-use omc_ui::bitmap::context::TournamentRun;
+use omc_ui::bitmap::context::{HallReplayInfo, TournamentRun};
 use omc_rules::race_conditions::RaceConditions;
 use openphotex::mtm::replay::MtmReplay;
 use openphotex::mtm::trn::{MtmTrn, MtmTrnEvent};
@@ -139,8 +139,76 @@ impl UserData {
         self.read_hall_replay_file(id).map(|(replay, _)| replay)
     }
 
-    /// Delete saved Hall of Fame replays no entry references any more (an entry pushed off its board, a failed
-    /// save). Files that are not `.rpl` replays are left alone.
+    /// The keys of the Hall of Fame replay files currently present in the player's data.
+    pub fn hall_replay_keys(&self) -> std::collections::BTreeSet<String> {
+        let mut out = std::collections::BTreeSet::new();
+        let Ok(entries) = std::fs::read_dir(self.dir.join("hall-replays")) else { return out };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.extension().is_none_or(|e| !e.eq_ignore_ascii_case("rpl")) {
+                continue;
+            }
+            let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else { continue };
+            let ok = !stem.is_empty() && stem.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_');
+            if ok {
+                out.insert(stem.to_string());
+            }
+        }
+        out
+    }
+
+    /// Read a saved Hall of Fame replay's header weather and trailing conditions (physics, difficulty) without
+    /// parsing its records: what the Hall of Fame shows before a race against it. `None` when the file is missing or
+    /// is not a replay.
+    pub fn hall_replay_info(&self, id: &str) -> Option<HallReplayInfo> {
+        use std::io::{Read, Seek, SeekFrom};
+        let path = self.replay_path(id)?;
+        let mut file = std::fs::File::open(&path).ok()?;
+        let len = file.metadata().ok()?.len();
+        // The header's first lines: demoLevel, the level, weather, its number.
+        let head_len = len.min(1024) as usize;
+        let mut head = vec![0u8; head_len];
+        file.read_exact(&mut head).ok()?;
+        let head_text = openphotex::text::decode_latin1(&head);
+        let mut lines = head_text.lines().map(|l| l.trim_end_matches('\r').trim());
+        if lines.next()? != "demoLevel" {
+            return None;
+        }
+        let _level = lines.next()?;
+        if lines.next()? != "weather" {
+            return None;
+        }
+        let weather = lines.next()?.parse::<f64>().ok()?.max(0.0) as u32;
+        // The conditions block is trailing: reading the last 64 KiB is plenty for its heading and JSON.
+        let tail_len = len.min(64 * 1024);
+        let mut tail = vec![0u8; tail_len as usize];
+        file.seek(SeekFrom::Start(len - tail_len)).ok()?;
+        file.read_exact(&mut tail).ok()?;
+        let tail_text = openphotex::text::decode_latin1(&tail);
+        let condition = tail_text
+            .find(omc_rules::race_conditions::CONDITIONS_HEADING)
+            .filter(|&at| at == 0 || tail_text.as_bytes().get(at - 1) == Some(&b'\n'))
+            .and_then(|at| omc_rules::race_conditions::parse_conditions(&tail_text[at..]));
+        Some(HallReplayInfo {
+            weather,
+            physics: condition.as_ref().and_then(|c| c.physics()),
+            difficulty: condition.as_ref().and_then(|c| c.difficulty()),
+        })
+    }
+
+    /// Every present Hall of Fame replay's settings, by replay key (unreadable files are left out).
+    pub fn hall_replay_infos(&self) -> std::collections::BTreeMap<String, HallReplayInfo> {
+        let mut out = std::collections::BTreeMap::new();
+        for id in self.hall_replay_keys() {
+            if let Some(info) = self.hall_replay_info(&id) {
+                out.insert(id, info);
+            }
+        }
+        out
+    }
+
+    /// Delete saved Hall of Fame replays no entry references any more (a removed entry, a failed save). Files that
+    /// are not `.rpl` replays are left alone.
     pub fn prune_hall_replays(&self, hall: &Hall) {
         let keys = replay_keys(hall);
         let dir = self.dir.join("hall-replays");
@@ -187,7 +255,7 @@ mod tests {
     fn hall_replays_round_trip_and_stale_ones_are_pruned() {
         let dir = scratch("hall-replays");
         let u = UserData::new(&dir);
-        let replay = MtmReplay { level: "tpark.sit".into(), weather: 0.0, detail_level: 2.0, vehicles: vec![], objects: vec![], records: vec![], samples: None, crush: None, penalties: None };
+        let replay = MtmReplay { level: "tpark.sit".into(), weather: 0.0, detail_level: 2.0, vehicles: vec![], objects: vec![], records: vec![], samples: None, crush: None, penalties: None, parts: None };
         u.write_hall_replay("abc-1", &replay).unwrap();
         assert_eq!(u.read_hall_replay("abc-1").unwrap().level, "tpark.sit");
         let conditions = RaceConditions::from_settings(
@@ -203,6 +271,11 @@ mod tests {
         u.write_hall_replay_with_conditions("abc-2", &replay, Some(&conditions)).unwrap();
         let (_, back) = u.read_hall_replay_file("abc-2").unwrap();
         assert_eq!(back, Some(conditions));
+        let info = u.hall_replay_info("abc-2").unwrap();
+        assert_eq!((info.weather, info.physics, info.difficulty), (0, Some(omc_rules::settings::Physics::Cp4), Some(2)));
+        assert_eq!(u.hall_replay_info("abc-1").map(|i| i.physics), Some(None), "an older replay has no conditions block");
+        assert!(u.hall_replay_info("missing").is_none());
+        assert_eq!(u.hall_replay_infos().keys().cloned().collect::<Vec<_>>(), vec!["abc-1".to_string(), "abc-2".to_string()]);
         assert!(u.write_hall_replay("../bad", &replay).is_err());
         assert!(u.read_hall_replay("missing").is_err());
         let note = dir.join("userdata").join("hall-replays").join("keep.txt");

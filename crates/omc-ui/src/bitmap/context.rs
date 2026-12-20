@@ -13,7 +13,10 @@ use omc_rules::strings::Strings;
 use omc_rules::drag_weekend::{DragPass, DragWeekend};
 use omc_rules::tournament::{Run, Tournament};
 use omc_rules::winners::ResultRow;
+use omc_rules::race_conditions::RaceConditions;
+use omc_rules::settings::Physics;
 use serde_json::Value;
+use std::collections::BTreeMap;
 
 /// The install's menu art, read through the mounted archives (cached by the app).
 pub trait Art {
@@ -37,6 +40,10 @@ pub struct GameData {
     pub settings: Settings,
     pub profiles: Profiles,
     pub hall: Hall,
+    /// The Hall of Fame replay files present in the player's data (`userdata/hall-replays`), with the main race
+    /// settings read from each file's header and conditions block. Entries without their file here cannot be watched
+    /// or raced against.
+    pub hall_replays: BTreeMap<String, HallReplayInfo>,
     /// The player's own tournaments (`tournaments`), as their `.TRN` plus a description.
     pub own_tournaments: Vec<Tournament>,
     /// The stock ones, the mounted `TOURNEY\*.TRN`.
@@ -85,6 +92,42 @@ impl GameData {
     pub fn extra_bool(&self, key: &str) -> bool {
         self.settings.extra.get(key).and_then(Value::as_bool).unwrap_or(false)
     }
+
+    /// Whether a Hall of Fame entry's saved replay file is present.
+    pub fn has_hall_replay(&self, id: &str) -> bool {
+        self.hall_replays.contains_key(id)
+    }
+
+    /// The main race settings read from a saved Hall of Fame replay file.
+    pub fn hall_replay_info(&self, id: &str) -> Option<&HallReplayInfo> {
+        self.hall_replays.get(id)
+    }
+
+    /// Whether any saved Hall of Fame entry on this track has its replay file present, so it can be raced against
+    /// as a ghost.
+    pub fn track_has_hall_replay(&self, track: &str) -> bool {
+        self.hall.entries.iter().any(|e| e.track.eq_ignore_ascii_case(track) && e.replay.as_deref().is_some_and(|id| self.hall_replays.contains_key(id)))
+    }
+}
+
+/// The main race settings from a saved Hall of Fame replay file, shown on the Hall of Fame page before a ghost race.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct HallReplayInfo {
+    /// The weather in the replay header (index into `WEATHER_NAMES`).
+    pub weather: u32,
+    /// The resolved physics model in the trailing conditions block, when the file has one.
+    pub physics: Option<Physics>,
+    /// The recorded race difficulty in the conditions block, when present.
+    pub difficulty: Option<u32>,
+}
+
+/// A saved Hall of Fame recording to race against as a see-through ghost: its replay key, the recorded truck's
+/// file (built with the race so the ghost has a model), and the race conditions the recording carries.
+#[derive(Debug, Clone, PartialEq)]
+pub struct GhostRaceParams {
+    pub replay_id: String,
+    pub truck: String,
+    pub conditions: Option<RaceConditions>,
 }
 
 /// What the Races screen chose (`setRaceConfig`): the bar's GO starts it from any screen.
@@ -129,6 +172,8 @@ pub struct RaceRequest {
     pub net: Option<NetRaceParams>,
     /// The extension mode it plays (`params.gameMode`, game/extensions), empty for the track's own race.
     pub game_mode: String,
+    /// A Hall of Fame recording to race against as a ghost (OMC only).
+    pub ghost: Option<GhostRaceParams>,
 }
 
 /// A network race's part of the race's params (`params.net`): the session's entrants and seating, the host, how remote
@@ -212,6 +257,8 @@ pub enum MenuAction {
     InstantReplay,
     /// The Hall of Fame's saved replay of an entry's human-driven truck, by its replay key (`omc_rules::hall_of_fame::replay_id`).
     HallReplay(String),
+    /// Race against a saved Hall of Fame recording as a ghost, by its replay key.
+    HallRace(String),
     /// Fly-by on a track, in a weather (`None`: Random).
     FlyBy { track: String, weather: Option<u32> },
     /// A message for the player (`showAlert`).

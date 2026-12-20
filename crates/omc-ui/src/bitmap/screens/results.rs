@@ -255,7 +255,7 @@ impl Screen for Results {
         let player_row = sorted.iter().position(|r| r.player);
         if out.art {
             let mut icon = |k: usize| ctx.art.ui_image(&format!("RESULT{}", sorted[k].place));
-            ui.list_rows(FontKind::Px(12), "results.table", table, &cells, &COLS[..6], player_row, true, self.reveal_player, Some(&mut icon));
+            ui.list_rows(FontKind::Px(12), "results.table", table, &cells, &COLS[..6], player_row, true, self.reveal_player, Some(&mut icon), &[]);
             self.reveal_player = false;
         } else {
             ui.list_in(FontKind::Px(10), "results.table", table, &cells, &COLS[..6], player_row, true);
@@ -336,7 +336,7 @@ mod tests {
         let req = crate::bitmap::context::RaceRequest {
             track: "TPARK.SIT".into(), mode: "circuit".into(), laps: 1, difficulty: 1, opponents: Vec::new(), weather: Some(0),
             free_roam: false, truck: "BIGFOOT.TRK".into(), setup: None, demo: false, spectator: false, tournament: false,
-            ai_speed: None, drag: None, net: None, game_mode: String::new(),
+            ai_speed: None, drag: None, net: None, game_mode: String::new(), ghost: None,
         };
         let results = RaceResults {
             request: req,
@@ -365,7 +365,7 @@ mod tests {
         let req = crate::bitmap::context::RaceRequest {
             track: "TPARK.SIT".into(), mode: "circuit".into(), laps: 1, difficulty: 1, opponents: Vec::new(), weather: Some(0),
             free_roam: false, truck: "BIGFOOT.TRK".into(), setup: None, demo: false, spectator: false, tournament: false,
-            ai_speed: None, drag: None, net: None, game_mode: String::new(),
+            ai_speed: None, drag: None, net: None, game_mode: String::new(), ghost: None,
         };
         let results = RaceResults {
             request: req,

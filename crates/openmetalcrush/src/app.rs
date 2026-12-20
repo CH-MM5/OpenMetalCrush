@@ -270,6 +270,8 @@ pub struct App {
     pane_lasers: crate::vr_pane::PaneLasers,
     /// Whether the race's pane was up last frame: the lasers are armed when it comes up (`PaneLasers::arm`).
     pane_was_up: bool,
+    /// A Hall of Fame recording raced against live as a see-through ghost (OMC only).
+    ghost: Option<crate::ghost_race::LiveGhost>,
     /// The settings the race reads (`race_settings`), fixed at its start as race.js reads them at mount.
     pad_settings: crate::race_settings::PadSettings,
     /// The pause menu, the console's desk, GOLD, the free camera and the GOLD prompt.
@@ -450,6 +452,7 @@ impl App {
             kept_load: None,
             pane_lasers: crate::vr_pane::PaneLasers::default(),
             pane_was_up: false,
+            ghost: None,
             pad_settings: crate::race_settings::PadSettings::of(&omc_rules::settings::Settings::default()),
             pause_menu: Default::default(),
             pause_pad: Default::default(),
@@ -1150,6 +1153,11 @@ impl App {
         (settings, visuals)
     }
 
+    /// A Hall of Fame ghost race's recording, with its truck's model index among the race's built trucks and name.
+    pub(crate) fn set_ghost(&mut self, replay: &openphotex::mtm::replay::MtmReplay, model: usize, world_ft: f64, truck_name: String) {
+        self.ghost = Some(crate::ghost_race::LiveGhost::new(replay, model, world_ft).with_truck_name(truck_name));
+    }
+
     /// The race's track and what it draws besides onto the GPU, on a thread of the renderer's (`Renderer::begin_race_load`)
     /// while the window that is already open (the menus', `screens`) goes on drawing its loading board; `attach` starts
     /// the race once it is in. The settings are the race's: the graphics Auto picks and a stored preset's switches are
@@ -1197,9 +1205,11 @@ impl App {
         let extension = {
             let dress = self.mode.as_ref().and_then(|m| m.dress.clone()).or(race.mode_dress.clone());
             let time_attack = self.mode.as_ref().is_some_and(|m| m.manifest.id == "time-attack");
+            // The ghost pipeline serves Time Attack's best lap and a Hall of Fame ghost race's recorded run.
+            let ghost = time_attack || self.ghost.is_some();
             // Wheels damage draws its loose wheels and stubs as Combat does (`{ looseWheels: !!looseWheels }`).
             let loose_wheels = race.session.mutator().is_some();
-            let (scene, needs) = crate::race_scene::RaceScene::new(dress.as_ref(), loose_wheels, time_attack);
+            let (scene, needs) = crate::race_scene::RaceScene::new(dress.as_ref(), loose_wheels, ghost);
             self.race_scene = scene;
             needs
         };
@@ -2350,6 +2360,18 @@ impl App {
         let size = run.renderer.size();
         let strings = self.shell.strings();
         let tr = |s: &str| strings.tr(s);
+        // The ghost truck: a Hall of Fame race's recorded run on the session clock, else Time Attack's best lap.
+        let ghost = if let Some(g) = self.ghost.as_ref() {
+            g.frame(frame.time).map(|f| (g.model(), f))
+        } else {
+            let lap_time = frame.race.as_ref().and_then(|r| r.trucks.first()).map(|t| t.lap_time).unwrap_or(0.0);
+            self.mode.as_ref().and_then(|m| m.ghost_pose(lap_time)).map(|g| (self.slot_models.first().copied().unwrap_or(0), g))
+        };
+        let map_ghost = if let Some(g) = self.ghost.as_ref() {
+            ghost.map(|(_, f)| g.map_ghost(f, self.names.first().map(String::as_str).unwrap_or("")))
+        } else {
+            None
+        };
         let mut hud = self.race_hud.build(&HudState {
             race,
             results: frame.results.as_ref(),
@@ -2388,6 +2410,7 @@ impl App {
             zoom_readout: if self.paused { None } else { self.zoom_readout.visible(self.launched.elapsed().as_secs_f64()) },
             cockpit3d: looks.cockpit3d,
             mirror: looks.hud_mirror,
+            map_ghost: if fly_by { None } else { map_ghost },
         });
         if let (Some(preview), Some(player)) = (&frame.heli_preview, shown.first()) {
             use crate::sim_thread::HeliPreview;
@@ -2409,8 +2432,6 @@ impl App {
                 Some(g) => g.ground_at(x, z),
                 None => terrain.map(|t| terrain_height_at(t, x, z)).unwrap_or(0.0),
             };
-            let lap_time = frame.race.as_ref().and_then(|r| r.trucks.first()).map(|t| t.lap_time).unwrap_or(0.0);
-            let ghost = self.mode.as_ref().and_then(|m| m.ghost_pose(lap_time)).map(|g| (self.slot_models.first().copied().unwrap_or(0), g));
             let sf = crate::race_scene::SceneFrame {
                 state: frame.race.as_ref().and_then(|r| r.extension.as_ref()),
                 wheels: frame.wheels.as_ref(),
