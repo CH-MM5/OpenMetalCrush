@@ -382,6 +382,13 @@ pub fn track_race(vfs: &PodSet, mut t: TrackRace, mut times: LoadTimes) -> Resul
     let world_ft = session.world.world_ft;
     let names: Vec<String> = names;
     let entrants: Vec<(String, String)> = slot_models.iter().zip(&names).map(|(&m, n)| (build.render.trucks.get(m).map(|t| t.file.clone()).unwrap_or_default(), n.clone())).collect();
+    let (replay_slot_models, replay_truck_names) = match replay_file.as_ref() {
+        Some(r) => {
+            let (models, names) = replay_trucks(&r.vehicles, &build.render.trucks, fallback_index.unwrap_or(0));
+            (Some(models), Some(names))
+        }
+        None => (None, None),
+    };
     let mut sound = crate::race_audio::prepare(vfs, &build, &sit, weather, &entrants, world_ft);
     let mut effects = crate::race_effects::prepare(vfs, &build, t.effects);
     // For "Evo particles" (race.js `createEvoParticles`: `/^EVO/.test(build.game)`, leaves on `/^AUTUMN/i`).
@@ -390,11 +397,16 @@ pub fn track_race(vfs: &PodSet, mut t: TrackRace, mut times: LoadTimes) -> Resul
     sound.install = t.install.clone();
     let mut replay = crate::replay::race_replay(&sit, weather, entrants, &build.replay, &build.sim.checkpoints);
     replay.file = replay_file.map(|r| crate::replay::ReplayFile {
-        slot_models: r.vehicles.iter().map(|v| render_index(&omc_assets::truck::truck_key(&v.truck)).or(fallback_index).unwrap_or(0)).collect(),
+        slot_models: replay_slot_models.unwrap_or_default(),
         names: r.vehicles.iter().map(|v| v.driver.clone()).collect(),
         replay: r,
         extension: None,
         surface_boxes: replay_surfaces,
+    });
+    // A replay-only race's HUD names its vehicles (replay.js `truckTitle(replay.vehicles[i].truck)`), not the SIT
+    // grid's trucks: the replay screen reads them for the Truck list and name tags (app.rs `open_replay`).
+    let hud_truck_names = replay_truck_names.unwrap_or_else(|| {
+        slot_models.iter().map(|&m| build.render.trucks.get(m).map(|t| t.name.clone()).unwrap_or_default()).collect()
     });
     let name = build.render.track_name.clone().or(build.render.title.clone()).unwrap_or_else(|| sit.clone());
     let hud = crate::race_hud::HudRace::new(
@@ -402,7 +414,7 @@ pub fn track_race(vfs: &PodSet, mut t: TrackRace, mut times: LoadTimes) -> Resul
         &hud_course,
         &build.sim.checkpoints,
         build.sim.course_open,
-        slot_models.iter().map(|&m| build.render.trucks.get(m).map(|t| t.name.clone()).unwrap_or_default()).collect(),
+        hud_truck_names,
         world_ft,
     );
     Ok((
@@ -445,6 +457,26 @@ pub fn track_race(vfs: &PodSet, mut t: TrackRace, mut times: LoadTimes) -> Resul
     ))
 }
 
+/// A replay's vehicle models and their catalogue names, in the replay's own vehicle order (replay.js `truckTitle`):
+/// the replay-only race's HUD uses the names, while the models are matched by truck file among the built ones, not by
+/// the SIT grid slot.
+fn replay_trucks(
+    vehicles: &[openphotex::mtm::replay::MtmReplayVehicle],
+    trucks: &[omc_assets::render_data::TruckRender],
+    fallback_index: usize,
+) -> (Vec<usize>, Vec<String>) {
+    vehicles
+        .iter()
+        .map(|v| {
+            let key = omc_assets::truck::truck_key(&v.truck);
+            match trucks.iter().position(|t| t.file.eq_ignore_ascii_case(&key)) {
+                Some(i) => (i, trucks[i].name.clone()),
+                None => (fallback_index, String::new()),
+            }
+        })
+        .unzip()
+}
+
 /// OMC only (OpenMTM2 says nothing: docs/OPENMTM2_BUGS.md): the race's trucks built without some of the files they
 /// name (`TruckRender::missing`), each logged and returned for the race's notice the first time in a run.
 pub fn truck_notices(trucks: &[omc_assets::render_data::TruckRender]) -> Vec<String> {
@@ -478,6 +510,26 @@ mod tests {
         assert_eq!(super::sit_path("TPARK"), "WORLD\\TPARK.SIT");
         assert_eq!(super::sit_path("TPARK.SIT"), "WORLD\\TPARK.SIT");
         assert_eq!(super::sit_path("WORLD/CHICAGO.SI3"), "WORLD\\CHICAGO.SI3");
+    }
+
+    #[test]
+    fn replay_truck_titles_follow_the_replays_vehicles_not_the_sit_grid() {
+        use omc_assets::render_data::TruckRender;
+        use openphotex::mtm::replay::MtmReplayVehicle;
+        let trucks = vec![
+            TruckRender { file: "BIGFOOT.TRK".into(), name: "Big Foot".into(), ..Default::default() },
+            TruckRender { file: "CRUSHER.TRK".into(), name: "Carolina Crusher".into(), ..Default::default() },
+            TruckRender { file: "BEARFOOT.TRK".into(), name: "Bear Foot".into(), ..Default::default() },
+        ];
+        let vehicles = vec![
+            MtmReplayVehicle { truck: "BIGFOOT.TRK".into(), driver: "You".into() },
+            MtmReplayVehicle { truck: "BEARFOOT.TRK".into(), driver: "Mark".into() },
+            MtmReplayVehicle { truck: "CRUSHER.TRK".into(), driver: "Rich".into() },
+            MtmReplayVehicle { truck: "GONE.TRK".into(), driver: "Ghost".into() },
+        ];
+        let (models, titles) = super::replay_trucks(&vehicles, &trucks, 0);
+        assert_eq!(models, vec![0, 2, 1, 0]);
+        assert_eq!(titles, vec!["Big Foot", "Bear Foot", "Carolina Crusher", ""]);
     }
 }
 
