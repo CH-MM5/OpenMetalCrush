@@ -273,7 +273,19 @@ fn cockpit(vfs: &PodSet, weather: i32, sit: Option<&str>) -> Option<CockpitArt> 
                 // The game's loader reads the .ACT's bytes as they are; with none, the fallback stands in.
                 let own_bytes = own.as_deref().and_then(|b| b.get(..768)).unwrap_or(&palette);
                 let px = omc_rules::hud::cockpit::shade_indices(&omc_rules::hud::cockpit::to_race_palette(&raw[..w * h], own_bytes, &colours.lookup), Some(shade));
-                decode_indexed_image(&px, &colours.palette, w, h, true).ok()?
+                // The cutout is index 0 (an own colour that is black, kept 0 through the lookup and the light table),
+                // not whatever the light table darkens to black: cutting by colour here made the art's dark parts see-through
+                // in every weather but Clear (user, 2026-12-20).
+                let mut img = decode_indexed_image(&px, &colours.palette, w, h, false).ok()?;
+                for (i, &p) in px.iter().enumerate() {
+                    let o = i * 4;
+                    if p == 0 {
+                        img.rgba[o..o + 4].fill(0);
+                    } else {
+                        img.rgba[o + 3] = 255;
+                    }
+                }
+                img
             }
             None => decode_indexed_image(&raw[..w * h], &palette, w, h, true).ok()?,
         };
