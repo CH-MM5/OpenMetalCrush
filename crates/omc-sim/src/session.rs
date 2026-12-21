@@ -378,48 +378,54 @@ const BURIED_UP_FT: f64 = 40.0;
 /// How far round a course point the meshes must lie over the terrain for it to count as inside the ground, feet.
 const COVER_RADIUS_FT: f64 = 48.0;
 
-/// A truck's ground in the air on meshes (`heliGround`): the drivable surface under the course height the helicopter
-/// carries it to or under the truck itself, whichever is higher (`carried`, its height as the step starts), else the
-/// session's ground. The wheels never see it.
+/// A truck's ground in the air (`heliGround`): on meshes the drivable surface under the course height the helicopter
+/// carries it to or under the truck itself, whichever is higher (`carried`, its height as the step starts), and on
+/// ground boxes their top, whichever is higher, else the session's ground. The wheels never see it.
 struct HeliGround<'a> {
-    base: &'a Ground,
-    meshes: &'a MeshGround,
+    world: &'a World,
     reference: f64,
     carried: f64,
 }
 
 impl Mtm2Ground for HeliGround<'_> {
     fn height(&self, x: f64, z: f64) -> f64 {
-        let base = self.base;
-        let from = if self.carried.is_finite() { self.reference.max(self.carried) } else { self.reference };
-        self.meshes.surface_below(x, from + SURFACE_ABOVE_FT, z, 400.0, None, |x, z| base.height(x, z)).unwrap_or_else(|| base.height(x, z))
+        let w = self.world;
+        let base = w.ground.height(x, z);
+        let surface = match &w.tri_meshes {
+            Some(meshes) => {
+                let from = if self.carried.is_finite() { self.reference.max(self.carried) } else { self.reference };
+                meshes.surface_below(x, from + SURFACE_ABOVE_FT, z, 400.0, None, |x, z| w.ground.height(x, z)).unwrap_or(base)
+            }
+            None => base,
+        };
+        w.heli_ground_height(x, z, surface)
     }
     fn normal(&self, x: f64, z: f64, out: &mut [f64; 3]) {
-        self.base.normal(x, z, out)
+        self.world.ground.normal(x, z, out)
     }
     fn surface(&self, x: f64, y: f64, z: f64) -> i32 {
-        self.base.surface(x, y, z)
+        self.world.ground.surface(x, y, z)
     }
     fn tire_surface(&self, x: f64, y: f64, z: f64) -> Option<i32> {
-        self.base.tire_surface(x, y, z)
+        self.world.ground.tire_surface(x, y, z)
     }
     fn water_level_ft(&self) -> Option<f64> {
-        self.base.water_level_ft()
+        self.world.ground.water_level_ft()
     }
     fn water_level_at(&self, x: f64, z: f64) -> Option<f64> {
-        self.base.water_level_at(x, z)
+        self.world.ground.water_level_at(x, z)
     }
     fn weather(&self) -> i32 {
-        self.base.weather()
+        self.world.ground.weather()
     }
     fn ramps(&self) -> &[SimRamp] {
-        self.base.ramps()
+        self.world.ground.ramps()
     }
     fn rules(&self) -> Option<&Mtm2Rules> {
-        self.base.rules()
+        self.world.ground.rules()
     }
     fn world_ft(&self) -> Option<f64> {
-        self.base.world_ft()
+        self.world.ground.world_ft()
     }
 }
 
@@ -1184,6 +1190,43 @@ pub struct World {
 impl World {
     pub fn wrap_delta(&self, d: f64) -> f64 {
         wrap_delta(d, self.world_ft)
+    }
+
+    /// The top of the ground box (`.RA0`/`.RA1`) at (x, z), or None when the cell has none. The game's cell and edge
+    /// rules match `ground_box_height_at`, without its requirement that the box's bottom lie below a point: the
+    /// helicopter sets a truck down on top of a ground box even when it is a deck over the terrain.
+    fn ground_box_top(&self, x: f64, z: f64) -> Option<f64> {
+        let (ra0, ra1) = self.ra.as_ref()?;
+        let n = self.world_cells;
+        let m = (n - 1) as i32;
+        let (xi, zi) = (to_int32(x * 256.0), to_int32(z * 256.0));
+        let (mut col, mut row) = ((xi >> 13) & m, (zi >> 13) & m);
+        let at = |r: i32, c: i32| f64::from(ra1[r as usize * n + c as usize]);
+        if col.wrapping_shl(13) == xi {
+            let west = (col - 1) & m;
+            if at(row, col) < at(row, west) {
+                col = west;
+            }
+        }
+        if row.wrapping_shl(13) == zi {
+            let north = (row - 1) & m;
+            if at(row, col) < at(north, col) {
+                row = north;
+            }
+        }
+        let k = row as usize * n + col as usize;
+        (ra0[k] != ra1[k]).then(|| self.ground_box_base_ft + f64::from(ra1[k]) * self.ground_box_step_ft)
+    }
+
+    /// The ground the helicopter flies over: `base` (terrain or mesh surface) raised to the top of a ground box at
+    /// (x, z) when one is there and higher.
+    fn heli_ground_height(&self, x: f64, z: f64, base: f64) -> f64 {
+        self.ground_box_top(x, z).map_or(base, |top| base.max(top))
+    }
+
+    /// Whether the helicopter's flight ground differs from the session's ground (meshes or ground boxes).
+    fn has_heli_ground(&self) -> bool {
+        self.tri_meshes.is_some() || self.ra.is_some()
     }
 
     /// The ground the autopilot and its course read (game/course-ground.js): on a track built of meshes the drivable
@@ -4575,14 +4618,15 @@ impl Session {
         let w = &self.world;
         let t = &mut self.trucks[i];
         let reference = heli_reference(t);
-        if let Some(m) = &w.tri_meshes {
+        let heli_active = w.has_heli_ground();
+        if heli_active {
             let flying = t.state.heli_timer > 0.0;
             // A lift just begun (`lift_off`) set its hover over the session's ground, the bare terrain under the
-            // meshes: from now on it is carried over the helicopter's (`HeliGround`), so the hover is made over that,
-            // and a truck inside or under the ground there is set over it (`lift_off`'s own rule for a truck under its
-            // ground). OMC, user 2026-12-18.
+            // meshes and ground boxes: from now on it is carried over the helicopter's (`HeliGround`), so the hover is
+            // made over that, and a truck inside or under the ground there is set over it (`lift_off`'s own rule for a
+            // truck under its ground). OMC, user 2026-12-18.
             if flying && !t.on_heli_ground && t.state.hover > 0.0 {
-                let heli = HeliGround { base: &w.ground, meshes: m, reference, carried: t.state.pos[1] };
+                let heli = HeliGround { world: w, reference, carried: t.state.pos[1] };
                 let hover = t.state.pos[1] - heli.height(t.state.pos[0], t.state.pos[2]);
                 t.state.hover = if hover < 0.0 { truck_radius(&t.params) * 2.0 } else { hover };
             }
@@ -4592,12 +4636,12 @@ impl Session {
         let limit = std::cell::Cell::new(t.state.pos[1] - drop);
         let below = || limit.get();
         let (heli, view);
-        let base: &dyn Mtm2Ground = match (&w.tri_meshes, t.on_heli_ground, w.ground.evo_mesh()) {
-            (Some(m), true, _) => {
-                heli = HeliGround { base: &w.ground, meshes: m, reference, carried: t.state.pos[1] };
+        let base: &dyn Mtm2Ground = match (t.on_heli_ground, w.ground.evo_mesh()) {
+            (true, _) if heli_active => {
+                heli = HeliGround { world: w, reference, carried: t.state.pos[1] };
                 &heli
             }
-            (_, _, Some(mesh)) => {
+            (_, Some(mesh)) => {
                 view = mesh.below(&below);
                 &view
             }
@@ -4679,14 +4723,14 @@ impl Session {
         let t = &mut self.trucks[i];
         let reference = heli_reference(t);
         let heli;
-        let base: &dyn Mtm2Ground = match (&w.tri_meshes, t.on_heli_ground, w.ground.evo_mesh()) {
-            (Some(m), true, _) => {
-                heli = HeliGround { base: &w.ground, meshes: m, reference, carried: t.state.pos[1] };
+        let base: &dyn Mtm2Ground = match (t.on_heli_ground, w.ground.evo_mesh()) {
+            (true, _) if w.has_heli_ground() => {
+                heli = HeliGround { world: w, reference, carried: t.state.pos[1] };
                 &heli
             }
             // On 4x4 Evolution's mesh ground the post-step reads the meshes probe by probe (`post_step_below`), the ground
             // that hides a lost wheel laid over each reading.
-            (_, _, Some(mesh)) => {
+            (_, Some(mesh)) => {
                 post_step_below(&mut t.state, &t.params, mesh, dt, lost.as_ref());
                 return;
             }

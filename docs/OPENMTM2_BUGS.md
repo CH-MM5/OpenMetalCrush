@@ -745,6 +745,18 @@ keeps the art's places wherever the art has the control.
   40 ms step passing through a face (not fixed). Player drops at 130 course spots: 4 inside the ground before, none
   after. Fixed the same way in OpenMTM2 (`sim-worker.js`).
 
+### Computer trucks are set down below ground boxes by the helicopter
+
+- **OpenMTM2:** `src/worker/sim-worker.js`: `heliGround` (the computer trucks' lift) is made only on tracks of
+  meshes, and the flight ground otherwise reads the bare terrain, not the `.RA0`/`.RA1` ground boxes.
+- **What happens:** on a track whose course crosses ground boxes raised over the terrain (Montana's 148 to 150 ft
+  slabs over 128 ft terrain), the helicopter targets a segment start or arc entry on a box but descends to the terrain
+  height there. The computer truck is dropped below the box top and wedged in it, and is lifted again and again.
+- **OMC (fixed, 2026-12-21):** `session.rs`: `HeliGround` includes the top of the ground box under `(x, z)` when it is
+  higher than the terrain or mesh surface, and is used whenever the track has ground boxes as well as meshes. Fixed
+  the same way in OpenMTM2 (`sim-worker.js` `heliGround` and `groundBoxTop`). Tests:
+  `crates/omc-sim/tests/heli_ground_boxes.rs` and OpenMTM2's `tests/heli-rescue.test.mjs`.
+
 ### The sky and the backdrop show through Foggy with the fog as a volume
 
 - **OpenMTM2:** `src/render/weather-scene.js`: `skyShown` drew the sky in every weather when the fog is a volume, and
