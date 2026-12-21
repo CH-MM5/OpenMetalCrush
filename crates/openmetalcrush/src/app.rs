@@ -142,6 +142,8 @@ pub struct App {
     keyboard: KeyboardInput,
     /// The pad's buttons last frame, and the keys its race buttons hold down (`pad_race_keys`).
     pad_prev: Vec<bool>,
+    // Chat owns the stick until it is centred again, avoiding accidental camera actions on release.
+    pad_camera_stick_blocked: bool,
     pad_held_keys: Vec<String>,
     modifiers: ModifiersState,
     pads: Pads,
@@ -274,6 +276,7 @@ pub struct App {
     gold: crate::gold::Gold,
     /// When the views' tilts and zooms the keys or the wheel last changed are written (`keep_camera`).
     camera_save_at: Option<Instant>,
+    zoom_readout: omc_rules::camera_look::ZoomReadout,
     flyer: Option<omc_rules::fly_controller::FlyController>,
     /// What a watched race's free camera shows over the view, which the O key cycles (race.js `flyShows`, in the
     /// user's order): nothing (0), the race's lap and clock (1), those and the list of keys (2). It starts at 2.
@@ -355,6 +358,7 @@ impl App {
             rig,
             keyboard: KeyboardInput::new(None),
             pad_prev: Vec::new(),
+            pad_camera_stick_blocked: false,
             pad_held_keys: Vec::new(),
             modifiers: ModifiersState::default(),
             pads: Pads::new(),
@@ -446,6 +450,7 @@ impl App {
             desk: Default::default(),
             gold: crate::gold::Gold::new(false, omc_rules::z_zoom::ZOOM_ONE),
             camera_save_at: None,
+            zoom_readout: Default::default(),
             flyer: None,
             fly_shows: 2,
             strings_seen: 0,
@@ -627,7 +632,8 @@ impl App {
             self.rig.view = view;
         }
         self.pad_settings = crate::race_settings::PadSettings::of(s);
-        self.gold = crate::gold::Gold::new(s.z_mode_cameras, s.z_mode_zoom);
+        self.gold = crate::gold::Gold::new(s.z_mode_cameras, s.camera_fov_zoom);
+        self.zoom_readout = Default::default();
         let spectator = self.desk.borrow().spectator;
         // An extension race ends as a Rumble does, all at once; one played on the track's race ends as that race does.
         let summit = self.menu_flow.as_ref().and_then(|f| f.request.as_ref()).is_some_and(|r| r.mode == "summit") || self.own_race_mode();
@@ -722,8 +728,19 @@ impl App {
     /// A key by its `KeyboardEvent.code` name: the keyboard's, or one the gamepad presses for its action
     /// (ui/gamepad-nav.js `pressKey`).
     fn on_key_named(&mut self, name: String, pressed: bool, repeat: bool, event_loop: &ActiveEventLoop) {
-        let combination = self.modifiers.control_key() || self.modifiers.alt_key() || self.modifiers.super_key();
-        let chord = self.modifiers.control_key() || self.modifiers.alt_key();
+        let control = self.modifiers.control_key();
+        let alt = self.modifiers.alt_key();
+        let super_key = self.modifiers.super_key();
+        let chord = control || alt;
+        // Keep replay and free-camera shortcut handling as upstream. In normal racing, a held Ctrl
+        // must not swallow the driver's other inputs, including a Ctrl key bound to the handbrake.
+        let context_combination = chord || super_key;
+        let gold = self.run.as_ref().filter(|_| self.net.is_none()).map(|_| &self.gold);
+        let combination = if self.flyer.as_ref().is_some_and(|f| f.enabled()) {
+            context_combination
+        } else {
+            race_key_combination(&name, control, alt, super_key, gold)
+        };
         if !pressed {
             self.keyboard.key_up(&name);
             self.gold.key_up(&name, self.modifiers.shift_key());
@@ -762,9 +779,10 @@ impl App {
             }
         }
         let shift = self.modifiers.shift_key();
+        self.keyboard.set_shift_modifier(shift);
         let b = self.keyboard.bindings().clone();
         // The instant replay takes the keys while it is up.
-        let key = crate::replay::ReplayKey { code: &name, shift, repeat, combination, camera: b.is("camera", &name), names: b.is("names", &name), fps: b.is("fps", &name) };
+        let key = crate::replay::ReplayKey { code: &name, shift, repeat, combination: context_combination, camera: b.is("camera", &name), names: b.is("names", &name), fps: b.is("fps", &name) };
         if self.replay_key(key, event_loop) {
             return;
         }
@@ -809,6 +827,12 @@ impl App {
                 return;
             }
         }
+        // An explicitly bound Shift+key FOV chord takes just that key, not other held controls.
+        // It is sampled by the same race input as gamepad FOV zoom, even without GOLD or Z-mode.
+        if !combination && ((shift && b.shift_fov_uses(&name)) || b.is("fovZoomIn", &name) || b.is("fovZoomOut", &name)) {
+            self.keyboard.key_down(&name, repeat, false);
+            return;
+        }
         // GOLD mode's keys (ui/gold-mode.js), its own listener beside the race's; no GOLD in a network race.
         let weather = self.weather;
         let mask = self.desk.borrow().weather_mask;
@@ -844,7 +868,7 @@ impl App {
         // The free camera of a watched race (ui/fly-controller.js) takes its keys while it flies.
         if let Some(f) = self.flyer.as_mut().filter(|f| f.enabled()) {
             use omc_rules::fly_controller::FlyKeyOutcome;
-            match f.key_down(&name, repeat, combination) {
+            match f.key_down(&name, repeat, context_combination) {
                 FlyKeyOutcome::Scheme(scheme, c) => {
                     self.shell.settings.fly_controls = scheme;
                     self.save_settings();
@@ -876,7 +900,7 @@ impl App {
             return;
         }
         if b.is("recenterCamera", &name) && !combination {
-            self.rig.recenter_camera();
+            self.recenter_camera();
             return;
         }
         if !combination && (b.is("viewForward", &name) || b.is("viewBackward", &name)) {
@@ -898,6 +922,11 @@ impl App {
         if combination {
             return;
         }
+        self.race_bound_actions(&b, &name, shift, repeat, combination, chord);
+    }
+
+    /// Discrete race actions, shared with gamepad bindings that have no keyboard equivalent.
+    fn race_bound_actions(&mut self, b: &omc_rules::input::bindings::Bindings, name: &str, shift: bool, repeat: bool, combination: bool, chord: bool) {
         // The game's Camera key (K): the camera to the truck before, or with Shift the next one, in any view but the
         // cockpit (MONSTER_EXE_ANALYSIS.md 11).
         if b.is("nextTruck", &name) && self.rig.view != 0 {
@@ -1486,20 +1515,11 @@ impl App {
             }
         }
 
-        // GOLD's per-frame work (FRAME's rate, Z mode's panel, the held zoom) and the free camera's list of keys.
-        let (mut said, mut keep) = (None, None);
-        let pad_zoom = self.pads.pad().filter(|_| self.pad_driving()).map_or(0.0, |p| self.gamepad.camera(Some(p), &self.pad_settings.bindings).zoom);
-        self.gold.pad_zoom(pad_zoom);
-        self.overlay = self.gold.frame(dt, self.counted_dt, &self.name, self.triangles_loaded, 0, &mut said, &mut keep);
+        // GOLD's overlay and the free camera's list of keys.
+        self.overlay = self.gold.frame(self.counted_dt, &self.name, self.triangles_loaded, 0);
         if let Some(f) = self.flyer.as_ref().filter(|f| f.enabled() && f.list_shown()) {
             self.overlay.push(f.list_title());
             self.overlay.extend(f.key_lines());
-        }
-        if let Some(text) = said {
-            self.flash(text);
-        }
-        if let Some(z) = keep {
-            self.shell.settings.z_mode_zoom = z;
         }
         let _ = self.keep_camera(false);
         let buttons = self.pause_buttons();
@@ -1586,18 +1606,35 @@ impl App {
         self.pads.update();
         self.pause_pad_frame(&buttons);
         let driving_pad = self.pad_driving();
+        if let Some(p) = self.pads.pad() {
+            use omc_rules::input::pad_bindings::pad;
+            let held = p.pressed.get(pad::BACK).copied().unwrap_or(false);
+            if self.chat.as_ref().is_some_and(|c| c.reserves_right_stick(held, driving_pad, &self.shell.settings)) {
+                self.pad_camera_stick_blocked = true;
+            } else if p.axes[2].abs() <= 0.25 && p.axes[3].abs() <= 0.25 {
+                self.pad_camera_stick_blocked = false;
+            }
+        } else {
+            self.pad_camera_stick_blocked = false;
+        }
         self.pad_race_keys(driving_pad, event_loop);
         let ps = &self.pad_settings;
         let pad = self.pads.pad().filter(|_| driving_pad);
         let pad_sample = self.gamepad.sample(pad, ps.pedals, &ps.bindings, ps.dead_zone);
         let camera_input = driving_pad && self.prompt.is_none() && !self.chat.as_ref().is_some_and(|c| c.typing);
-        let pad_camera = self.gamepad.camera(pad.filter(|_| camera_input), &ps.bindings)
-            .with_rotation(self.shell.settings.pad_camera_rotation);
+        let masked_pad = pad.filter(|_| self.pad_camera_stick_blocked).map(|p| p.without_right_stick());
+        let camera_pad = masked_pad.as_ref().or(pad);
+        let pad_camera = self.gamepad.camera(camera_pad.filter(|_| camera_input), &ps.bindings);
         let pad_tilt = pad_camera.tilt;
-        // The pad's camera buttons are sampled independently of the keyboard bindings.
-        let camera_held = |id: &str| self.keyboard.held(id) || pad.is_some_and(|p| {
-            omc_rules::input::pad_bindings::pad_held(&p.pressed, ps.bindings.buttons(id))
-        });
+        // Physical buttons still work as digital camera controls, including when the keyboard is unbound.
+        // The analog rotation above handles stick directions proportionally; do not also turn them at full speed.
+        let camera_buttons = camera_pad.map(|p| p.binding_buttons()).unwrap_or_default();
+        let camera_held = |id: &str| self.keyboard.held(id) || {
+            let pressed = if matches!(id, "viewLeft" | "viewRight" | "cameraUp" | "cameraDown") {
+                pad.map(|p| p.pressed.as_slice()).unwrap_or(&[])
+            } else { camera_buttons.as_slice() };
+            omc_rules::input::pad_bindings::pad_held(pressed, ps.bindings.buttons(id))
+        };
         // The shared behavior checkboxes take effect immediately when Options is closed mid-race.
         self.rig.settings.momentary_cockpit_look_back = self.shell.settings.momentary_cockpit_look_back;
         self.rig.settings.momentary_external_look_back = self.shell.settings.momentary_external_look_back;
@@ -1610,11 +1647,6 @@ impl App {
                 camera_down: camera_held("cameraDown"),
                 zoom_in: camera_held("zoomIn"),
                 zoom_out: camera_held("zoomOut"),
-                // GOLD's legacy zoom keys are only available in solo races. Outside Z-mode, Shift
-                // is just an ordinary key and must not disable keyboard or gamepad camera tilt.
-                legacy_zoom_shift: self.net.is_none() && self.gold.legacy_zoom_shift(
-                    self.keyboard.is_down("ShiftLeft") || self.keyboard.is_down("ShiftRight"),
-                ),
                 look_forward: camera_held("viewForward"),
                 look_back: camera_held("viewBackward"),
             }
@@ -1622,8 +1654,17 @@ impl App {
             // A blocked input (pause, chat, or other UI) also releases a temporary rear view.
             ViewKeys { race_direction_controls: true, ..Default::default() }
         };
+        let fov_way = if camera_input {
+            (camera_held("fovZoomIn") as i32 - camera_held("fovZoomOut") as i32) as f64
+        } else { 0.0 };
         let held = self.keyboard.sample();
         let mut drive = drive_input(held, pad_sample, ps.steering);
+        if let Some(z) = self.gold.step_fov(fov_way, dt) {
+            self.keep_fov(z);
+        }
+        if fov_way != 0.0 {
+            self.zoom_readout.show(self.gold.zoom_text(), self.launched.elapsed().as_secs_f64());
+        }
         if vr_active && !pane_up {
             if xr_drive.actions.helicopter {
                 drive.helicopter = true;
@@ -1938,6 +1979,11 @@ impl App {
             let has_3d = self.shell.settings.cockpit3d && self.slot_models.get(target).and_then(|m| self.looks.truck_cockpits.get(*m).copied().flatten()).is_some_and(|k| k < self.looks.cockpit_layouts.len());
             self.rig.cockpit_art = self.rig.view == 0 && dash_mode == 0 && self.full_cockpit && !has_3d && !vr_active;
             let mut view = self.rig.frame_with_pad_turn(&watched, keys, pad_tilt, pad_camera.turn, if self.frozen { 0.0 } else { dt }, &world);
+            if !self.frozen && keys.zoom_in != keys.zoom_out && !self.flyer.as_ref().is_some_and(|f| f.enabled()) {
+                if let Some(text) = omc_rules::camera_look::normal_zoom_text(self.rig.view, self.rig.look.zoom(self.rig.view)) {
+                    self.zoom_readout.show(text, self.launched.elapsed().as_secs_f64());
+                }
+            }
             // The free camera of a watched race flies instead (ui/fly-controller.js `step`, `apply`).
             if let Some(f) = self.flyer.as_mut().filter(|f| f.enabled()) {
                 f.set_blocked(self.paused || self.finish_sent || self.shell.blocks_game_input());
@@ -2282,6 +2328,7 @@ impl App {
             finishing: self.finish_sent.then(|| run.sim.finish_progress.load(std::sync::atomic::Ordering::Relaxed)),
             race_skill: (&race_skill.0, &race_skill.1),
             overlay: &self.overlay,
+            zoom_readout: if self.paused { None } else { self.zoom_readout.visible(self.launched.elapsed().as_secs_f64()) },
             cockpit3d: looks.cockpit3d,
             mirror: looks.hud_mirror,
         });
@@ -3016,7 +3063,10 @@ impl ApplicationHandler for App {
                     v.blur();
                 }
             }
-            WindowEvent::ModifiersChanged(m) => self.modifiers = m.state(),
+            WindowEvent::ModifiersChanged(m) => {
+                self.modifiers = m.state();
+                self.keyboard.set_shift_modifier(self.modifiers.shift_key());
+            }
             WindowEvent::KeyboardInput { event, .. } => {
                 if let PhysicalKey::Code(code) = event.physical_key {
                     self.on_key(code, event.state == ElementState::Pressed, event.repeat, event_loop);
@@ -3117,9 +3167,24 @@ impl ApplicationHandler for App {
                     MouseScrollDelta::LineDelta(_, y) => -y as f64 * 100.0,
                     MouseScrollDelta::PixelDelta(p) => -p.y,
                 };
-                if let Some(dy) = self.shell.settings.camera_wheel_delta(dy).filter(|_| self.look_free()) {
-                    if !self.flyer.as_mut().filter(|f| f.enabled()).is_some_and(|f| f.wheel(dy)) {
-                        self.rig.wheel(dy);
+                if self.look_free() && self.prompt.is_none() && !self.chat.as_ref().is_some_and(|c| c.typing) {
+                    use omc_rules::settings::CameraWheelAction;
+                    match self.shell.settings.camera_wheel_action(dy, self.modifiers.shift_key()) {
+                        Some(CameraWheelAction::Fov(dy)) => {
+                            if let Some(z) = self.gold.wheel_fov(dy) {
+                                self.keep_fov(z);
+                            }
+                            self.zoom_readout.show(self.gold.zoom_text(), self.launched.elapsed().as_secs_f64());
+                        }
+                        Some(CameraWheelAction::Distance(dy)) => {
+                            if !self.flyer.as_mut().filter(|f| f.enabled()).is_some_and(|f| f.wheel(dy)) {
+                                self.rig.wheel(dy);
+                                if let Some(text) = omc_rules::camera_look::normal_zoom_text(self.rig.view, self.rig.look.zoom(self.rig.view)) {
+                                    self.zoom_readout.show(text, self.launched.elapsed().as_secs_f64());
+                                }
+                            }
+                        }
+                        None => {}
                     }
                 }
             }
@@ -3571,7 +3636,9 @@ impl App {
     fn pad_race_keys(&mut self, driving: bool, event_loop: &ActiveEventLoop) {
         use omc_rules::input::pad_bindings::{pad, pad_key_changes, PAD_CAMERA_ACTIONS};
         let captured = self.shell.ui.as_ref().is_some_and(|u| u.pad_captured());
-        let Some(now) = self.pads.pad().map(|p| p.pressed.clone()) else {
+        let Some(now) = self.pads.pad().map(|p| {
+            if self.pad_camera_stick_blocked { p.without_right_stick().binding_buttons() } else { p.binding_buttons() }
+        }) else {
             self.pad_prev.clear();
             return;
         };
@@ -3585,7 +3652,7 @@ impl App {
                     // Continuous controls are read from the pad each frame. Only the discrete actions need edges.
                     if down && !self.chat.as_ref().is_some_and(|c| c.typing) && self.prompt.is_none() {
                         match action {
-                            "recenterCamera" => self.rig.recenter_camera(),
+                            "recenterCamera" => self.recenter_camera(),
                             "viewForward" => self.rig.press_direction(false),
                             "viewBackward" => self.rig.press_direction(true),
                             _ => {}
@@ -3599,7 +3666,31 @@ impl App {
                     }
                     continue;
                 }
-                let Some(code) = self.keyboard.bindings().keys(action).first().cloned() else { continue };
+                let Some(code) = self.keyboard.bindings().keys(action).first().cloned() else {
+                    if down && !self.paused && self.prompt.is_none() && !self.chat.as_ref().is_some_and(|c| c.typing) {
+                        if self.fly_by() && matches!(action, "camera" | "nextTruck" | "dashboard") { continue; }
+                        if self.run.as_ref().is_some_and(|r| r.renderer.xr_active()) {
+                            if action == "recenter" {
+                                self.vr.calibrated = false;
+                                self.caption_show(self.t("View recentred"), 2.0);
+                                continue;
+                            }
+                            if action == "camera" {
+                                self.shell.settings.vr.view = crate::vr::VrSession::cycle_view(self.shell.settings.vr.view, 1);
+                                self.vr.chase.reset();
+                                self.save_settings();
+                                self.caption_show(self.t(self.shell.settings.vr.view.name()), 2.0);
+                                continue;
+                            }
+                        }
+                        self.keyboard.press_action(action);
+                        // No physical key is synthesized: reserved desktop/GOLD shortcuts cannot steal this action.
+                        let code = "PadAction";
+                        let b = omc_rules::input::bindings::Bindings([(action, vec![code.into()])].into_iter().collect());
+                        self.race_bound_actions(&b, code, false, false, false, false);
+                    }
+                    continue;
+                };
                 if down {
                     self.pad_held_keys.push(code.clone());
                 } else {
@@ -3804,6 +3895,21 @@ impl App {
         }
     }
 
+    /// Both keyboard and gamepad reset the orbit, distance and independent FOV.
+    fn recenter_camera(&mut self) {
+        self.rig.recenter_camera();
+        let z = self.gold.reset_fov();
+        self.keep_fov(z);
+        self.zoom_readout.show("Camera recentered (Zoom 1x, FOV 1x)".into(), self.launched.elapsed().as_secs_f64());
+    }
+
+    /// Keep the lens chosen by either the FOV bindings or Shift + wheel.
+    fn keep_fov(&mut self, z: f64) {
+        self.shell.settings.camera_fov_zoom = z;
+        self.shell.settings.z_mode_zoom = z;
+        self.camera_save_at = Some(Instant::now() + std::time::Duration::from_secs_f64(KEEP_CAMERA_S));
+    }
+
     /// Each view's tilt and wheel zoom, when the keys or the wheel changed them, kept for the next races and games:
     /// written once they rest `KEEP_CAMERA_S` (race.js `zoomSave`, 400 ms), or at once with `now` (the race's end).
     /// True when `now` left something for the caller to write.
@@ -3836,10 +3942,6 @@ impl App {
                     if let Some(mode) = self.run.as_mut().and_then(|r| r.renderer.cycle_collision_overlay(&self.collision_boxes)) {
                         self.flash(format!("Collision boxes: {mode}"));
                     }
-                }
-                GoldAct::KeepZoom(z) => {
-                    self.shell.settings.z_mode_zoom = z;
-                    self.save_settings();
                 }
             }
         }
@@ -4260,6 +4362,11 @@ pub(crate) fn wanted_vsync(cli: Option<bool>, bench: bool, setting: bool) -> boo
     cli.unwrap_or(!bench && setting)
 }
 
+/// Reserve only real Ctrl shortcuts in a race, not Ctrl as a standalone or held binding.
+fn race_key_combination(code: &str, control: bool, alt: bool, super_key: bool, gold: Option<&crate::gold::Gold>) -> bool {
+    alt || super_key || (control && gold.is_some_and(|g| g.claims_chord(code)))
+}
+
 /// A physical key as the bindings name it: the W3C `KeyboardEvent.code` (game/input/bindings.js), which winit's
 /// `KeyCode` variants follow ("KeyW", "ArrowUp", "PageUp").
 pub(crate) fn key_code_name(code: KeyCode) -> String {
@@ -4269,6 +4376,46 @@ pub(crate) fn key_code_name(code: KeyCode) -> String {
 #[cfg(test)]
 mod key_tests {
     use super::*;
+
+    #[test]
+    fn bound_ctrl_handbrake_does_not_block_driving_or_camera_keys() {
+        for ctrl in ["ControlLeft", "ControlRight"] {
+            let mut saved = std::collections::BTreeMap::new();
+            saved.insert("handbrake".to_string(), vec![ctrl.to_string()]);
+            let mut keyboard = KeyboardInput::new(Some(&saved));
+            let gold = crate::gold::Gold::new(false, 1.0);
+            for code in [ctrl, "KeyW", "KeyA", "KeyQ", "Digit1"] {
+                let combo = race_key_combination(code, true, false, false, Some(&gold));
+                assert!(!combo, "{code} must remain available with Ctrl held");
+                keyboard.key_down(code, false, combo);
+            }
+            let held = keyboard.sample();
+            assert!(held.handbrake && held.accelerate && held.left && held.shift_up);
+            keyboard.key_up(ctrl);
+            let held = keyboard.sample();
+            assert!(!held.handbrake && held.accelerate && held.left);
+            assert!(race_key_combination("KeyW", true, true, false, Some(&gold)));
+        }
+    }
+
+    #[test]
+    fn ctrl_shortcuts_still_take_precedence_only_when_available() {
+        let mut gold = crate::gold::Gold::new(false, 1.0);
+        assert!(!race_key_combination("KeyT", true, false, false, Some(&gold)));
+        gold.gold = true;
+        for code in ["KeyT", "KeyW", "KeyY", "KeyB"] {
+            assert!(race_key_combination(code, true, false, false, Some(&gold)));
+            // Passing None is the network-race path: GOLD shortcuts are unavailable.
+            assert!(!race_key_combination(code, true, false, false, None));
+        }
+        assert!(!race_key_combination("Digit1", true, false, false, Some(&gold)));
+        assert!(!race_key_combination("KeyL", true, false, false, Some(&gold)));
+        gold.z_mode = true;
+        assert!(race_key_combination("KeyL", true, false, false, Some(&gold)));
+        assert!(race_key_combination("KeyL", false, true, false, Some(&gold)));
+        assert!(race_key_combination("KeyA", false, false, true, Some(&gold)));
+    }
+
 
     #[test]
     fn the_first_window_is_a_share_of_the_screen_in_points() {

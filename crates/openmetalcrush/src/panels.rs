@@ -123,7 +123,7 @@ impl PanelHost for DesktopHost<'_> {
     }
     fn pad_buttons(&mut self) -> Vec<bool> {
         self.pads.update();
-        self.pads.pad().map(|p| p.pressed.clone()).unwrap_or_default()
+        self.pads.pad().map(|p| p.binding_buttons()).unwrap_or_default()
     }
     fn test_rumble(&mut self) -> &'static str {
         self.pads.test_rumble()
@@ -279,13 +279,13 @@ impl UiPanels {
     }
 
     /// A window event. True when the panels took it.
-    pub fn on_window_event(&mut self, window: &Window, event: &WindowEvent) -> bool {
+    pub fn on_window_event(&mut self, window: &Window, event: &WindowEvent, modifiers: winit::keyboard::ModifiersState) -> bool {
         // While a key is being bound, every key is Options' and egui does not see it.
         if self.options.capturing_keys() {
             if let WindowEvent::KeyboardInput { event: key, .. } = event {
                 if key.state == ElementState::Pressed && !key.repeat {
                     if let PhysicalKey::Code(code) = key.physical_key {
-                        self.options.capture_key(&crate::app::key_code_name(code));
+                        self.options.capture_key_with_shift(&crate::app::key_code_name(code), modifiers.shift_key());
                     }
                 }
                 return true;
@@ -605,7 +605,7 @@ impl Shell {
                 }
             }
         }
-        let taken = self.ui.as_mut().is_some_and(|u| u.on_window_event(window, event));
+        let taken = self.ui.as_mut().is_some_and(|u| u.on_window_event(window, event, modifiers));
         // While the console is open its keys do not reach the game.
         taken || (self.console.is_open() && matches!(event, WindowEvent::KeyboardInput { .. }))
     }

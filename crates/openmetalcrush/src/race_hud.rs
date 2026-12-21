@@ -200,6 +200,8 @@ pub struct HudState<'a> {
     pub race_skill: (&'a str, &'a str),
     /// Extra lines in the top left (GOLD's FRAME and Z mode panels), and the fly camera's list of keys.
     pub overlay: &'a [String],
+    /// The latest distance or FOV zoom, immediately visible below the chat feed.
+    pub zoom_readout: Option<&'a str>,
     /// The 3D cockpit is shown in place of the 2D one.
     pub cockpit3d: bool,
     /// Where the mirror's picture goes, `[x, y, w, h]` window pixels, and its size in texels.
@@ -302,6 +304,9 @@ impl RaceHud {
         for (i, line) in s.overlay.iter().enumerate() {
             hud.texts.push(text(line.clone(), [16.0, 160.0 + i as f32 * 18.0], 15.0, WHITE, Anchor::TopLeft));
         }
+        if let Some(zoom) = s.zoom_readout {
+            hud.texts.push(text(zoom, [12.0, 10.0], 15.0, WHITE, Anchor::BottomLeft));
+        }
         if let Some(f) = s.fps {
             hud.texts.push(text(format!("{f:.0} fps"), [12.0, 10.0], 14.0, WHITE, Anchor::TopRight));
         }
@@ -359,6 +364,7 @@ impl RaceHud {
             finishing: None,
             race_skill: ("", ""),
             overlay: &[],
+            zoom_readout: None,
             cockpit3d: false,
             mirror: None,
         };
