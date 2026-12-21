@@ -707,6 +707,223 @@ fn mark_printed_selector(cab: &mut SceneMesh, order: &[usize], model: &Model, r:
     found
 }
 
+/// The default cab's auxiliary instruments share a 4x4 atlas with non-instrument art.
+fn default_atlas_triangle(cab: &SceneMesh, tri: &[u32]) -> (bool, bool) {
+    let in_box = |min: [f32; 3], max: [f32; 3]| tri.iter().all(|&i| {
+        let xyz = &cab.positions[i as usize * 3..i as usize * 3 + 3];
+        (0..3).all(|k| (min[k]..=max[k]).contains(&xyz[k]))
+    });
+    let tile = |u: usize, v: usize| tri.iter().all(|&i| {
+        let uv = &cab.uvs[i as usize * 2..i as usize * 2 + 2];
+        let inside = |x: f32, n: usize| ((n as f32 / 4.0)..=((n + 1) as f32 / 4.0)).contains(&x);
+        inside(uv[0], u) && inside(uv[1], v)
+    });
+    // Oil, water, volts, fuel, boost, transmission temperature and line pressure. Some of
+    // these tiles are reused elsewhere on the model, so require the actual instrument cluster.
+    let gauge = in_box([1.25, 2.0, -2.80], [2.25, 3.35, -2.30])
+        && (0..7).any(|i| tile(i % 4, i / 4));
+    // In the original cab the switch decal and metal are coplanar (raw Z=755).
+    // The later export already places the decal at 754, between the metal at 755
+    // and its front bracket at 753. Move only the old one; a whole legacy step
+    // would put the old decal on the bracket and the new one in front of it.
+    let switch = tile(3, 1) && in_box([-2.22, 2.54, -2.951], [-1.77, 2.91, -2.947]);
+    (gauge, switch)
+}
+
+/// Split the default atlas only at the instrument boundaries and lift its coplanar switch
+/// decals half a legacy vertex step (1/256 foot) towards the driver only on the old export.
+/// No POD edits, global depth bias or unrelated materials.
+/// Returns flags aligned with parts/order for the lamp-on cab variant.
+fn default_cab_details(cab: &mut SceneMesh, order: &mut Vec<usize>, model: &Model, r: &RenderData) -> Vec<bool> {
+    let is_atlas = |i: usize| {
+        let m = &model.meshes[i];
+        model.name.eq_ignore_ascii_case("_DEFAULT_CP.BIN")
+            && omc_assets::art::art_stem(&m.texture_name) == "CPD_ATLAS"
+            && m.texture.and_then(|id| r.textures.get(id)).is_some_and(|t| t.width == 1024 && t.height == 1024)
+    };
+    if !order.iter().copied().any(is_atlas) {
+        return vec![false; cab.parts.len()];
+    }
+    let indices = std::mem::take(&mut cab.indices);
+    let parts = std::mem::take(&mut cab.parts);
+    let original_order = std::mem::take(order);
+    let mut auxiliary = Vec::new();
+    for (part, i) in parts.into_iter().zip(original_order) {
+        let original = &indices[part.first_index as usize..(part.first_index + part.index_count) as usize];
+        let mut gauges = Vec::new();
+        let first = cab.indices.len() as u32;
+        if is_atlas(i) && part.material.texture.is_some() {
+            for tri in original.chunks_exact(3) {
+                let (gauge, switch) = default_atlas_triangle(cab, tri);
+                if switch {
+                    // The model converter provides separate vertices for each triangle/pass.
+                    // Scene Z is mirrored; the driver's eye is behind these switches, at greater Z.
+                    for &v in tri {
+                        cab.positions[v as usize * 3 + 2] += 1.0 / 256.0;
+                    }
+                }
+                if gauge { gauges.extend_from_slice(tri); } else { cab.indices.extend_from_slice(tri); }
+            }
+        } else {
+            cab.indices.extend_from_slice(original);
+        }
+        let count = cab.indices.len() as u32 - first;
+        if count > 0 {
+            cab.parts.push(MeshPart { first_index: first, index_count: count, ..part });
+            order.push(i);
+            auxiliary.push(false);
+        }
+        if !gauges.is_empty() {
+            cab.parts.push(MeshPart { first_index: cab.indices.len() as u32, index_count: gauges.len() as u32, ..part });
+            cab.indices.extend(gauges);
+            order.push(i);
+            auxiliary.push(true);
+        }
+    }
+    auxiliary
+}
+
+// The default cockpit BINs have magnify 65535 and R22 preserves both low vertex bits.
+// Convert scene feet back to their original integer coordinates for exact surface identification.
+const CAB_VERTEX_STEP: f32 = 65536.0 / (65535.0 * 256.0);
+fn cab_raw_vertex(p: &[f32]) -> [i32; 3] {
+    [(p[0] / CAB_VERTEX_STEP).round() as i32, (p[1] / CAB_VERTEX_STEP).round() as i32,
+        (-p[2] / CAB_VERTEX_STEP).round() as i32]
+}
+
+fn cab_raw_bounds(positions: &[f32], vertices: impl Iterator<Item = u32>) -> ([i32; 3], [i32; 3]) {
+    let mut lo = [i32::MAX; 3];
+    let mut hi = [i32::MIN; 3];
+    for v in vertices {
+        let raw = cab_raw_vertex(&positions[v as usize * 3..][..3]);
+        for k in 0..3 { lo[k] = lo[k].min(raw[k]); hi[k] = hi[k].max(raw[k]); }
+    }
+    (lo, hi)
+}
+
+// Recover continuous physical pieces from this unindexed model. Moving an entire wire or
+// bezel rather than an individual face keeps its adjoining edges and smooth normals intact.
+fn cab_connected_pieces(positions: &[f32], indices: &[u32]) -> Vec<Vec<u32>> {
+    fn root(p: &mut [usize], mut i: usize) -> usize {
+        while p[i] != i { p[i] = p[p[i]]; i = p[i]; }
+        i
+    }
+    let mut parents: Vec<_> = (0..indices.len() / 3).collect();
+    let mut at = std::collections::HashMap::new();
+    for (i, tri) in indices.chunks_exact(3).enumerate() {
+        for &v in tri {
+            let key = cab_raw_vertex(&positions[v as usize * 3..][..3]);
+            if let Some(&j) = at.get(&key) {
+                let a = root(&mut parents, i);
+                let b = root(&mut parents, j);
+                parents[a] = b;
+            } else { at.insert(key, i); }
+        }
+    }
+    let mut pieces = std::collections::BTreeMap::<usize, Vec<u32>>::new();
+    for (i, tri) in indices.chunks_exact(3).enumerate() {
+        pieces.entry(root(&mut parents, i)).or_default().extend_from_slice(tri);
+    }
+    pieces.into_values().collect()
+}
+
+/// The later default cab contains genuine coincident surfaces even at full BIN precision.
+/// Keep the source POD untouched, separating only recognised overlapping pieces at load time.
+/// No global depth bias, camera near-plane change, light or shadow setting changes.
+fn separate_default_cab_surfaces(cab: &mut SceneMesh, order: &[usize], auxiliary: &[bool], model: &Model) {
+    if !model.name.eq_ignore_ascii_case("_DEFAULT_CP.BIN") { return; }
+    let stem = |i: usize| omc_assets::art::art_stem(&model.meshes[i].texture_name);
+    let new_mesh = model.meshes.iter().filter(|m| omc_assets::art::art_stem(&m.texture_name) == "CPD_MESH")
+        .map(|m| m.positions.len() / 9).sum::<usize>() == 6810;
+    // Matching both the new wire count and all seven actual bezel component bounds protects other exports.
+    const NEW_GAUGES: [([i32; 3], [i32; 3]); 7] = [
+        ([329,725,665], [427,817,760]), ([408,744,631], [505,833,727]),
+        ([483,763,601], [576,845,696]), ([357,599,649], [456,696,748]),
+        ([432,620,614], [531,715,713]), ([507,649,591], [593,727,683]),
+        ([372,503,636], [474,606,738]),
+    ];
+    let mut edits: Vec<(Vec<u32>, usize, f32)> = Vec::new();
+    let mut bezels = Vec::new();
+    let mut recognised = [false; 7];
+    let mut dial_count = 0;
+    // Raw X and Y are the scene axes; raw Z is mirrored.
+    let in_bounds = |lo: [i32; 3], hi: [i32; 3], a: [i32; 3], b: [i32; 3]| {
+        (0..3).all(|k| lo[k] >= a[k] && hi[k] <= b[k])
+    };
+    for (k, (part, &i)) in cab.parts.iter().zip(order).enumerate() {
+        let indices = &cab.indices[part.first_index as usize..(part.first_index + part.index_count) as usize];
+        let name = stem(i);
+        if auxiliary.get(k).copied().unwrap_or(false) {
+            dial_count += indices.len() / 3;
+        }
+        if name == "CPD_GREY" || (new_mesh && name == "CPD_PLATE") {
+            for tri in indices.chunks_exact(3) {
+                let (lo, hi) = cab_raw_bounds(&cab.positions, tri.iter().copied());
+                let offset = if name == "CPD_GREY" && in_bounds(lo, hi, [-457,725,753], [-457,744,763]) {
+                    // The switch bracket covers the identical side face of the housing in both exports.
+                    0.5
+                } else if name == "CPD_PLATE" && in_bounds(lo, hi, [-696,769,452], [-696,1224,724]) {
+                    // Inner side-window plate and grey frame occupy the exact same plane.
+                    0.5
+                } else if name == "CPD_PLATE" && in_bounds(lo, hi, [-696,597,883], [-696,632,1024]) {
+                    // Its outer plate also overlaps the new roof panel.
+                    -0.5
+                } else { 0.0 };
+                if offset != 0.0 { edits.push((tri.to_vec(), 0, offset)); }
+            }
+        }
+        if new_mesh && (name == "CPD_MESH" || name == "CPD_TUBE") {
+            for piece in cab_connected_pieces(&cab.positions, indices) {
+                let (lo, hi) = cab_raw_bounds(&cab.positions, piece.iter().copied());
+                let span = std::array::from_fn::<_, 3, _>(|k| hi[k] - lo[k]);
+                if name == "CPD_TUBE" {
+                    if piece.len() == 768 * 3 {
+                        if let Some(j) = NEW_GAUGES.iter().position(|&b| b == (lo, hi)) {
+                            recognised[j] = true;
+                            bezels.push(piece);
+                        }
+                    }
+                } else if span[1] <= 20 && span[0].max(span[2]) > 60 {
+                    // The horizontal wires and vertical wires intersect on the same depth plane.
+                    // Offset complete horizontal pieces inward, half a raw vertex step.
+                    let axis = if span[0] < span[2] { 0 } else { 2 };
+                    let dir = -0.5 * ((lo[axis] + hi[axis]) as f32).signum();
+                    edits.push((piece, axis, dir));
+                } else if piece.len() == 218 * 3 {
+                    // The two end pieces join several wires at the corners. Separate just their
+                    // horizontal planar faces; leave their vertical portions in place.
+                    for tri in piece.chunks_exact(3) {
+                        let (l, h) = cab_raw_bounds(&cab.positions, tri.iter().copied());
+                        let d = std::array::from_fn::<_, 3, _>(|k| h[k] - l[k]);
+                        if d[1] < d[0].max(d[2]) {
+                            if let Some(axis) = [0, 2].into_iter().find(|&a| d[a] == 0) {
+                                let dir = -0.5 * ((l[axis] + h[axis]) as f32).signum();
+                                edits.push((tri.to_vec(), axis, dir));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    // Backing plates penetrate the oil and lower gauge faces by up to 6.3 raw units.
+    // Keep dial, needle art and bezel together, and move the whole matched cluster
+    // 10.5 units (12.5 mm) toward the driver, enough to clear that intersection.
+    if new_mesh && recognised.into_iter().all(|x| x) && dial_count == 182 {
+        for piece in bezels { edits.push((piece, 2, -10.5)); }
+        for (k, part) in cab.parts.iter().enumerate() {
+            if auxiliary.get(k).copied().unwrap_or(false) {
+                let ids = &cab.indices[part.first_index as usize..(part.first_index + part.index_count) as usize];
+                edits.push((ids.to_vec(), 2, -10.5));
+            }
+        }
+    }
+    for (ids, axis, raw_steps) in edits {
+        let delta = raw_steps * CAB_VERTEX_STEP * if axis == 2 { -1.0 } else { 1.0 };
+        for v in ids { cab.positions[v as usize * 3 + axis] += delta; }
+    }
+}
+
 /// Recolour just the dedicated gear-lamp models, never the cab, needles or physical lever.
 /// One normal-alpha pass per original part avoids an additive wash over the printed legend.
 fn colored_gear_lamp(mut mesh: SceneMesh, order: &[usize], gear: i32) -> SceneMesh {
@@ -1420,9 +1637,14 @@ pub fn adapt_with_pbr(r: &RenderData, look: Look, sky_shown: bool, reflections: 
         // The default selector is a two-triangle plate with the letters and circles printed in CPD_SHIFT.
         // Its separate lamp meshes are low-resolution approximations, not the original glyphs.
         // Mark only the original plate, leaving the rest of the cab under normal lighting.
-        let (mut cab, order) = l.cab.as_deref().and_then(|n| c.model(n)).map(|m| model_mesh_ordered_ctx(&mut p, r, m, look, PbrCtx { scope: MaterialScope::TruckCockpit, model: Some(&m.name), ..Default::default() })).unwrap_or_default();
+        let (mut cab, mut order) = l.cab.as_deref().and_then(|n| c.model(n)).map(|m| model_mesh_ordered_ctx(&mut p, r, m, look, PbrCtx { scope: MaterialScope::TruckCockpit, model: Some(&m.name), ..Default::default() })).unwrap_or_default();
         let has_printed_selector = l.cab.as_deref().and_then(|n| c.model(n))
             .is_some_and(|model| mark_printed_selector(&mut cab, &order, model, r));
+        let auxiliary = l.cab.as_deref().and_then(|n| c.model(n))
+            .map(|model| default_cab_details(&mut cab, &mut order, model, r)).unwrap_or_default();
+        if let Some(model) = l.cab.as_deref().and_then(|n| c.model(n)) {
+            separate_default_cab_surfaces(&mut cab, &order, &auxiliary, model);
+        }
         // No separate lamp geometry on the original plate. Other cockpit layouts retain their previous lamps.
         let gear_lamps = std::array::from_fn(|i| {
             if has_printed_selector { return SceneMesh::default(); }
@@ -1433,10 +1655,10 @@ pub fn adapt_with_pbr(r: &RenderData, look: Look, sky_shown: bool, reflections: 
         // Alternate materials only: preserve the original geometry and the unlit-night appearance when lamps are off.
         let mut lit_cab = cab.clone();
         if let Some(model) = l.cab.as_deref().and_then(|n| c.model(n)) {
-            for (part, &i) in lit_cab.parts.iter_mut().zip(&order) {
+            for (k, (part, &i)) in lit_cab.parts.iter_mut().zip(&order).enumerate() {
                 let name = model.meshes[i].texture_name.to_ascii_uppercase();
                 let stem = name.rsplit(['\\', '/']).next().unwrap_or("").split('.').next().unwrap_or("");
-                if matches!(stem, "CPD_SPEEDO" | "CPD_TACH") {
+                if matches!(stem, "CPD_SPEEDO" | "CPD_TACH") || auxiliary.get(k).copied().unwrap_or(false) {
                     part.material.lighting = Lighting::Unlit;
                     part.material.color = [190, 190, 190, part.material.color[3]];
                     part.material.cp3 = None;
@@ -2016,6 +2238,59 @@ mod tests {
         let mut other = SceneMesh { parts: vec![part, part], ..Default::default() };
         assert!(!mark_printed_selector(&mut other, &[0, 1], &custom, &r));
         assert!(other.parts.iter().all(|p| !p.material.gear_selector));
+    }
+
+    #[test]
+    fn default_atlas_only_lights_instruments_and_offsets_the_switch() {
+        use omc_assets::render_data::{ArtSource, Texture};
+        let r = RenderData { textures: vec![Texture { name: "CPD_ATLAS.RAW".into(), width: 1024, height: 1024, rgba: vec![], source: ArtSource::Png, has_alpha: false }], ..Default::default() };
+        let model = Model { name: "_DEFAULT_CP.BIN".into(), meshes: vec![
+            ModelMesh { texture_name: "CPD_ATLAS.RAW".into(), texture: Some(0), ..Default::default() },
+            ModelMesh { texture_name: "CPD_PLATE.RAW".into(), ..Default::default() },
+        ], ..Default::default() };
+        let material = Material { texture: Some(TextureRef { array: 0, layer: 0 }), lighting: Lighting::Smooth, ..Default::default() };
+        let mut cab = SceneMesh::default();
+        let mut tri = |position: [f32; 3], uv: [f32; 2]| {
+            for k in 0..3 {
+                cab.positions.extend([position[0] + if k == 1 { 0.02 } else { 0.0 }, position[1] + if k == 2 { 0.02 } else { 0.0 }, position[2]]);
+                cab.uvs.extend([uv[0] + if k == 1 { 0.02 } else { 0.0 }, uv[1] + if k == 2 { 0.02 } else { 0.0 }]);
+            }
+        };
+        for i in 0..7 { tri([1.5, 2.5, -2.5], [(i % 4) as f32 * 0.25 + 0.01, (i / 4) as f32 * 0.25 + 0.01]); }
+        tri([-1.8, 2.2, 0.1], [0.01, 0.01]); // same atlas tile, elsewhere in the cab
+        tri([-2.0, 2.6, -2.949], [0.76, 0.26]); // old coplanar switch decal
+        tri([-2.0, 2.6, -2.949], [0.0, 0.0]); // underlying metal
+        cab.indices = (0..30).collect();
+        cab.parts = vec![
+            MeshPart { first_index: 0, index_count: 27, material },
+            MeshPart { first_index: 27, index_count: 3, material },
+        ];
+        let original = cab.clone();
+        let mut order = vec![0, 1];
+        let flags = default_cab_details(&mut cab, &mut order, &model, &r);
+        assert_eq!(flags, vec![false, true, false]);
+        assert_eq!(order, vec![0, 0, 1]);
+        assert_eq!(cab.parts.iter().map(|p| p.index_count).collect::<Vec<_>>(), vec![6, 21, 3]);
+        assert_eq!(cab.triangle_count(), original.triangle_count());
+        assert_eq!(cab.uvs, original.uvs);
+        for vertex in 0..30 {
+            let z = vertex * 3 + 2;
+            let delta = if (24..27).contains(&vertex) { 1.0 / 256.0 } else { 0.0 };
+            assert_eq!(cab.positions[z], original.positions[z] + delta);
+        }
+        // The updated cab's decal starts on the middle plane. Do not move it again.
+        let mut new_cab = original.clone();
+        for vertex in 24..27 { new_cab.positions[vertex * 3 + 2] = -2.945; }
+        let original_new = new_cab.positions.clone();
+        let mut new_order = vec![0, 1];
+        assert_eq!(default_cab_details(&mut new_cab, &mut new_order, &model, &r), vec![false, true, false]);
+        assert_eq!(new_cab.positions, original_new);
+        let mut custom = original.clone();
+        let mut custom_order = vec![0, 1];
+        let custom_model = Model { name: "CUSTOM.BIN".into(), ..model };
+        assert_eq!(default_cab_details(&mut custom, &mut custom_order, &custom_model, &r), vec![false, false]);
+        assert_eq!(custom.positions, original.positions);
+        assert_eq!(custom.indices, original.indices);
     }
 
     #[test]
