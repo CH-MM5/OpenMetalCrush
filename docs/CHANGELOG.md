@@ -1,6 +1,38 @@
 # Changelog
 
-## Unreleased
+## v0.8.2
+
+### Destructible trucks
+
+- **MTM2.2 trucks (`TRUCK\<name>.TR2`):** hoods, bumpers, beds and cabs hang from their hinges and come off wherever
+  trucks are damaged: with Crash damage, Wheels damage, in Combat and in Deathmatch. A loose part is an object trucks
+  push about, its lamps glowing for three seconds. Any repair puts the parts back. It is a sight only: driving and hit
+  points are as before. The rules are OpenMTM2's (its docs/DESTRUCTIBLE_TRUCKS.md).
+- The parts are fibreglass: a crash bends and crushes them wider and deeper than the frame, up to 2.5 ft, and a hard hit
+  or two already loosens them.
+- Of a `.TR2` and a `.TRK` of one name only the `.TR2` is listed. Saved games, the classic network game and replays
+  saved for MTM2 name the `.TRK`.
+- Rooms carry the parts with the damage code (server update needed; without it the parts stay on for the others), and
+  replays keep them.
+
+### Race look
+
+- **Rain on the ground with PBR materials** (user report): dirt, sand and grass no longer shine white in Rain as if under
+  snow. Each kind of ground now holds only its own share of the rain's shine (`SurfacePreset::rain_sheen`): earth and
+  grass soak it up and darken, rock and mud shine a little, concrete and asphalt more, and lamps leave no white spots on
+  wet grass. This holds with material packs too, on the terrain and the ground boxes. Puddles are unchanged.
+- **The 2D cockpit in weather** (`hud_art`, user report): in every weather but Clear the cockpit's dark parts (the roof,
+  the wheel, the dash) no longer turn see-through. Only the art's own cut-out colour is cut; a colour the weather's
+  light table darkens to black stays solid.
+- **Dust takes the scene's light** (Natural light, an OpenMetalCrush addition): the game's dust puffs dim in a shadow and
+  take the sun's colour at dusk, by the sky's and the sun's light and the sun's shadow cascades read at each puff
+  (`classic_effects.wgsl` `puff_light`); in the open they stay as bright as before. "Rich particles" puffs are kept from
+  the sun where the scene shades them (`particles.wgsl` `puff_sunlit`). With
+  ray-traced sun shadows a puff's shade is a ray to the sun (`view.wgsl` `air_shadow`). The sun's light on dust falls off
+  with its height as it does on the ground (`light.wgsl` `sun_on_dust`), so dust at Dusk no longer glows several times
+  brighter than its road (user, 2026-12-22).
+
+## v0.8.1
 
 ### Classic menus
 
@@ -23,17 +55,6 @@
   the main screen plays the ignition sound.
 - **Window controls** now match the original close button and activate on release. Drag off a button before
   releasing to cancel. The new artwork is included with the game.
-
-### Race look
-
-- **The 2D cockpit in weather** (`hud_art`, user report): in every weather but Clear the cockpit's dark parts (the roof,
-  the wheel, the dash) no longer turn see-through. Only the art's own cut-out colour is cut; a colour the weather's
-  light table darkens to black stays solid.
-- **Dust takes the scene's light** (Natural light, an OpenMetalCrush addition): the game's dust puffs dim in a shadow and
-  take the sun's colour at dusk, by the sky's and the sun's light and the sun's shadow cascades read at each puff
-  (`classic_effects.wgsl` `puff_light`); in the open they stay as bright as before. "Rich particles" puffs are kept from
-  the sun where the scene shades them (`particles.wgsl` `puff_sunlit`). With ray-traced sun shadows alone (no
-  cascades) the dust is not shadowed.
 
 ## v0.8.0
 

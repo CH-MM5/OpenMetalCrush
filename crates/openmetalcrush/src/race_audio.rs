@@ -110,16 +110,22 @@ pub fn prepare(vfs: &PodSet, build: &TrackBuild, sit: &str, weather: i32, entran
         .iter()
         .map(|o| Emitter { sit_index: o.sit_index, position_ft: o.position_ft, sound: o.sound.clone(), moving: o.moving, train: o.train, fall: o.fall })
         .collect();
-    // Each truck's name clips: its .TRK's "Wave File" names (the catalogue's `waves`).
-    let manifests = vfs.list(&[".TRK"]);
-    let waves_of = |file: &str| -> Vec<String> {
+    // Each truck's name clips: its manifest's "Wave File" names (the catalogue's `waves`), a .TR2 without any its .TRK
+    // twin's.
+    let manifests = vfs.list(&[".TRK", ".TR2"]);
+    let waves_in = |file: &str| -> Vec<String> {
         let key = openphotex::pod::pod_path_title(file).to_ascii_uppercase();
         let Some(hit) = manifests.iter().find(|h| openphotex::pod::pod_path_title(&h.path).eq_ignore_ascii_case(&key)) else { return Vec::new() };
         let Ok(bytes) = hit.mount.source.read(hit.entry) else { return Vec::new() };
         match openphotex::truck::manifest::parse_truck_manifest(&bytes, Some(&key)) {
-            openphotex::truck::manifest::TruckManifest::Mtm(m) => m.wave_files.clone(),
+            Ok(openphotex::truck::manifest::TruckManifest::Mtm(m)) => m.wave_files.clone(),
             _ => Vec::new(),
         }
+    };
+    let waves_of = |file: &str| {
+        let twin = omc_rules::truck_files::trk_twin(file);
+        let own = waves_in(file);
+        if own.is_empty() && twin != file { waves_in(&twin) } else { own }
     };
     let drivers = entrants
         .iter()

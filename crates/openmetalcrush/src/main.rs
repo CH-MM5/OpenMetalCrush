@@ -9,6 +9,7 @@ mod debug_scene;
 mod drag_pass;
 mod evo_scenery;
 mod load;
+mod loose_parts;
 mod menu_preview;
 mod menu_race;
 mod menu_sound;

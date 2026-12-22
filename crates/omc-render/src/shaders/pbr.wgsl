@@ -109,8 +109,9 @@ fn pbr_perturb_normal(
 }
 
 // Applies dynamic rain wetness to a PBR surface: porous surfaces darken and smooth out, and upward faces
-// develop a thin water film (clearcoat).
-fn pbr_wet_surface(s: PbrSurface, wet: f32, wet_roughness: f32, wet_darken: f32) -> PbrSurface {
+// develop a thin water film (clearcoat). `sheen`: how much of the smoothing and the film the surface holds (1 all; earth
+// that drinks the rain only darkens).
+fn pbr_wet_surface(s: PbrSurface, wet: f32, wet_roughness: f32, wet_darken: f32, sheen: f32) -> PbrSurface {
     var out = s;
     if wet <= 0.001 {
         return out;
@@ -122,10 +123,14 @@ fn pbr_wet_surface(s: PbrSurface, wet: f32, wet_roughness: f32, wet_darken: f32)
     let porosity = (1.0 - s.metallic) * wet_darken * w;
     let luma = dot(out.albedo, vec3<f32>(0.2126, 0.7152, 0.0722));
     out.albedo = max(mix(vec3<f32>(luma), out.albedo, 1.0 + 0.25 * porosity), vec3<f32>(0.0)) * (1.0 - porosity);
-    out.roughness = clamp(mix(out.roughness, out.roughness * wet_roughness, w), 0.04, 1.0);
-    let film = w * up_facing * (1.0 - s.foliage) * 0.55;
+    out.roughness = clamp(mix(out.roughness, out.roughness * wet_roughness, w * sheen), 0.04, 1.0);
+    let film = w * up_facing * (1.0 - s.foliage) * 0.55 * sheen;
     out.clearcoat = max(out.clearcoat, film);
-    out.clearcoat_roughness = mix(out.clearcoat_roughness, min(out.clearcoat_roughness, 0.06), film);
+    // Water that a surface holds only in part lies broken over its grains and scatters a lamp's light: smooth as a mirror
+    // it threw white spots on wet grass (user, 2026-12-22). The surface's own coat (a mud's) keeps its share.
+    let film_rough = mix(0.45, min(s.clearcoat_roughness, 0.06), sheen);
+    let film_share = mix(film / max(film + s.clearcoat, 1e-4), film, sheen);
+    out.clearcoat_roughness = mix(s.clearcoat_roughness, film_rough, film_share);
     return out;
 }
 

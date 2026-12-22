@@ -746,6 +746,25 @@ impl Renderer {
                     truck_draws.extend(wd.iter().map(|dr| (dr, inst.len() as u32)));
                     inst.push(Instance { model: lt.model.to_cols_array(), info: [0, 0, crate::light_rig::GLOSS_TIRE.to_bits(), 0] });
                 }
+                // The parts that came off destructible trucks (loose-parts.js), each as its truck's model has it, or from its own
+                // vertices when it was dented. Like the loose wheels they are in no sun shadow map.
+                self.truck_parts.loose_now.clear();
+                for lp in f.race.loose_parts {
+                    let Some((_, draws)) = t.trucks.get(lp.model).and_then(|m| m.parts.get(lp.part)) else { continue };
+                    // Never on a body's place, which the truck reflections go by.
+                    if inst.len() % TRUCK_SLOTS == 0 {
+                        inst.push(Instance { model: Mat4::ZERO.to_cols_array(), info: [0; 4] });
+                    }
+                    if inst.len() >= t.truck_capacity {
+                        break;
+                    }
+                    if self.truck_parts.loose.contains_key(&lp.id) {
+                        self.truck_parts.loose_now.push((inst.len() as u32, lp.id, lp.model, lp.part));
+                    } else {
+                        truck_draws.extend(draws.iter().map(|dr| (dr, inst.len() as u32)));
+                    }
+                    inst.push(Instance { model: lp.matrix.to_cols_array(), info: [0, 0, crate::light_rig::GLOSS_BODY.to_bits(), 0] });
+                }
                 if let (Some(g), Some(_)) = (f.race.ghost, self.extension.as_ref().and_then(|e| e.ghost_pipeline(false))) {
                     if let Some(model) = t.trucks.get(g.model).filter(|_| inst.len() + 7 <= t.truck_capacity) {
                         let (body, wheels, axles) = truck_matrices(&g.pose, &model.hubs, &model.tire_lift);
@@ -840,10 +859,11 @@ impl Renderer {
                 let up_axis = Vec3::new(cyclops_view.x_axis.y, cyclops_view.y_axis.y, cyclops_view.z_axis.y);
                 let scene_local = |p: [f32; 3]| Vec3::new(p[0], p[1], -p[2]);
                 for l in f.race.lamps {
-                    if f.race.inside == Some(l.truck) {
+                    if l.on.is_none() && f.race.inside == Some(l.truck) {
                         continue;
                     }
                     let (Some(Some(body)), Some(d)) = (bodies.get(l.truck), f.trucks.get(l.truck)) else { continue };
+                    let body = l.on.as_ref().unwrap_or(body);
                     let Some(lamp) = t.trucks.get(d.model).and_then(|m| m.lamps.get(l.lamp)) else { continue };
                     if let (Some((at, dir, intensity)), Some(beam)) = (l.beam, lamp.beam) {
                         let (length_scale, beam_alpha) = lamp_beam_adjustment(l.roof, lighting);

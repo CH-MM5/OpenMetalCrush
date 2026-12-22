@@ -129,12 +129,16 @@ pub struct ClassicFrame {
 
 /// The defines the classic effects' shader is made with: the light functions read as Natural light has them (the puffs
 /// take them only where `upload`'s `lit` says).
-fn defines(linear: bool) -> &'static [&'static str] {
+/// `traced`: the sun's shadow is a ray (`RT_SHADOWS`), the cascades not drawn.
+fn defines(linear: bool, traced: bool) -> Vec<&'static str> {
+    let mut d = vec!["NATURAL_LIGHT"];
     if linear {
-        &["LINEAR_OUT", "NATURAL_LIGHT"]
-    } else {
-        &["NATURAL_LIGHT"]
+        d.push("LINEAR_OUT");
     }
+    if traced {
+        d.push("RT_SHADOWS");
+    }
+    d
 }
 
 /// The classic effects' pipelines, art and buffers for a race.
@@ -161,8 +165,8 @@ pub struct ClassicEffects {
 impl ClassicEffects {
     /// For pictures of `format` and `samples` (the world's).
     #[allow(clippy::too_many_arguments)]
-    pub fn new(d: &wgpu::Device, q: &wgpu::Queue, shaders: &mut Shaders, view_layout: &wgpu::BindGroupLayout, format: wgpu::TextureFormat, samples: u32, linear: bool, art: &ClassicArt) -> Result<ClassicEffects, String> {
-        let module = shaders.module(d, CLASSIC_EFFECTS, defines(linear))?;
+    pub fn new(d: &wgpu::Device, q: &wgpu::Queue, shaders: &mut Shaders, view_layout: &wgpu::BindGroupLayout, format: wgpu::TextureFormat, samples: u32, linear: bool, traced: bool, art: &ClassicArt) -> Result<ClassicEffects, String> {
+        let module = shaders.module(d, CLASSIC_EFFECTS, &defines(linear, traced))?;
         let side = art.side.max(1);
         // The frames as layers: dust and the smoke of a hit tinted, the grey dust off Cement in the art's grey (all
         // grey with "MTM2 classic dust").

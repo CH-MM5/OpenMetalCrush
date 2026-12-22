@@ -207,6 +207,20 @@ fn sun_shadow_of(world: vec3<f32>, n: vec3<f32>, depth: f32, card: bool) -> f32 
 }
 #endif
 
+// How much of the sun reaches a point in the air (a puff of dust), read a puff's corner at a time in the vertex stage:
+// a ray to the sun's middle with the ray-traced sun, which draws no cascades, else the cascades.
+fn air_shadow(at: vec3<f32>, depth: f32) -> f32 {
+#ifdef RT_SHADOWS
+    let strength = view.shadow.x;
+    if strength <= 0.0 || depth < 0.0 {
+        return 1.0;
+    }
+    return select(1.0, 1.0 - strength, rt_blocked(at, view.sun.xyz, RT_SUN_REACH, RT_MASK_ALL));
+#else
+    return cascade_shadow(at, view.sun.xyz, depth);
+#endif
+}
+
 // Where along `way` the realistic sky's round picture is (real_sky.rs `round_view`), read `blur` levels down: in the
 // painted sky's place for what mirrors it. One turn round the horizon; its 128 rows from straight up at the top to the
 // horizon at the bottom, kept to the middles of that level's first and last rows so the top never reads the bottom.

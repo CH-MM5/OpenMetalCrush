@@ -198,6 +198,8 @@ pub struct RaceDraw<'a> {
     pub truck_looks: &'a [crate::extensions::combat_scene::TruckLook],
     /// The loose wheels (combat-scene.js: a truck's own tire drawn on its own).
     pub loose_tires: &'a [crate::extensions::combat_scene::LooseTire],
+    /// The parts that came off destructible trucks (loose-parts.js).
+    pub loose_parts: &'a [crate::extensions::combat_scene::LoosePart],
     /// The 4x4 Evolution lens groups glowing this frame (truck-object.js `createEvoLampGlow` `update`).
     pub lamp_glows: &'a [LampGlow],
     /// OMC's wet and dirty trucks (omc-rules `truck_grime`), by `FrameInput::trucks`: none for clean, dry trucks.
@@ -281,6 +283,8 @@ pub struct LampDraw {
     /// `shaftMaterial`, `beam.2` its intensity) in `tone`.
     pub rich: bool,
     pub tone: [f32; 3],
+    /// A lamp on a part that came off its truck: the part's matrix in the scene, in the body's place.
+    pub on: Option<Mat4>,
 }
 
 /// Up to four headlights, four beacon pools, four rear lights, eight track lights, the gantry and spark.
@@ -653,7 +657,7 @@ struct LineVertex {
 
 /// Which world pipeline draws a part.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Default)]
-struct PipeKey {
+pub(crate) struct PipeKey {
     blended: bool,
     double_sided: bool,
     bias: bool,
@@ -681,12 +685,12 @@ impl PipeKey {
 
 /// A run of indices drawn with one texture array and one pipeline.
 #[derive(Debug, Clone, Copy)]
-struct Draw {
-    array: usize,
-    key: PipeKey,
-    first_index: u32,
-    index_count: u32,
-    base_vertex: i32,
+pub(crate) struct Draw {
+    pub(crate) array: usize,
+    pub(crate) key: PipeKey,
+    pub(crate) first_index: u32,
+    pub(crate) index_count: u32,
+    pub(crate) base_vertex: i32,
 }
 
 /// Instances a truck takes: the body, four wheels, two axles, two driveshafts.
@@ -756,6 +760,8 @@ struct LoadedTruck {
     lamps: Vec<crate::scene::TruckLamp>,
     /// A 4x4 Evolution truck's lens groups' glow draws (`TruckModel::glows`).
     glows: Vec<Vec<Draw>>,
+    /// A destructible truck's parts (`TruckModel::destructible`): each one's vertices in the body, and its draws.
+    parts: Vec<(std::ops::Range<u32>, Vec<Draw>)>,
 }
 
 /// The recovery helicopters (heli.rs, heli-object.js): the airframe's, the rotors' blades' and discs' draws (drawn with
@@ -1951,6 +1957,7 @@ impl Renderer {
         self.ssr = None;
         self.visuals = RenderVisuals::default();
         self.truck_parts.dented.clear();
+        self.truck_parts.loose.clear();
         self.particles = None;
         self.ruts = None;
         self.classic = None;
@@ -1964,6 +1971,19 @@ impl Renderer {
     pub fn set_truck_body(&mut self, index: usize, model: usize, body: Option<(&[f32], &[f32])>) {
         let Some(template) = self.track.as_ref().and_then(|t| t.trucks.get(model)).map(|m| &m.body_template) else { return };
         self.truck_parts.set_body(&self.device, &self.queue, index, model, template, body);
+    }
+
+    /// Loose part `id`, part `part` of truck model `model`, with the places and normals it came off with (scene feet, in
+    /// the order of its vertices in the body); one never given is drawn as built.
+    pub fn set_loose_part(&mut self, id: u64, model: usize, part: usize, body: (&[f32], &[f32])) {
+        let Some(m) = self.track.as_ref().and_then(|t| t.trucks.get(model)) else { return };
+        let Some(template) = m.parts.get(part).and_then(|(v, _)| m.body_template.get(v.start as usize..v.end as usize)) else { return };
+        self.truck_parts.set_loose(&self.device, &self.queue, id, template, body.0, body.1);
+    }
+
+    /// Lets go of the loose parts that are gone (`keep`: the numbers still there).
+    pub fn keep_loose_parts(&mut self, keep: impl Fn(u64) -> bool) {
+        self.truck_parts.loose.retain(|id, _| keep(*id));
     }
 
     /// The weather changed in a race (race.js `setWeather`: `updateSky`): the dome takes that weather's sky art and its
@@ -2879,6 +2899,28 @@ impl Renderer {
                     rt_parts.push((crate::rt::RtPart::Wheel { model: f.trucks[lt.truck].model, wheel: lt.wheel }, lt.model));
                 }
             }
+            // The parts that came off destructible trucks (loose-parts.js), each as its truck's model has it, or from its own
+            // vertices when it was dented. Like the loose wheels they are in no sun shadow map.
+            self.truck_parts.loose_now.clear();
+            for lp in f.race.loose_parts {
+                let Some((_, draws)) = t.trucks.get(lp.model).and_then(|m| m.parts.get(lp.part)) else { continue };
+                // Never on a body's place, which the truck reflections go by.
+                if inst.len() % TRUCK_SLOTS == 0 {
+                    inst.push(Instance { model: Mat4::ZERO.to_cols_array(), info: [0; 4] });
+                }
+                if inst.len() >= t.truck_capacity {
+                    break;
+                }
+                if self.truck_parts.loose.contains_key(&lp.id) {
+                    self.truck_parts.loose_now.push((inst.len() as u32, lp.id, lp.model, lp.part));
+                } else {
+                    truck_draws.extend(draws.iter().map(|dr| (dr, inst.len() as u32)));
+                }
+                inst.push(Instance { model: lp.matrix.to_cols_array(), info: [0, 0, crate::light_rig::GLOSS_BODY.to_bits(), 0] });
+                if tracing {
+                    rt_parts.push((crate::rt::RtPart::Part { model: lp.model, part: lp.part }, lp.matrix));
+                }
+            }
             // Time Attack's ghost (race.js `ghostTruck`): the player's truck at the ghost's pose, see-through, casting no
             // shadow; its body, wheels and axles.
             if let (Some(g), Some(_)) = (f.race.ghost, self.extension.as_ref().and_then(|e| e.ghost_pipeline(false))) {
@@ -3048,11 +3090,12 @@ impl Renderer {
             let scene_local = |p: [f32; 3]| Vec3::new(p[0], p[1], -p[2]);
             for l in f.race.lamps {
                 // The truck the cockpit view sits in: only its lamps' lights, where they are lights (`race_pools`).
-                let inside = f.race.inside == Some(l.truck);
+                let inside = l.on.is_none() && f.race.inside == Some(l.truck);
                 if inside && !lamp_lights {
                     continue;
                 }
                 let (Some(Some(body)), Some(d)) = (bodies.get(l.truck), f.trucks.get(l.truck)) else { continue };
+                let body = l.on.as_ref().unwrap_or(body);
                 let Some(model) = t.trucks.get(d.model) else { continue };
                 let Some(lamp) = model.lamps.get(l.lamp) else { continue };
                 if let (Some((at, dir, intensity)), Some(beam)) = (l.beam, lamp.beam) {
@@ -4104,6 +4147,19 @@ fn draw_world(w: &WorldDraw, pass: &mut wgpu::RenderPass, stats: &mut FrameStats
                 stats.triangles += (dr.index_count / 3) as u64;
             }
         }
+        // The parts that came off dented, each from its own vertices, which start at its first in the body.
+        for &(slot, id, model, part) in &w.parts.loose_now {
+            let (Some(buf), Some((verts, draws))) = (w.parts.loose.get(&id), t.trucks.get(model).and_then(|m| m.parts.get(part))) else { continue };
+            pass.set_vertex_buffer(0, buf.slice(..));
+            for dr in draws.iter().filter(|dr| dr.key.blended == blended) {
+                pass.set_pipeline(w.pipelines.world(false, dr.key));
+                pass.set_bind_group(1, &t.arrays[dr.array], &[]);
+                bind_group2(pass, dr.key);
+                pass.draw_indexed(dr.first_index..dr.first_index + dr.index_count, -(verts.start as i32), slot..slot + 1);
+                stats.draw_calls += 1;
+                stats.triangles += (dr.index_count / 3) as u64;
+            }
+        }
         if !blended && !w.ribbon_draws.is_empty() {
             if let Some((buf, _)) = &w.parts.ribbons {
                 pass.set_vertex_buffer(0, buf.slice(..));
@@ -4852,8 +4908,8 @@ fn build_pipelines(d: &wgpu::Device, shaders: &mut Shaders, key: SetKey, traces:
         .into_iter()
         // The fog as a volume (atmosphere.rs): its state, noises, floor and the fog along every way.
         .chain(crate::atmosphere::layout_entries())
-        // The scene the rays see (rt.rs), on a device that traces them.
-        .chain(if traces { crate::rt::layout_entries(wgpu::ShaderStages::FRAGMENT).into_iter().chain(crate::rt::beam_layout_entries(wgpu::ShaderStages::FRAGMENT)).collect() } else { Vec::new() })
+        // The scene the rays see (rt.rs), on a device that traces them (in the vertex stage too: the dust's light).
+        .chain(if traces { crate::rt::layout_entries(wgpu::ShaderStages::VERTEX_FRAGMENT).into_iter().chain(crate::rt::beam_layout_entries(wgpu::ShaderStages::FRAGMENT)).collect() } else { Vec::new() })
         .collect::<Vec<_>>(),
     });
     let caster_uniform = wgpu::BindingType::Buffer {
@@ -5879,7 +5935,7 @@ mod present_mode_tests {
 
     #[test]
     fn roof_combination_is_per_truck_and_never_combines_headlights() {
-        let lamp = LampDraw { truck: 0, lamp: 0, roof: false, lens: None, beam: Some(([0.0; 3], [0.0, 0.0, 1.0], 1.0)), rich: true, tone: [1.0; 3] };
+        let lamp = LampDraw { truck: 0, lamp: 0, roof: false, lens: None, beam: Some(([0.0; 3], [0.0, 0.0, 1.0], 1.0)), rich: true, tone: [1.0; 3], on: None };
         let roof = LampDraw { roof: true, ..lamp };
         let lens_only = LampDraw { beam: None, ..roof };
         let lamps = [lamp, lamp, roof, roof, roof, LampDraw { truck: 1, ..roof }, LampDraw { truck: 1, ..roof }, lens_only];

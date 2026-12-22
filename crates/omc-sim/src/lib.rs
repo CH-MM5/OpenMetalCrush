@@ -49,6 +49,7 @@ pub mod sound_model;
 pub mod spawn_ground;
 pub mod timing;
 pub mod trace;
+pub mod truck_parts;
 
 pub use init::SessionInit;
 pub use session::{Session, SessionError, StepInput};

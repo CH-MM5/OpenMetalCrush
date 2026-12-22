@@ -168,6 +168,8 @@ pub struct GroundSlotPbr {
     pub wet_darken: f32,
     pub ao_strength: f32,
     pub reflectance: f32,
+    /// How much of rain's shine it holds, 0 to 1 (omc-rules `SurfacePreset::rain_sheen`).
+    pub rain_sheen: f32,
     /// The slot's terrain maps (`GroundTiles::pbr_maps`), None for its values alone.
     pub map: Option<GroundSlotMap>,
 }
@@ -204,6 +206,7 @@ impl Default for GroundSlotPbr {
             wet_darken: 0.30,
             ao_strength: 0.70,
             reflectance: 0.40,
+            rain_sheen: 0.12,
             map: None,
         }
     }
@@ -377,12 +380,30 @@ pub struct TruckModel {
     pub suspension: Option<TruckRibbons>,
     /// The hull points, body feet in the game's axes: where crash damage dents the body (zone n at point n - 1).
     pub hull: Vec<[f64; 3]>,
+    /// A destructible truck's parts (omc-rules `truck_parts`), each a piece of `body`; none for any other truck.
+    pub destructible: Vec<TruckPart>,
     /// The TRK's lamps as the base look draws them (truck-object.js `createLamps`), in the TRK's order.
     pub lamps: Vec<TruckLamp>,
     /// A 4x4 Evolution truck's lens groups drawn again as their glow (truck-object.js `createEvoLampGlow`): each its
     /// group's triangles in its own art, added to the picture, unlit, at the brightness the race gives it
     /// (`RaceDraw::lamp_glows`).
     pub glows: Vec<SceneMesh>,
+}
+
+/// A destructible truck's part (truck-object.js `partGroups`), in the manifest's order. Departure: OpenMTM2 draws each
+/// part as a mesh of its own; here the parts follow the frame in the body's mesh, each with its own vertices, so the
+/// shadows, the reflection, the motion and the rays take the whole body as one, and what is off or hangs is in the
+/// vertices the body is drawn with (`Renderer::set_truck_body`).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct TruckPart {
+    /// Its vertices and its indices in `TruckModel::body` (both empty: a part without a model).
+    pub vertices: std::ops::Range<u32>,
+    pub indices: std::ops::Range<u32>,
+    /// What it turns about, body feet in the game's axes, and how it hangs (none: it never does).
+    pub pivot: [f64; 3],
+    pub hinge: Option<omc_rules::truck_parts::Hinge>,
+    /// The lamps on it, by their place in `TruckModel::lamps`.
+    pub lights: Vec<usize>,
 }
 
 /// A lamp as the base look draws it: a lens sprite `radius * 2` across in its own bitmap, and for a lamp with a cone

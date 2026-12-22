@@ -3,8 +3,8 @@
 // `PointsMaterial`): the game's twelve-frame puff sprites facing the camera, the flat tread ribbons that fade over the end
 // of their 70 s, and plain points for sparks and drops. A pass of their own after the lamps, blended as three.js blends
 // on its canvas.
-#import omc::view::{view, fog_mix, view_depth, cascade_shadow}
-#import omc::light::{sun_light, ambient_light}
+#import omc::view::{view, fog_mix, view_depth, air_shadow}
+#import omc::light::{sun_on_dust, ambient_light}
 
 struct Classic {
     // x: the tracks' clock (s); y: their life (s); z: the end of it they fade over (s); w: the puffs' brightness.
@@ -50,16 +50,15 @@ const LUMA: vec3<f32> = vec3<f32>(0.2126, 0.7152, 0.0722);
 // A puff's light at `at` (its middle `middle`, view depth `depth`), an OpenMetalCrush addition. Without Natural light
 // the game's own: its brightness alone. With it, the scene's light there as a share of the same in the open, so a puff
 // in the sun stays as bright as the game draws it while one in a shadow dims and one at dusk takes the sun's colour:
-// the sky's and the ground's light, and the sun's as much of it as the cascades let through (half at the middle, half
+// the sky's and the ground's light, and the sun's as much of it as the scene lets through (half at the middle, half
 // at the corner).
 fn puff_light(middle: vec3<f32>, at: vec3<f32>, depth: f32) -> vec3<f32> {
     if fx.right.w < 0.5 {
         return vec3<f32>(fx.clock.w);
     }
-    let to_sun = view.sun.xyz;
-    let sunlit = 0.5 * (cascade_shadow(middle, to_sun, depth) + cascade_shadow(at, to_sun, depth));
+    let sunlit = 0.5 * (air_shadow(middle, depth) + air_shadow(at, depth));
     let air = mix(ambient_light(vec3<f32>(0.0, -1.0, 0.0)), ambient_light(vec3<f32>(0.0, 1.0, 0.0)), 0.75);
-    let sun = sun_light();
+    let sun = sun_on_dust();
     let open = air + sun;
     return fx.clock.w * min((air + sun * sunlit) / max(dot(open, LUMA), 1e-4), vec3<f32>(1.5));
 }

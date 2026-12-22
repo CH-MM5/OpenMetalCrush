@@ -201,6 +201,14 @@ Silent updates to v0.7.5, ported under the same version:
   - `mtmnet` `check_client`: a message type that is not text is refused (server 0.4.4; fixtures regenerated).
   - Not needed in OMC: room-session.js's held notices (OMC's room session queues its events, polled after creation).
 
+- **Destructible trucks (`.TR2`, OpenMTM2's docs/DESTRUCTIBLE_TRUCKS.md, not in a release yet):** done. `omc-rules`
+  `truck_files` and `truck_parts` (the hinge turn, the crush), `omc-sim` `truck_parts` (when a part hangs and comes
+  off), `openmetalcrush` `truck_damage` (the pose) and `loose_parts`. Departures, all in drawing:
+  - The parts are vertices and indices of the one body mesh, not models of their own. A part that is off is folded to
+    its pivot in the body's buffer, and a loose one is drawn from its own range.
+  - Loose parts, as loose wheels, are not in the sun's shadow maps. With ray tracing they are in the rays' scene as
+    built, without their dents.
+
 ## OMC fixes to ported behaviour (2026-12-03)
 
 - **The helicopter on surface models (629cb0c with 7b6a923):** the user's report (the helicopter set the truck down

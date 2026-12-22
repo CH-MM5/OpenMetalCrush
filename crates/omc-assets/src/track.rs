@@ -506,6 +506,9 @@ pub(crate) fn add_truck(render: &mut RenderData, built: BuiltTruck) -> usize {
     for part in &mut truck.parts {
         link_model_textures(&mut part.model, &scope);
     }
+    for model in truck.destructible.iter_mut().filter_map(|p| p.model.as_mut()) {
+        link_model_textures(model, &scope);
+    }
     if let Some(s) = truck.suspension.as_mut() {
         s.shock_texture = scope.get(&s.shock_texture_name).copied();
         s.bar_texture = scope.get(&s.bar_texture_name).copied();
@@ -1828,5 +1831,31 @@ mod keepout_tests {
         let line = [CprLinePoint { pos: [100.0, 0.0, 200.0], left: 20.0, right: 25.0 }];
         assert_eq!(cpr_road_keepouts(Some(&line)), vec![Keepout { x: 100.0, z: 200.0, radius: 35.0 }]);
         assert!(cpr_road_keepouts(None).is_empty());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::render_data::{DestructiblePart, ModelMesh, Texture, TruckPart, TruckRender};
+
+    #[test]
+    fn a_destructible_trucks_parts_take_its_textures() {
+        let model = |texture: &str| Model { meshes: vec![ModelMesh { texture_name: texture.into(), ..Default::default() }], ..Default::default() };
+        let texture = |name: &str| Texture { name: name.into(), width: 1, height: 1, rgba: vec![255; 4], source: crate::render_data::ArtSource::Raw, has_alpha: false };
+        let built = BuiltTruck {
+            render: TruckRender {
+                parts: vec![TruckPart { role: "body".into(), model: model("FRAME.RAW") }],
+                destructible: vec![DestructiblePart::default(), DestructiblePart { model: Some(model("HOOD.RAW")), ..Default::default() }],
+                ..Default::default()
+            },
+            textures: vec![texture("FRAME.RAW"), texture("HOOD.RAW")],
+            ..Default::default()
+        };
+        let mut render = RenderData { textures: vec![texture("GRASS.RAW")], ..Default::default() };
+        let i = add_truck(&mut render, built);
+        let truck = &render.trucks[i];
+        assert_eq!(truck.parts[0].model.meshes[0].texture, Some(1));
+        assert_eq!(truck.destructible[1].model.as_ref().unwrap().meshes[0].texture, Some(2));
     }
 }

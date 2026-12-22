@@ -184,7 +184,7 @@ fn take_axle(body: &mut Model, info: &mut Vec<SmfMeshInfo>, is_axle: impl Fn(&st
 
 fn evo_truck(view: &PodSet, file: &str, game: &str) -> Option<BuiltTruck> {
     let bytes = view.read(&format!("TRUCK\\{file}")).ok().flatten()?;
-    let TruckManifest::Evo(manifest) = parse_truck_manifest(&bytes, Some(file)) else { return None };
+    let Ok(TruckManifest::Evo(manifest)) = parse_truck_manifest(&bytes, Some(file)) else { return None };
     let smf = |stem: &str| -> Option<(Model, Vec<SmfMeshInfo>)> {
         if stem.is_empty() {
             return None;
@@ -289,7 +289,7 @@ fn evo_truck(view: &PodSet, file: &str, game: &str) -> Option<BuiltTruck> {
     }
     missing.sort();
     Some(BuiltTruck {
-        sim: TruckSim { anchors: anchors.clone(), scrape_points: manifest.scrape_points.iter().map(xyz).collect(), tire: tire_ft, evo_spec: Some(spec), rest_hubs: None, game: Some(game.into()) },
+        sim: TruckSim { anchors: anchors.clone(), scrape_points: manifest.scrape_points.iter().map(xyz).collect(), tire: tire_ft, evo_spec: Some(spec), rest_hubs: None, game: Some(game.into()), parts: Vec::new() },
         render: TruckRender {
             file: String::new(),
             name: manifest.truck_name.clone(),
@@ -446,7 +446,7 @@ fn cpr_wheel_places(
 
 fn cpr_car(view: &PodSet, file: &str) -> Option<BuiltTruck> {
     let bytes = view.read(&format!("VEHICLE\\{file}")).ok().flatten()?;
-    let TruckManifest::CprCar(manifest) = parse_truck_manifest(&bytes, Some(file)) else { return None };
+    let Ok(TruckManifest::CprCar(manifest)) = parse_truck_manifest(&bytes, Some(file)) else { return None };
     let palettes = PaletteResolver::new(view, "CPR", None);
     let model = |name: Option<&str>| -> Option<Model> {
         let title = pod_path_title(name.unwrap_or(""));
@@ -513,6 +513,7 @@ fn cpr_car(view: &PodSet, file: &str) -> Option<BuiltTruck> {
             evo_spec: None,
             rest_hubs,
             game: Some("CPR".into()),
+            parts: Vec::new(),
         },
         render: TruckRender { file: String::new(), name: manifest.truck_name.clone(), game: Some("CPR".into()), parts, anchors, tire_lift, missing, ..Default::default() },
         textures,

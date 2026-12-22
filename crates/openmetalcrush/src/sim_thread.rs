@@ -115,6 +115,8 @@ pub struct SimFrame {
     pub results: Option<RaceView>,
     /// Each truck's crash damage: its code and the dents since its last repair.
     pub damage: Vec<crate::truck_damage::DamageView>,
+    /// The destructible trucks' parts and the loose ones; none when no truck has any.
+    pub parts: Option<omc_sim::truck_parts::PartsView>,
     /// The hull contacts of the last few ticks, each with the tick it came in, so a frame that skips a tick still
     /// throws its sparks ("Rich particles": `race_effects`).
     pub hits: Vec<TickHits>,
@@ -248,6 +250,18 @@ fn run(mut session: Session, rx: Receiver<SimCommand>, mut out: Writer<SimFrame>
                     }
                 }
                 SimCommand::CrashDamage(c) => {
+                    // The destructible trucks' parts go by the switch too, and by a saved race's codes (race.js
+                    // `crashParts`, `seedParts`).
+                    use crate::truck_damage::CrashCommand;
+                    match &c {
+                        CrashCommand::Enable(on) => {
+                            session.command(Command::CrashParts(*on));
+                        }
+                        CrashCommand::Adopt(codes) => {
+                            session.command(Command::SeedParts(codes.clone()));
+                        }
+                        _ => {}
+                    }
                     damage.command(c);
                 }
                 SimCommand::NetReplies(tx) => net = Some(tx),
@@ -341,6 +355,7 @@ fn run(mut session: Session, rx: Receiver<SimCommand>, mut out: Writer<SimFrame>
             f.ticks = ticks;
             f.results = results.clone();
             f.damage.clone_from(&damage.views);
+            f.parts = adv.parts;
             out.publish();
         } else if results.is_some() {
             let f = out.back();

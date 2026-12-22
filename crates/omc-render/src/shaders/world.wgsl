@@ -578,7 +578,7 @@ fn fs_main(in: VertexOut, @builtin(front_facing) front: bool) -> @location(0) ve
         );
         // Dynamic weather and truck-grime wetness (indoor parts keep dry via view.pbr.x == 0 or inst_flags bit 2 for cockpit).
         if (in.inst_flags & 2u) == 0u {
-            surf = pbr_wet_surface(surf, max(view.pbr.x, grime_wet), pbr_mat.params2.w, pbr_mat.params3.x);
+            surf = pbr_wet_surface(surf, max(view.pbr.x, grime_wet), pbr_mat.params2.w, pbr_mat.params3.x, 1.0);
         }
         let refl_dir = reflect(-view_dir, surf.normal);
         var env_base = pbr_env_sample(refl_dir, surf.roughness) * pbr_mat.params3.w;

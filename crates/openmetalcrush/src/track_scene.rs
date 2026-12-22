@@ -1203,6 +1203,12 @@ fn presynthesize_pbr(r: &RenderData, pbr: &PbrAdapt<'_>) -> HashMap<PbrCacheKey,
                 collect(ctx, m);
             }
         }
+        // A destructible truck's parts, as more of its body.
+        for model in t.destructible.iter().filter_map(|d| d.model.as_ref()) {
+            for m in &model.meshes {
+                collect(PbrCtx { scope: MaterialScope::TruckBody, truck: Some(&t.file), model: Some(&model.name) }, m);
+            }
+        }
     }
     for o in &r.objects {
         if let Some(model) = r.models.get(o.model) {
@@ -1270,6 +1276,7 @@ fn ground_slots_pbr(a: &omc_assets::render_data::Atlas, pb: &PbrAdapt<'_>) -> (V
             wet_darken: res.wet_darken,
             ao_strength: res.ao_strength,
             reflectance: res.reflectance,
+            rain_sheen: res.preset.rain_sheen(),
             map: pair.map(|i| GroundSlotMap {
                 pair: i as u32,
                 normal: maps.pairs[i].normal.is_some(),
@@ -1929,6 +1936,30 @@ fn evo_glow_groups(t: &TruckRender) -> Vec<(usize, usize, f64)> {
         .collect()
 }
 
+/// `more` after what `mesh` has: its vertices' and its indices' places in it. An array one of the two lacks is filled
+/// for it (a normal straight up, white, the art's corner), as the renderer reads each by its length.
+fn append(mesh: &mut SceneMesh, more: SceneMesh) -> (std::ops::Range<u32>, std::ops::Range<u32>) {
+    let (n, m) = (mesh.positions.len() / 3, more.positions.len() / 3);
+    let first = mesh.indices.len() as u32;
+    fn join<T: Copy>(a: &mut Vec<T>, b: Vec<T>, n: usize, m: usize, fill: &[T]) {
+        if a.is_empty() && b.is_empty() {
+            return;
+        }
+        let each = fill.len();
+        a.extend(fill.iter().cycle().skip(a.len() % each).take((n * each).saturating_sub(a.len())));
+        let short = (m * each).saturating_sub(b.len());
+        a.extend(b);
+        a.extend(fill.iter().cycle().skip(a.len() % each).take(short));
+    }
+    join(&mut mesh.uvs, more.uvs, n, m, &[0.0, 0.0]);
+    join(&mut mesh.normals, more.normals, n, m, &[0.0, 1.0, 0.0]);
+    join(&mut mesh.colors, more.colors, n, m, &[255; 4]);
+    mesh.positions.extend(more.positions);
+    mesh.indices.extend(more.indices.iter().map(|i| i + n as u32));
+    mesh.parts.extend(more.parts.into_iter().map(|p| MeshPart { first_index: p.first_index + first, ..p }));
+    (n as u32..(n + m) as u32, first..mesh.indices.len() as u32)
+}
+
 /// A truck's parts by role (`createTruckObject`): the body at the origin, each corner's tire (its own, else the left
 /// or right one by the side it is on) about its hub, the axles about their middles.
 fn truck_model(p: &mut Packer<'_>, r: &RenderData, t: &TruckRender, look: Look) -> TruckModel {
@@ -2038,10 +2069,21 @@ fn truck_model(p: &mut Packer<'_>, r: &RenderData, t: &TruckRender, look: Look) 
             Some(SceneMesh { positions: mesh.positions[..n * 3].to_vec(), uvs, indices: (0..n as u32).collect(), parts: vec![MeshPart { first_index: 0, index_count: n as u32, material }], ..Default::default() })
         })
         .collect();
+    // A destructible truck's parts after its frame, in the one mesh (`TruckPart`).
+    let mut body = mesh(p, part("body"), MaterialScope::TruckBody);
+    let destructible = t
+        .destructible
+        .iter()
+        .map(|d| {
+            let (vertices, indices) = append(&mut body, mesh(p, d.model.as_ref(), MaterialScope::TruckBody));
+            omc_render::TruckPart { vertices, indices, pivot: d.spec.pivot, hinge: d.spec.hinge, lights: d.lights.clone() }
+        })
+        .collect();
     TruckModel {
         glows,
         lamps,
-        body: mesh(p, part("body"), MaterialScope::TruckBody),
+        body,
+        destructible,
         wheels,
         axles,
         hubs,

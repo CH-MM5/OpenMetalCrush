@@ -209,11 +209,13 @@ impl Model {
 }
 
 /// A truck model's parts' models (none where a part has nothing solid), and where its body's vertices start.
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Default)]
 pub struct TruckModels {
     pub body: Option<usize>,
     pub wheels: [Option<usize>; 4],
     pub axles: [Option<usize>; 2],
+    /// A destructible truck's parts, for when they are loose (as built: a dent does not show in the rays).
+    pub parts: Vec<Option<usize>>,
     pub body_first_vertex: u32,
 }
 
@@ -226,6 +228,8 @@ pub enum RtPart {
     Dented { truck: usize, model: usize },
     Wheel { model: usize, wheel: usize },
     Axle { model: usize, axle: usize },
+    /// A part that came off a destructible truck.
+    Part { model: usize, part: usize },
     /// A recovery helicopter's airframe.
     Heli,
 }
@@ -979,6 +983,7 @@ impl RtScene {
                 RtPart::Body { model } => self.trucks.get(model).and_then(|t| t.body),
                 RtPart::Wheel { model, wheel } => self.trucks.get(model).and_then(|t| t.wheels.get(wheel).copied().flatten()),
                 RtPart::Axle { model, axle } => self.trucks.get(model).and_then(|t| t.axles.get(axle).copied().flatten()),
+                RtPart::Part { model, part } => self.trucks.get(model).and_then(|t| t.parts.get(part).copied().flatten()),
                 RtPart::Heli => self.heli,
                 RtPart::Dented { truck, model } => {
                     let placed = match (self.dented.get(&truck), self.trucks.get(model).and_then(|t| t.body)) {

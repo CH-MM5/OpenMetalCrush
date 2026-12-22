@@ -239,6 +239,8 @@ pub struct App {
     crash_physics: bool,
     truck_models: Vec<TruckModel>,
     body_dents: crate::truck_damage::BodyDents,
+    /// The parts that came off destructible trucks, as drawn.
+    loose_parts: crate::loose_parts::LooseParts,
     /// A film has drawn its own dents on the trucks: the race's go back when it closes.
     bodies_lent: bool,
     /// Each truck's lamp switch (game/truck-lights.js; the Headlights key switches the player's).
@@ -432,6 +434,7 @@ impl App {
             crash_physics: false,
             truck_models: Vec::new(),
             body_dents: Default::default(),
+            loose_parts: Default::default(),
             bodies_lent: false,
             lamps: Vec::new(),
             effects: None,
@@ -1043,7 +1046,9 @@ impl App {
             let whole = wheels_mine.as_ref().is_some_and(|m| {
                 let worn = m.get("wheels").and_then(serde_json::Value::as_array).is_some_and(|w| w.iter().any(|x| x.as_f64().unwrap_or(0.0) < 1.0));
                 let axle = m.get("axles").and_then(serde_json::Value::as_array).is_some_and(|a| a.iter().any(|x| x.as_bool() == Some(true)));
-                !worn && !axle
+                // A destructible truck's part to put back is work for the crew too.
+                let part = self.run.as_ref().and_then(|r| r.frame.parts.as_ref()?.trucks.first().copied().flatten()).is_some_and(|p| (p.off | p.hanging) != 0);
+                !worn && !axle && !part
             });
             if wheels_mine.is_some() && (pit.is_some() || whole) {
                 let text = if pit.is_some() { TEXT_PIT } else { TEXT_NOTHING };
@@ -1306,6 +1311,7 @@ impl App {
         self.tree_shown = None;
         self.lamp_clock_ms = 0.0;
         self.body_dents = Default::default();
+        self.loose_parts = Default::default();
         self.wheels_news = Default::default();
         self.lamps = vec![omc_rules::truck_lights::lamps_at_start(omc_rules::truck_lights::weather_lamps(self.weather)); self.truck_count];
         let sim = sim_thread::spawn(race.session);
@@ -1771,12 +1777,13 @@ impl App {
         if self.bodies_lent && self.replay.is_none() {
             self.bodies_lent = false;
             let renderer = &mut run.renderer;
-            self.body_dents.reupload(|i, model, body| renderer.set_truck_body(i, model, body));
+            self.body_dents.reupload(&self.truck_models, |i, model, body| renderer.set_truck_body(i, model, body));
         }
         if fresh {
             // The dents the session's contacts made (truck-object.js `dents`).
             let renderer = &mut run.renderer;
-            self.body_dents.update(&frame.damage, &self.slot_models, &self.truck_models, &self.looks.truck_lamps, |i, model, body| renderer.set_truck_body(i, model, body));
+            let parts = frame.parts.as_ref().map_or(&[][..], |p| &p.trucks);
+            self.body_dents.update(&frame.damage, parts, &self.slot_models, &self.truck_models, &self.looks.truck_lamps, |i, model, body| renderer.set_truck_body(i, model, body));
             if let Some(b) = self.bench.as_mut() {
                 if since_first >= settle {
                     b.sim(frame.busy_ms_total, frame.ticks, frame.steps);
@@ -2197,7 +2204,7 @@ impl App {
             .iter()
             .enumerate()
             .map(|(i, p)| {
-                let mut truck = crate::race_looks::pool_truck(p, self.lamps.get(i).copied().unwrap_or(0), self.slot_models.get(i).and_then(|&m| self.looks.truck_lamps.get(m)).map_or(&[], |l| l.as_slice()));
+                let mut truck = crate::race_looks::pool_truck(p, self.lamps.get(i).copied().unwrap_or(0), &omc_rules::truck_lights::lamps_left(self.slot_models.get(i).and_then(|&m| self.looks.truck_lamps.get(m)).map_or(&[], |l| l.as_slice()), self.body_dents.knocks(i)));
                 truck.cabin_owner = seated.is_some() && i == target;
                 truck
             })
@@ -2205,7 +2212,8 @@ impl App {
         let mut pools = crate::race_looks::ground_pools(&pool_trucks, self.shell.settings.truck_lamps, self.weather, camera.position);
         let roof_trucks: Vec<_> = shown.iter().enumerate().filter_map(|(i, p)| {
             let list = self.slot_models.get(i).and_then(|&m| self.looks.truck_lamps.get(m))?;
-            crate::race_looks::roof_pool_truck(p, self.lamps.get(i).copied().unwrap_or(0), list).map(|mut truck| {
+            let list = omc_rules::truck_lights::lamps_left(list, self.body_dents.knocks(i));
+            crate::race_looks::roof_pool_truck(p, self.lamps.get(i).copied().unwrap_or(0), &list).map(|mut truck| {
                 truck.cabin_owner = seated.is_some() && i == target;
                 truck
             })
@@ -2241,6 +2249,10 @@ impl App {
             rear_pools.extend(rear.into_iter().take(4));
         }
         let beacon_pools = crate::race_looks::nearest_beacon_pools(beacons, camera.position);
+        // The parts that came off destructible trucks, at the copies nearest the camera's truck (loose-parts.js).
+        let (loose_from, world_ft) = (shown.get(target).map(|p| p.pos), self.world_ft);
+        let loose_near = |pos: [f64; 3]| omc_render::frame::nearest_copy(pos, loose_from.unwrap_or(pos), world_ft);
+        self.loose_parts.update(frame.parts.as_ref().filter(|_| !fly_by), &self.body_dents, &self.slot_models, &self.truck_models, loose_near, &mut run.renderer);
         // The lamps, the cockpit the view sits in, the mirror and the drag tree (`race_looks`).
         let knocks: Vec<&[omc_rules::truck_lights::Knock]> = (0..shown.len()).map(|i| self.body_dents.knocks(i)).collect();
         let mirror_window = self.race_hud.race.art.cockpit.as_ref().and_then(|c| c.layout.as_ref()?.mirrors.first()).map(|m| m.location);
@@ -2260,6 +2272,7 @@ impl App {
                 turn: self.rig.cockpit_panel_turn(),
                 flying: self.flyer.as_ref().is_some_and(|f| f.enabled()) || fly_by,
                 fly_by,
+                glowing: &self.loose_parts.glowing,
                 lamp_switches: &self.lamps,
                 knocks: &knocks,
                 weather: self.weather,
@@ -2434,6 +2447,7 @@ impl App {
                 ghost: self.race_scene.as_ref().and_then(|s| s.ghost).filter(|_| !fly_by),
                 truck_looks: self.race_scene.as_ref().filter(|_| !fly_by).map_or(&[][..], |s| &s.looks),
                 loose_tires: self.race_scene.as_ref().filter(|_| !fly_by).map_or(&[][..], |s| &s.loose),
+                loose_parts: &self.loose_parts.drawn,
             },
         };
         // The harness's picture: the last frame of the measurement is drawn where it can be read back.
@@ -3423,6 +3437,7 @@ impl App {
             stored_view: s.view,
             names_mode,
             truck_names: self.race_hud.race.truck_names.clone(),
+            tr2_trucks: self.menu_race.as_ref().map(|m| m.catalog.trucks.iter().filter(|t| omc_rules::truck_files::is_tr2_file(&t.file)).cloned().collect()).unwrap_or_default(),
             course: self.straights.clone(),
             course_open: self.race_hud.race.open,
             fly_controls: s.fly_controls,

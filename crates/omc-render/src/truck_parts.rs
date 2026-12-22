@@ -3,7 +3,7 @@
 //! (`ribbons`, the suspension part of `update`, with game/suspension.js), and a body's own vertices once crash damage
 //! has dented it (`dent`, `repair`: the dents are made by the app, the body is uploaded again only when it changes).
 
-use crate::renderer::{material_vertex, Vertex};
+use crate::renderer::{material_vertex, Draw, Vertex};
 use crate::scene::TruckRibbons;
 use crate::truck::TruckPose;
 use glam::{Mat4, Quat, Vec3};
@@ -63,6 +63,10 @@ pub(crate) struct TruckParts {
     pub dented: HashMap<usize, (usize, wgpu::Buffer)>,
     /// Each dented body's generation, counted up as it is dented again (the rays' structure of it, rt.rs).
     pub dent_gens: HashMap<usize, u64>,
+    /// The parts that came off dented (`Renderer::set_loose_part`), by their number: their own vertices.
+    pub loose: HashMap<u64, wgpu::Buffer>,
+    /// This frame's loose parts drawn from those: the instance, the number, the truck model and the part.
+    pub loose_now: Vec<(u32, u64, usize, usize)>,
     /// The dented bodies' vertices are read by the rays' structures (rt.rs): with `BLAS_INPUT`.
     pub blas_input: bool,
 }
@@ -92,15 +96,7 @@ impl TruckParts {
             self.dented.remove(&index);
             return;
         };
-        let mut verts = template.to_vec();
-        for (i, v) in verts.iter_mut().enumerate() {
-            if let Some(p) = positions.get(i * 3..i * 3 + 3) {
-                v.pos = [p[0], p[1], p[2]];
-            }
-            if let Some(n) = normals.get(i * 3..i * 3 + 3) {
-                v.normal = [n[0], n[1], n[2]];
-            }
-        }
+        let verts = moved(template, positions, normals);
         let bytes: &[u8] = bytemuck::cast_slice(&verts);
         *self.dent_gens.entry(index).or_default() += 1;
         match self.dented.get(&index) {
@@ -113,12 +109,61 @@ impl TruckParts {
             }
         }
     }
+
+    /// Loose part `id` with the vertices it came off with (`template` its own as loaded).
+    pub fn set_loose(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, id: u64, template: &[Vertex], positions: &[f32], normals: &[f32]) {
+        let verts = moved(template, positions, normals);
+        let bytes: &[u8] = bytemuck::cast_slice(&verts);
+        if bytes.is_empty() {
+            return;
+        }
+        let b = device.create_buffer(&wgpu::BufferDescriptor { label: Some("loose part"), size: bytes.len() as u64, usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
+        queue.write_buffer(&b, 0, bytes);
+        self.loose.insert(id, b);
+    }
+}
+
+/// `template` with its places and normals replaced.
+fn moved(template: &[Vertex], positions: &[f32], normals: &[f32]) -> Vec<Vertex> {
+    let mut verts = template.to_vec();
+    for (i, v) in verts.iter_mut().enumerate() {
+        if let Some(p) = positions.get(i * 3..i * 3 + 3) {
+            v.pos = [p[0], p[1], p[2]];
+        }
+        if let Some(n) = normals.get(i * 3..i * 3 + 3) {
+            v.normal = [n[0], n[1], n[2]];
+        }
+    }
+    verts
+}
+
+/// The draws of indices `part` (in the body's mesh) among the body's (`body`, whose neighbours were joined as one).
+pub(crate) fn part_draws(body: &[Draw], part: &std::ops::Range<u32>) -> Vec<Draw> {
+    let Some(first) = body.iter().map(|dr| dr.first_index).min() else { return Vec::new() };
+    let (from, to) = (first + part.start, first + part.end);
+    body.iter()
+        .filter_map(|dr| {
+            let (a, b) = (dr.first_index.max(from), (dr.first_index + dr.index_count).min(to));
+            (a < b).then(|| Draw { first_index: a, index_count: b - a, ..*dr })
+        })
+        .collect()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::scene::Material;
+
+    #[test]
+    fn a_parts_draws_are_cut_from_the_bodys() {
+        let dr = |first_index, index_count, array| Draw { array, key: Default::default(), first_index, index_count, base_vertex: 7 };
+        // The body starts at index 100: its frame 0..30 and a part 30..60, the first draw over both.
+        let body = [dr(100, 45, 1), dr(145, 15, 2)];
+        let cut: Vec<_> = part_draws(&body, &(30..60)).iter().map(|d| (d.array, d.first_index, d.index_count, d.base_vertex)).collect();
+        assert_eq!(cut, vec![(1, 130, 15, 7), (2, 145, 15, 7)]);
+        assert!(part_draws(&body, &(30..30)).is_empty());
+        assert!(part_draws(&[], &(0..3)).is_empty());
+    }
 
     #[test]
     fn ribbons_and_shafts_of_a_truck_at_rest() {

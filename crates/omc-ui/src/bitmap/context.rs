@@ -324,7 +324,7 @@ impl MenuContext<'_> {
     /// The current driver's truck, or the first one shown.
     pub fn player_truck(&self) -> Option<String> {
         let shown = self.trucks_shown();
-        let last = self.data.profiles.current_driver().last_truck.clone();
-        shown.iter().find(|t| Some(&t.file) == last.as_ref()).or(shown.first()).map(|t| t.file.clone())
+        let last = self.data.profiles.current_driver().last_truck.as_deref().and_then(|f| self.catalog.truck(f)).map(|t| t.file.as_str());
+        shown.iter().find(|t| Some(t.file.as_str()) == last).or(shown.first()).map(|t| t.file.clone())
     }
 }

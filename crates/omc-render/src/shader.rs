@@ -350,6 +350,7 @@ mod tests {
             (crate::ground::GROUND, &["GROUND_PBR"]),
             (CLASSIC_EFFECTS, &["NATURAL_LIGHT"]),
             (CLASSIC_EFFECTS, &["LINEAR_OUT", "NATURAL_LIGHT"]),
+            (CLASSIC_EFFECTS, &["LINEAR_OUT", "NATURAL_LIGHT", "RT_SHADOWS"]),
             (WORLD, &["VOLUMETRIC"]),
             (WORLD, &["WORLD_COPIES", "VOLUMETRIC", "NATURAL_LIGHT"]),
             (WORLD, &["BACKDROP", "VOLUMETRIC"]),

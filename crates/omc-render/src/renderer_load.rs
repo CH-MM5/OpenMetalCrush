@@ -220,6 +220,7 @@ impl Renderer {
         // A new track's water takes the mirrored picture anew (water.rs `set_mirror`).
         self.water_mirror = None;
         self.truck_parts.dented.clear();
+        self.truck_parts.loose.clear();
         self.came_loose.clear();
         let (size, _, _) = self.chain_for(visuals);
         let drawn_for = (self.eyes(), self.config.format);
@@ -815,7 +816,6 @@ impl Loader {
             (airframe, rotors, teryl)
         });
         let backdrops: Vec<Draw> = scene.backdrops.iter().flat_map(|m| geo.add(m)).collect();
-        let mut pending_body: Vec<Draw> = Vec::new();
         let loaded: Vec<LoadedTruck> = trucks
             .iter()
             .map(|t| {
@@ -829,15 +829,13 @@ impl Loader {
                     };
                     [reg(&r.bar), reg(&r.shock)]
                 });
+                let from = geo.vertices.len();
+                let body = geo.add(&t.body);
+                let body_template = geo.vertices[from..].to_vec();
                 LoadedTruck {
-                    body_template: {
-                        let from = geo.vertices.len();
-                        let draws = geo.add(&t.body);
-                        let template = geo.vertices[from..].to_vec();
-                        pending_body = draws;
-                        template
-                    },
-                    body: std::mem::take(&mut pending_body),
+                    parts: t.destructible.iter().map(|p| (p.vertices.clone(), crate::truck_parts::part_draws(&body, &p.indices))).collect(),
+                    body_template,
+                    body,
                     shaft: if t.suspension.is_some() { geo.add(&t.driveshaft) } else { Vec::new() },
                     ribbons: t.suspension,
                     ribbon_pbr,
@@ -945,6 +943,7 @@ impl Loader {
                         body: b.model(&rt_draws(&t.body), false),
                         wheels: std::array::from_fn(|k| b.model(&rt_draws(&t.wheels[k]), false)),
                         axles: std::array::from_fn(|k| b.model(&rt_draws(&t.axles[k]), false)),
+                        parts: t.parts.iter().map(|(_, draws)| b.model(&rt_draws(draws), false)).collect(),
                         body_first_vertex: t.body.first().map_or(0, |dr| dr.base_vertex.max(0) as u32),
                     };
                     b.truck(models);
@@ -1454,7 +1453,7 @@ impl Loader {
         let (true, false, true, Some(art)) = (wanted, self.visuals.on.particles, self.track.is_some(), art) else { return };
         // The lamps' picture: without the sRGB encoding, or the lens's half floats.
         let (format, samples, linear) = self.after_target();
-        match crate::classic_effects::ClassicEffects::new(&self.device, &self.queue, &mut self.shaders, &self.pipelines.view_layout, format, samples, linear, art) {
+        match crate::classic_effects::ClassicEffects::new(&self.device, &self.queue, &mut self.shaders, &self.pipelines.view_layout, format, samples, linear, self.visuals.rt.shadows, art) {
             Ok(c) => self.classic = Some(c),
             Err(e) => eprintln!("the game's dust: {e}"),
         }

@@ -133,12 +133,16 @@ fn wall(w: &Wall) -> Value {
 
 fn truck(t: &TruckSim) -> Value {
     let anchors = if t.anchors.iter().all(Option::is_some) { json!(t.anchors) } else { Value::Null };
-    json!({
+    let mut o = json!({
         "anchors": anchors, "scrapePoints": t.scrape_points,
         "tire": t.tire.map(|t| json!({ "radiusFt": t.radius_ft, "widthFt": t.width_ft })),
         "evo": t.evo_spec.as_ref().map(|s| serde_json::to_value(s).unwrap_or_default()),
         "cpr": t.game.as_deref() == Some("CPR"), "restHubs": t.rest_hubs,
-    })
+    });
+    if !t.parts.is_empty() {
+        o["parts"] = json!(t.parts);
+    }
+    o
 }
 
 /// The init's typed arrays, kept out of the JSON.

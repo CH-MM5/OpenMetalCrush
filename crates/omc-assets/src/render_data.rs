@@ -327,6 +327,19 @@ pub struct TruckRender {
     /// origin): where 4x42.exe's Hood view sits (OMC only, user 2026-12-14; omc-rules `cameras::evo_hood_eye`). None
     /// for the other games' trucks.
     pub driver_head: Option<[f64; 3]>,
+    /// A destructible truck's parts (`.TR2`), in the manifest's order; empty for any other.
+    pub destructible: Vec<DestructiblePart>,
+}
+
+/// A part of a destructible truck (truck-build.js `destructibleParts`): its model, put at its offset here so it is drawn
+/// in the body's own frame and dented by the body's zones, and what the rules need of it. One without its model is never
+/// drawn or lost, and keeps its number for the masks.
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct DestructiblePart {
+    pub model: Option<Model>,
+    pub spec: omc_rules::truck_parts::PartSpec,
+    /// The truck's lamps that go with it, by their number in `TruckRender::lights`.
+    pub lights: Vec<usize>,
 }
 
 /// A lamp of a truck's TRK (truck-build.js `lights`, game/truck-lights.js): its type, where it sits (body feet, game

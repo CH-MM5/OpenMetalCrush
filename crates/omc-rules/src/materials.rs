@@ -89,6 +89,22 @@ pub enum SurfacePreset {
 }
 
 impl SurfacePreset {
+    /// How much of rain's shine ground of this matter holds, 0 to 1 (ground.wgsl `GroundMat::sheen`): earth, sand and
+    /// grass drink the rain and only darken, while water stands as a film on what does not let it in. It holds whatever
+    /// wet roughness a pack gives the ground.
+    pub fn rain_sheen(self) -> f32 {
+        match self {
+            Self::Dirt | Self::Sand | Self::Grass | Self::Foliage | Self::Fabric => 0.08,
+            Self::Snow | Self::Generic => 0.12,
+            Self::Wood | Self::Brick | Self::Rubber => 0.2,
+            Self::Rock | Self::Mud => 0.25,
+            Self::Concrete => 0.35,
+            Self::Asphalt => 0.45,
+            Self::RustedMetal => 0.5,
+            Self::AutomotivePaint | Self::PaintedMetal | Self::Chrome | Self::BrushedMetal | Self::Glass | Self::Ice | Self::Plastic | Self::EmissiveLamp => 1.0,
+        }
+    }
+
     /// Whether the preset is ground or the plain matter laid in it: dirt, grass, sand, mud, rock, concrete, asphalt,
     /// brick and wood. Ground of these kinds shares `GROUND_REFLECTANCE`.
     pub fn is_ground(self) -> bool {
@@ -1480,6 +1496,16 @@ mod tests {
     fn manifest_rejects_wrong_format_or_future_version() {
         assert!(MaterialPackManifest::parse_json(r#"{"format":"wrong","version":1}"#).is_err());
         assert!(MaterialPackManifest::parse_json(r#"{"format":"omc-material-layer","version":99}"#).is_err());
+    }
+
+    #[test]
+    fn rain_shines_on_pavement_and_soaks_into_earth() {
+        use SurfacePreset::*;
+        for soft in [Dirt, Sand, Grass] {
+            assert!(soft.rain_sheen() <= 0.1 && soft.rain_sheen() < Rock.rain_sheen());
+        }
+        assert!(Rock.rain_sheen() < Concrete.rain_sheen() && Concrete.rain_sheen() < Asphalt.rain_sheen());
+        assert!(Asphalt.rain_sheen() < Ice.rain_sheen());
     }
 
     #[test]

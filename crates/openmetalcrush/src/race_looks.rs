@@ -33,6 +33,8 @@ pub struct LooksCx<'a> {
     pub turn: u32,
     pub flying: bool,
     pub fly_by: bool,
+    /// The lamps on the parts that just came off, still glowing (`loose_parts`).
+    pub glowing: &'a [crate::loose_parts::Glowing],
     /// Each truck's lamp switch, and its lamps' knocks.
     pub lamp_switches: &'a [u8],
     pub knocks: &'a [&'a [Knock]],
@@ -109,8 +111,11 @@ pub fn truck_lamps(index: usize, pose: &TruckPose, list: &[tl::Lamp], state: &La
             continue;
         }
         let knock = knocks.get(k).copied().unwrap_or_default();
-        let dir = tl::lamp_direction(tl::lamp_heading(lamp, seconds) + knock.heading, lamp.pitch + knock.pitch);
-        let at: [f64; 3] = std::array::from_fn(|j| lamp.pos[j] + knock.pos[j]);
+        if knock.gone {
+            continue;
+        }
+        let dir = knock.aim(tl::lamp_direction(tl::lamp_heading(lamp, seconds) + knock.heading, lamp.pitch + knock.pitch));
+        let at = knock.place(lamp);
         let lens = match rich {
             Some(r) => tl::rich_lens(lamp, level, r.daylight, state.cockpit, at, dir, viewer),
             None => tl::base_lens(lamp.radius, level, state.cockpit, at, dir, viewer),
@@ -123,7 +128,7 @@ pub fn truck_lamps(index: usize, pose: &TruckPose, list: &[tl::Lamp], state: &La
         if lens.is_some() || beam.is_some() {
             // A lamp's own colour (`lampTone`); a kind without one glows white (`artTone` of no bitmap).
             let tone = tl::lamp_tone(lamp).map(f32s).unwrap_or([1.0; 3]);
-            out.push(LampDraw { truck: index, lamp: k, roof: lamp.kind == 3, lens, beam, rich: rich.is_some(), tone });
+            out.push(LampDraw { truck: index, lamp: k, roof: lamp.kind == 3, lens, beam, rich: rich.is_some(), tone, on: None });
         }
     }
     out
@@ -166,11 +171,28 @@ fn lamps(cx: &LooksCx) -> (Vec<LampDraw>, Vec<LampGlow>) {
         };
         let rich = cx.settings.truck_lamps.then(|| RichLamps::in_weather(cx.weather));
         out.extend(truck_lamps(i, pose, list, &state, cx.knocks.get(i).copied().unwrap_or(&[]), cx.camera.position, cx.lamp_clock_ms, rich));
+        // Its parts just off: their lenses alone, where they lie, the truck's own switch and brakes lighting them.
+        for g in cx.glowing.iter().filter(|g| g.truck == i) {
+            out.extend(loose_lamps(g, list, &LampState { cockpit: false, ..state }, cx.camera.position, cx.lamp_clock_ms, rich));
+        }
         if let Some(g) = cx.slot_models.get(i).and_then(|m| cx.looks.truck_glows.get(*m)).filter(|g| !g.is_empty()) {
             glows.extend(evo_glows(i, pose, list, g, &state, cx.camera.position, cx.lamp_clock_ms));
         }
     }
     (out, glows)
+}
+
+/// The lenses of a part that came off (truck-object.js `looseLens`), without their beams. Departure: OpenMTM2 keeps each
+/// lens as bright as it last shone, seen from anywhere; here it is drawn as the truck's lamps are, by their switch now
+/// and by how it faces the eye.
+fn loose_lamps(g: &crate::loose_parts::Glowing, list: &[tl::Lamp], state: &LampState, eye: [f64; 3], clock_ms: f64, rich: Option<RichLamps>) -> Vec<LampDraw> {
+    let mut lamps = truck_lamps(g.truck, &g.pose, list, state, &[], eye, clock_ms, rich);
+    lamps.retain(|l| g.lights.contains(&l.lamp) && l.lens.is_some());
+    for l in &mut lamps {
+        l.beam = None;
+        l.on = Some(g.on);
+    }
+    lamps
 }
 
 /// The frame's look.
@@ -337,18 +359,19 @@ pub fn beacon_pools(pose: &TruckPose, list: &[tl::Lamp], beacons: &[BeaconLamp],
     let active: Vec<_> = beacons.iter().filter_map(|b| {
         let lamp = list.get(b.lamp)?;
         let level = tl::lamp_level(lamp, &state);
-        (level > 0.0 && tl::blink_on(lamp, clock_ms)).then_some((b, lamp, level))
+        // Not one that went with its part.
+        (!knocks.get(b.lamp).is_some_and(|k| k.gone) && level > 0.0 && tl::blink_on(lamp, clock_ms)).then_some((b, lamp, level))
     }).collect();
     let count = active.len().max(1) as f64;
     let individual = active.into_iter().map(|(b, lamp, level)| {
         let knock = knocks.get(b.lamp).copied().unwrap_or_default();
         // The ray-traced emitter is a little above the lens to avoid the cab roof occluding it.
-        let mut local = std::array::from_fn(|j| lamp.pos[j] + knock.pos[j]);
+        let mut local = knock.place(lamp);
         local[1] += 1.2;
         let at = turn(local);
         let spinning = lamp.spin.abs() > 1e-6;
         let aim = if spinning {
-            tl::lamp_direction(tl::lamp_heading(lamp, clock_ms / 1000.0) + knock.heading, (lamp.pitch + knock.pitch).min(-0.35))
+            knock.aim(tl::lamp_direction(tl::lamp_heading(lamp, clock_ms / 1000.0) + knock.heading, (lamp.pitch + knock.pitch).min(-0.35)))
         } else {
             [0.0, -1.0, 0.0]
         };
@@ -414,8 +437,9 @@ pub fn rear_pools(pose: &TruckPose, list: &[tl::Lamp], state: &LampState, knocks
         let level = tl::lamp_level(lamp, &LampState { cockpit: false, ..*state });
         if level <= 0.0 { continue; }
         let knock = knocks.get(i).copied().unwrap_or_default();
-        let at = turn(std::array::from_fn(|j| lamp.pos[j] + knock.pos[j]));
-        let dir = turn(tl::lamp_direction(std::f64::consts::PI + knock.heading, -0.55 + knock.pitch));
+        if knock.gone { continue; }
+        let at = turn(knock.place(lamp));
+        let dir = turn(knock.aim(tl::lamp_direction(std::f64::consts::PI + knock.heading, -0.55 + knock.pitch)));
         let position: [f64; 3] = std::array::from_fn(|j| pose.pos[j] + at[j]);
         let target: [f64; 3] = std::array::from_fn(|j| position[j] + dir[j] * 10.0);
         let (distance, intensity) = if lamp.kind == 5 { (45.0, 1.5) } else { (22.0, 1.2) };

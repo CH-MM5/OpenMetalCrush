@@ -129,6 +129,56 @@ pub struct Knock {
     pub pos: [f64; 3],
     pub heading: f64,
     pub pitch: f64,
+    /// How far a dent took the panel of the part the lamp is on (truck-object.js `fit`), body axes.
+    pub shift: [f64; 3],
+    /// The lamp went with the part it was on (a destructible truck's; truck-object.js `pose`: `{ gone }`).
+    pub gone: bool,
+    /// Its part hangs: the lamp's place and aim turn with it (`{ pivot, turn }`).
+    pub hung: Option<Hung>,
+}
+
+/// How a hanging part is turned: about `pivot` (body axes, feet) by `turn` (row-major).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Hung {
+    pub pivot: [f64; 3],
+    pub turn: [f64; 9],
+}
+
+impl Hung {
+    fn turned(&self, v: [f64; 3], about: [f64; 3]) -> [f64; 3] {
+        let d: [f64; 3] = std::array::from_fn(|k| v[k] - about[k]);
+        std::array::from_fn(|r| about[r] + (0..3).map(|k| self.turn[r * 3 + k] * d[k]).sum::<f64>())
+    }
+    /// A place of the part, as it hangs.
+    pub fn place(&self, at: [f64; 3]) -> [f64; 3] {
+        self.turned(at, self.pivot)
+    }
+    /// A direction of the part, as it hangs.
+    pub fn aim(&self, direction: [f64; 3]) -> [f64; 3] {
+        self.turned(direction, [0.0; 3])
+    }
+}
+
+impl Knock {
+    /// Where the lamp is now, body axes (`hungLamp`).
+    pub fn place(&self, light: &Lamp) -> [f64; 3] {
+        let at = std::array::from_fn(|k| light.pos[k] + self.pos[k] + self.shift[k]);
+        self.hung.map_or(at, |h| h.place(at))
+    }
+    /// The aim `direction`, turned with the part the lamp is on.
+    pub fn aim(&self, direction: [f64; 3]) -> [f64; 3] {
+        self.hung.map_or(direction, |h| h.aim(direction))
+    }
+}
+
+/// The lamps still on the truck, for the light they throw together (race.js: `headlightPool` of the lamps not in
+/// `lampsGone()`).
+pub fn lamps_left<'a>(lights: &'a [Lamp], knocks: &[Knock]) -> std::borrow::Cow<'a, [Lamp]> {
+    if knocks.iter().any(|k| k.gone) {
+        lights.iter().enumerate().filter(|(i, _)| !knocks.get(*i).is_some_and(|k| k.gone)).map(|(_, l)| *l).collect::<Vec<_>>().into()
+    } else {
+        lights.into()
+    }
 }
 
 /// `knockLamp`: one damage call on zone point `point` with the zone's direction `direction` (body axes). A lamp near it

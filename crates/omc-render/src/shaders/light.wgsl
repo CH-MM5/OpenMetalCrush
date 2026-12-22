@@ -27,6 +27,17 @@ fn sun_light() -> vec3<f32> {
 #endif
 }
 
+// The sun's light on dust and what else flies low over the ground. With Natural light it falls off with the sun's height
+// as it does on the ground the dust rose from: whole from 45 degrees up (the stock levels' sun), a quarter at Dusk's 11
+// degrees. Lit square on whatever the hour, dust at Dusk stood out several times brighter than its road (user, 2026-12-22).
+fn sun_on_dust() -> vec3<f32> {
+#ifdef NATURAL_LIGHT
+    return sun_light() * clamp(view.sun.y * 1.41421356, 0.0, 1.0);
+#else
+    return sun_light();
+#endif
+}
+
 // The light with no direction on a face turned to `n`: the white ambient light, or with Natural light the hemisphere
 // light (three.js `HemisphereLight`: the ground's colour from below, the sky's from above, mixed by the face's lean).
 fn ambient_light(n: vec3<f32>) -> vec3<f32> {

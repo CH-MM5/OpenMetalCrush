@@ -660,6 +660,9 @@ pub struct Advance {
     pub wheels_own: Option<serde_json::Value>,
     /// Wheels damage's view (`wheels`): each truck's wheels, the loose ones, the stubs, the log and the dents.
     pub wheels: Option<serde_json::Value>,
+    /// Destructible trucks (`parts`): which parts of each are off or hanging, and the loose ones; none when no truck
+    /// has any.
+    pub parts: Option<crate::truck_parts::PartsView>,
     /// CP4's keyframed models are drawn on the clock they collide on, between its last two ticks as the trucks are
     /// (CP4_EXE_ANALYSIS.md 20.3): seconds; None without any (`keyframeClock`).
     pub keyframe_clock: Option<f64>,
@@ -1392,6 +1395,11 @@ pub struct Session {
     /// after them, the mode's before the mutator's.
     mutator: Option<Box<dyn crate::extensions::ExtensionRuntime>>,
     loose: Vec<LooseBox>,
+    /// The loose boxes of every owner in the order they were thrown, the oldest first: they share one cap
+    /// (`MOST_LOOSE`, game/loose-cap.js).
+    loose_order: std::collections::VecDeque<(u8, u64)>,
+    /// The destructible trucks' parts (truck_parts.rs), whose loose ones are in `loose` too, after the mutator's.
+    pub(crate) parts: crate::truck_parts::TruckParts,
 }
 
 /// A loose box a runtime threw (`extraBoxes`): whose it is, its number, the box, and the pose it goes back to.
@@ -1636,6 +1644,8 @@ impl Session {
         };
         // Loose Wheels (Options, Game): a mutator beside any mode, at its own few hooks (`createMutatorSession`).
         let mutator = crate::extensions::create_mutator_session(init.loose_wheels.0.as_ref(), init.trucks.len());
+        let part_specs: Vec<_> = init.trucks.iter().map(|t| t.truck.parts.clone()).collect();
+        let crash_damage = init.crash_damage != Some(false);
         let physics = PhysicsModel::of_rules(init.rules.as_deref());
         let ai_behaviour = match init.ai_behaviour.as_deref() {
             Some("mtm2") => AiBehaviour::Mtm2,
@@ -2354,6 +2364,7 @@ impl Session {
         let n = trucks.len();
         let list_count = world.list_cells.count();
         let boxes_n = level_boxes.len();
+        let parts = crate::truck_parts::TruckParts::new(part_specs, crash_damage && world.rules.crash_damage);
         let mut session = Session {
             world,
             trucks,
@@ -2445,6 +2456,8 @@ impl Session {
             ext_held: vec![false; n],
             mutator: None,
             loose: Vec::new(),
+            loose_order: std::collections::VecDeque::new(),
+            parts,
         };
         if let Some(e) = extension.as_mut() {
             e.start(&mut session);
@@ -2566,16 +2579,18 @@ impl Session {
         self.mutator.as_deref()
     }
 
-    /// A runtime's thrown box (`movableBoxes`): `owner` 0 the mode, 1 the mutator; kept in that order.
+    /// A runtime's thrown box (`movableBoxes`): `owner` 0 the mode, 1 the mutator, 2 the trucks' parts; kept in that
+    /// order. Past the most there are at once (`MOST_LOOSE`, all owners together) the oldest goes: the owner finds its
+    /// box gone (`loose_box`).
     pub(crate) fn add_loose_box(&mut self, owner: u8, id: u64, sim: SimBox) {
         let at = self.loose.iter().position(|b| b.owner > owner).unwrap_or(self.loose.len());
         let safe = BoxSafe::default();
         self.loose.insert(at, LooseBox { owner, id, sim, safe });
-    }
-
-    /// A runtime's thrown box gone (the oldest past its most).
-    pub(crate) fn drop_loose_box(&mut self, owner: u8, id: u64) {
-        self.loose.retain(|b| b.owner != owner || b.id != id);
+        self.loose_order.push_back((owner, id));
+        while self.loose_order.len() > crate::extensions::loose_wheels_core::MOST_LOOSE {
+            let Some((owner, id)) = self.loose_order.pop_front() else { break };
+            self.loose.retain(|b| b.owner != owner || b.id != id);
+        }
     }
 
     /// A runtime's thrown box, by its number.
@@ -3647,6 +3662,8 @@ impl Session {
                 note_hull(t);
             }
         }
+        // The parts of the trucks this machine drives, by those contacts (a mode with hit points wears them by its hits).
+        self.parts_contacts();
         for j in 0..self.stirring.len() {
             let k = self.stirring[j];
             let b = &mut self.level_boxes[k];
@@ -5667,6 +5684,12 @@ pub enum Command {
     ModeOwn { state: serde_json::Value, from: i64 },
     /// Another machine's trucks' wheels (`wheelsOwn`): Loose Wheels' `net_own` shape, local indexes.
     WheelsOwn(serde_json::Value),
+    /// Another machine's truck: which of its parts are off and hanging, by bit (`partsOwn`).
+    PartsOwn { truck: usize, off: u32, hanging: u32 },
+    /// The Crash Damage key: the destructible trucks' parts go by it too (`crashParts`).
+    CrashParts(bool),
+    /// A saved race's damage codes by truck, for their parts (`seedParts`).
+    SeedParts(Vec<u32>),
 }
 
 /// What a command changed.
@@ -6300,6 +6323,20 @@ impl Session {
             Command::Mode(state) => CommandResult::Bool(self.with_extension(|e, s| e.apply_net(s, &state)).unwrap_or(false)),
             Command::ModeOwn { state, from } => CommandResult::Bool(self.with_extension(|e, s| e.apply_net_own(s, from, &state)).unwrap_or(false)),
             Command::WheelsOwn(list) => CommandResult::Bool(self.with_mutator(|m, s| m.apply_net_own(s, -1, &list)).unwrap_or(false)),
+            Command::PartsOwn { truck, off, hanging } => {
+                self.adopt_parts(truck, off, hanging);
+                CommandResult::Bool(true)
+            }
+            Command::CrashParts(on) => {
+                self.parts.set_enabled(on);
+                CommandResult::Bool(true)
+            }
+            Command::SeedParts(codes) => {
+                for (i, code) in codes.into_iter().enumerate() {
+                    self.parts.seed(i, code);
+                }
+                CommandResult::Bool(true)
+            }
             Command::ModeAuthority(owner) => {
                 self.net_authority = Some(if owner { "owner" } else { "follower" }.to_string());
                 CommandResult::Bool(true)
@@ -6702,6 +6739,7 @@ impl Session {
             wheels_own: if self.world.online { self.mutator.as_ref().and_then(|m| m.net_own(self)) } else { None },
             // Loose Wheels: each truck's wheels, the loose ones, the stubs and what came off (free roam too).
             wheels: self.mutator.as_ref().map(|m| m.view(self, 0.0)),
+            parts: self.parts_view(),
             keyframe_clock: self.kf_any.then(|| max(0.0, (self.kf_clock - KF_TICK) / 65536.0 + (target - self.kf_tick_end))),
         }
     }

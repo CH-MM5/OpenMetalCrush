@@ -1429,7 +1429,10 @@ pub fn nearest_body_point(f: &RaceFrame, k: usize, to: [f64; 3]) -> Option<[f64;
     let d = [to[0] - pose.pos[0], to[1] - pose.pos[1], to[2] - pose.pos[2]];
     let local: [f64; 3] = std::array::from_fn(|c| m[c] * d[0] + m[3 + c] * d[1] + m[6 + c] * d[2]);
     let mut best: Option<([f64; 3], f64)> = None;
-    for p in positions.as_chunks::<3>().0 {
+    // Not a place on a part that is off or hangs open.
+    let away = f.bodies.map_or(0, |b| b.away(k));
+    let gone = |v: usize| away != 0 && model.destructible.iter().enumerate().any(|(p, part)| away & (1 << p) != 0 && part.vertices.contains(&(v as u32)));
+    for (_, p) in positions.as_chunks::<3>().0.iter().enumerate().filter(|(v, _)| !gone(*v)) {
         let v = [p[0] as f64, p[1] as f64, -p[2] as f64];
         let away = (v[0] - local[0]).powi(2) + (v[1] - local[1]).powi(2) + (v[2] - local[2]).powi(2);
         if best.is_none_or(|(_, least)| away < least) {

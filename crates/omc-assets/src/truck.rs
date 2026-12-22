@@ -5,6 +5,8 @@
 //! `TRUCK\<name>.TRK` names the parts: the body `MODELS\<truckModelBaseName>.BIN`, the tires `<tireModelBaseName>16L`
 //! and `16R` (Community Patch 3's per-corner `16FR` .. `16RL` where present; an MTM1 TRK names one whole tire model),
 //! the axle and the drive shaft. The wheel anchors are the TRK's `static_bpos` values in body feet (FR, FL, RR, RL).
+//! A destructible truck, `TRUCK\<name>.TR2` (OpenMTM2 docs/DESTRUCTIBLE_TRUCKS.md), is a TRK whose body is a frame, with
+//! up to 16 parts of its own models that can come off (`TruckRender::destructible`).
 //!
 //! Departures: OpenMTM2 keeps built trucks between builds (`cachedTruckRender`); nothing is kept here, each build
 //! reads its trucks.
@@ -13,10 +15,14 @@ use crate::art::{load_art_texture, ArtOptions};
 use crate::model::decode_model;
 use crate::palette::PaletteResolver;
 use crate::pod_set::PodSet;
-use crate::render_data::{lamp_texture_key, ArtSource, Model, Texture, TruckLight, TruckPart, TruckRender};
+use crate::render_data::{lamp_texture_key, ArtSource, Bounds, DestructiblePart, Model, Texture, TruckLight, TruckPart, TruckRender};
+use omc_rules::truck_files::{is_tr2_file, trk_twin, truck_file_name};
+use omc_rules::truck_parts::{Hinge, PartSpec};
 use openphotex::pod::{normalize_pod_path, pod_path_title};
 use openphotex::truck::manifest::{parse_truck_manifest, TruckManifest};
-use openphotex::truck::mtm_trk::{MtmTrkDialect, MTM_WHEEL_KEYS};
+use openphotex::truck::common::Vec3;
+use openphotex::truck::mtm_trk::{MtmTrkDialect, MtmTrk, MTM_WHEEL_KEYS};
+use openphotex::truck::tr2::{mtm_part_pivot, mtm_part_zones, MtmPartBox, MtmTrkPart};
 use openphotex_sim::evo::spec::EvoVehicleSpec;
 use rayon::prelude::*;
 
@@ -37,6 +43,8 @@ pub struct TruckSim {
     pub rest_hubs: Option<Vec<[f64; 3]>>,
     /// "CPR", "EVO1", "EVO2", or `None` for an MTM truck.
     pub game: Option<String>,
+    /// A destructible truck's parts, without their models.
+    pub parts: Vec<omc_rules::truck_parts::PartSpec>,
 }
 
 /// A built truck: its figures, its parts (meshes name their textures by `texture_name`), and its textures.
@@ -64,7 +72,7 @@ fn mtm1_home(vfs: &PodSet, file: &str) -> Option<String> {
     for mount in vfs.all_mounts() {
         let Some(entry) = mount.archive.entries.iter().find(|e| e.normalized_name == path) else { continue };
         let Ok(bytes) = mount.source.read(entry) else { continue };
-        if let TruckManifest::Mtm(m) = parse_truck_manifest(&bytes, Some(file)) {
+        if let Ok(TruckManifest::Mtm(m)) = parse_truck_manifest(&bytes, Some(file)) {
             if m.dialect == MtmTrkDialect::Mtm1 {
                 return Some(mount.name.clone());
             }
@@ -79,6 +87,64 @@ fn model(vfs: &PodSet, name: Option<&str>) -> Option<Model> {
     let file = if title.ends_with(".BIN") { title } else { format!("{title}.BIN") };
     let bytes = vfs.read(&format!("MODELS\\{file}")).ok().flatten()?;
     decode_model(&bytes, &file, 1.0)
+}
+
+/// The manifest of truck file `title`; a `.TR2` that is not there or does not load is its `.TRK` twin's, where it has one
+/// (`readManifest`).
+fn read_manifest(vfs: &PodSet, title: &str) -> Option<MtmTrk> {
+    let file = truck_file_name(title);
+    let read = |name: &str| -> Option<Result<TruckManifest, String>> {
+        let bytes = vfs.read(&format!("TRUCK\\{name}")).ok().flatten()?;
+        Some(parse_truck_manifest(&bytes, Some(name)))
+    };
+    let own = read(&file);
+    if let Some(Err(e)) = &own {
+        eprintln!("{file}: {e}");
+    }
+    let manifest = match own {
+        Some(Ok(m)) => m,
+        _ if is_tr2_file(&file) => read(&trk_twin(&file))?.ok()?,
+        _ => return None,
+    };
+    match manifest {
+        TruckManifest::Mtm(m) => Some(m),
+        _ => None,
+    }
+}
+
+/// A destructible truck's parts, for the drawing and for the simulation, in the manifest's order (`destructibleParts`).
+fn destructible_parts(vfs: &PodSet, manifest: &MtmTrk) -> Vec<DestructiblePart> {
+    let xyz = |v: &Vec3| [v.x, v.y, v.z];
+    let vec = |v: [f64; 3]| Vec3 { x: v[0], y: v[1], z: v[2] };
+    let of = |(k, part): (usize, &MtmTrkPart)| {
+        let found = model(vfs, Some(&part.model_base_name)).filter(|m| !m.meshes.is_empty());
+        let Some((mut m, bounds)) = found.and_then(|m| m.bounds.map(|b| (m, b))) else { return DestructiblePart::default() };
+        let own = MtmPartBox { min: vec(bounds.min), max: vec(bounds.max) };
+        let offset = xyz(&part.offset);
+        // The scene's z is the game's mirrored.
+        let shift = [offset[0] as f32, offset[1] as f32, -offset[2] as f32];
+        for p in m.meshes.iter_mut().flat_map(|mesh| mesh.positions.chunks_exact_mut(3)) {
+            for a in 0..3 {
+                p[a] += shift[a];
+            }
+        }
+        let (min, max) = (std::array::from_fn(|a| bounds.min[a] + offset[a]), std::array::from_fn(|a| bounds.max[a] + offset[a]));
+        m.bounds = Some(Bounds { min, max });
+        // Its own name: two parts may share one model, each at its own place.
+        m.name = format!("{}#{k}", m.name);
+        DestructiblePart {
+            model: Some(m),
+            spec: PartSpec {
+                min,
+                max,
+                pivot: xyz(&mtm_part_pivot(part, &own)),
+                hinge: part.hinge.as_ref().map(|h| Hinge { axis: xyz(&h.axis), angle: h.angle }),
+                zones: mtm_part_zones(part, &own, &manifest.scrape_points),
+            },
+            lights: part.lights.iter().copied().filter(|&n| n < manifest.lights.len()).collect(),
+        }
+    };
+    manifest.parts.par_iter().enumerate().map(of).collect()
 }
 
 /// The race's trucks, built at once, in the order named, each file once (`buildTrucks`).
@@ -155,9 +221,7 @@ pub fn build_truck_render(vfs: &PodSet, trk_name: &str, palettes: &PaletteResolv
         return Some(built);
     }
     let title = pod_path_title(trk_name);
-    let path = if title.ends_with(".TRK") { format!("TRUCK\\{title}") } else { format!("TRUCK\\{title}.TRK") };
-    let bytes = vfs.read(&path).ok().flatten()?;
-    let TruckManifest::Mtm(manifest) = parse_truck_manifest(&bytes, Some(&title)) else { return None };
+    let manifest = read_manifest(vfs, &title)?;
     let tire_base = manifest.tire_model_base_name.clone().unwrap_or_default();
     let names: Vec<(&str, Option<String>)> = vec![
         ("body", manifest.truck_model_base_name.clone()),
@@ -185,12 +249,13 @@ pub fn build_truck_render(vfs: &PodSet, trk_name: &str, palettes: &PaletteResolv
         .iter()
         .map(|key| manifest.wheel_anchors.0.iter().find(|(k, _)| k == key).map(|(_, v)| [v.x, v.y, v.z]))
         .collect();
+    let destructible = destructible_parts(vfs, &manifest);
     // Each texture the parts name, the first mesh to name it saying whether it is a cutout.
     let mut wanted: Vec<(String, bool)> = Vec::new();
     // The names first seen as a mesh's own texture (not an animation's later frame), which bring their normal map and
     // occlusion along (truck-build.js `maps: true`).
     let mut with_maps: Vec<String> = Vec::new();
-    for (_, part) in &parts {
+    for part in parts.iter().map(|(_, m)| m).chain(destructible.iter().map(|p| &p.model)) {
         for mesh in part.iter().flat_map(|m| &m.meshes) {
             for frame in mesh.texture_frames.iter().skip(1) {
                 if !wanted.iter().any(|(n, _)| n == frame) {
@@ -302,6 +367,7 @@ pub fn build_truck_render(vfs: &PodSet, trk_name: &str, palettes: &PaletteResolv
     if !tire_base.is_empty() && !parts.iter().any(|(r, m)| r.starts_with("tire") && m.is_some()) {
         missing.push(model_file(&format!("{tire_base}16L")));
     }
+    missing.extend(destructible.iter().zip(&manifest.parts).filter(|(p, _)| p.model.is_none()).map(|(_, named)| model_file(&named.model_base_name)));
     for (name, _) in &wanted {
         if !textures.iter().any(|t| &t.name == name) {
             missing.push(format!("ART\\{name}"));
@@ -326,6 +392,7 @@ pub fn build_truck_render(vfs: &PodSet, trk_name: &str, palettes: &PaletteResolv
         sim: TruckSim {
             anchors: anchors.clone(),
             scrape_points: manifest.scrape_points.iter().map(|v| [v.x, v.y, v.z]).collect(),
+            parts: destructible.iter().map(|p| p.spec.clone()).collect(),
             ..Default::default()
         },
         render: TruckRender {
@@ -341,6 +408,7 @@ pub fn build_truck_render(vfs: &PodSet, trk_name: &str, palettes: &PaletteResolv
             cockpit: None,
             missing,
             driver_head: None,
+            destructible,
         },
         textures,
     })

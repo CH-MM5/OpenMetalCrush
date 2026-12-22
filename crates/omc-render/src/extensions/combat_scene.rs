@@ -57,6 +57,16 @@ pub struct LooseTire {
     pub model: Mat4,
 }
 
+/// A part that came off a destructible truck (OpenMTM2 `src/render/loose-parts.js`): its number in the simulation, the
+/// truck model and the part of it, and its matrix in the scene with the model's own frame (the pivot at the box).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct LoosePart {
+    pub id: u64,
+    pub model: usize,
+    pub part: usize,
+    pub matrix: Mat4,
+}
+
 /// A burst of the race's sparks (`effects.touch(truck, pos, steps, force, speed, flags, true)`), game feet.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct SparkTouch {

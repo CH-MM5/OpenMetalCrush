@@ -28,7 +28,7 @@ use omc_render::fog::track_fog;
 use omc_render::{CameraInput, FrameInput, Hud, Light, MovedObject, Renderer, TruckDraw, TruckPose};
 use omc_rules::camera_rig::{CameraRig, CameraWorld, ViewKeys, WatchedTruck};
 use omc_rules::cameras::{course_centroid, Straight};
-use omc_rules::replay::{ring_replay, MovedBox, Playback, PlayedFrame, RecorderConfig, ReplayRecorder, TruckSnap, FRAME_SECONDS, RATES};
+use omc_rules::replay::{classic_trucks, ring_replay, MovedBox, Playback, PlayedFrame, RecorderConfig, ReplayRecorder, TruckSnap, FRAME_SECONDS, RATES};
 use omc_rules::replay_gates::{Gate, Passed, ReplayGates};
 use omc_rules::replay_sound::{ReplayExtras, ReplaySound};
 use omc_rules::sound_model::TruckSound;
@@ -115,6 +115,9 @@ pub fn record_reply(r: &mut ReplayRecorder, adv: &Advance, codes: &[u32]) {
     let boxes: Vec<MovedBox> = adv.boxes.iter().filter_map(|b| b.sit_index.map(|s| MovedBox { sit_index: s, pos: b.pos, euler: b.euler })).collect();
     let penalties = adv.race.as_ref().and_then(|r| r.penalties.as_ref()).map(|p| p.0.as_slice());
     let crush = (!adv.crush.is_empty()).then_some(adv.crush.as_slice());
+    if let Some(p) = &adv.parts {
+        r.note_parts(adv.time, &p.trucks);
+    }
     r.update(adv.time, &poses, &boxes, &|i| codes.get(i).copied().unwrap_or(0), crush, penalties);
 }
 
@@ -272,6 +275,8 @@ pub struct FilmFrame {
 pub struct ReplayView {
     replay: MtmReplay,
     playback: Playback,
+    /// The catalogue's .TR2 trucks (`save`).
+    tr2_trucks: Vec<omc_rules::catalog::CatalogTruck>,
     slot_models: Vec<usize>,
     names: Vec<String>,
     rig: CameraRig,
@@ -337,12 +342,11 @@ impl ReplayView {
         rig.view = start_view(o.stored_view);
         rig.replay_turn = 0.0;
         rig.replay_zoom = 1.0;
-        // The list names each driver with its truck: the catalogue's name, else the file's without ".TRK".
+        // The list names each driver with its truck: the catalogue's name, else the file's without its extension.
         let truck_titles = (0..replay.vehicles.len())
             .map(|i| {
                 o.truck_names.get(i).filter(|s| !s.is_empty()).cloned().unwrap_or_else(|| {
-                    let f = &replay.vehicles[i].truck;
-                    if f.to_uppercase().ends_with(".TRK") { f[..f.len() - 4].to_string() } else { f.clone() }
+                    omc_rules::truck_files::truck_stem(&replay.vehicles[i].truck).to_string()
                 })
             })
             .collect();
@@ -360,6 +364,7 @@ impl ReplayView {
         ReplayView {
             replay,
             playback,
+            tr2_trucks: o.tr2_trucks,
             slot_models,
             names,
             rig,
@@ -476,7 +481,14 @@ impl ReplayView {
 
     /// Save the whole replay, or (`ring`) only its last 2240 records (`save`).
     fn save(&mut self, ring: bool) {
-        match save_rpl(&self.replay, ring) {
+        // The game knows no .TR2: its replay names each such truck's .TRK (replay.js `classicTrucks`).
+        let named = if ring { classic_trucks(self.replay.clone(), &self.tr2_trucks) } else { Some(self.replay.clone()) };
+        let Some(replay) = named else {
+            let text = self.strings.tr("Not saved: Monster Truck Madness 2 cannot load a .TR2 truck that has no .TRK.");
+            self.say(text, 4.0);
+            return;
+        };
+        match save_rpl(&replay, ring) {
             Ok(_) => {
                 let text = self.strings.tr("Replay saved");
                 self.say(text, 2.0);
@@ -676,7 +688,8 @@ impl ReplayView {
         // Damage is replayed from the codes: a zone that appears or worsens is pushed in; going back repairs first.
         self.damage.follow(&state.damage);
         let renderer = &mut *s.renderer;
-        self.bodies.update(&self.damage.views, &self.slot_models, s.trucks, s.lamps, |i, model, body| renderer.set_truck_body(i, model, body));
+        let parts: Vec<_> = state.parts.iter().map(|p| Some(*p)).collect();
+        self.bodies.update(&self.damage.views, &parts, &self.slot_models, s.trucks, s.lamps, |i, model, body| renderer.set_truck_body(i, model, body));
         let w = self.world_ft;
         let n = state.trucks.len();
         let target = self.rig.target.min(n.saturating_sub(1));
@@ -797,7 +810,7 @@ impl ReplayView {
             .enumerate()
             .filter_map(|(i, p)| {
                 let p = p.as_ref()?;
-                let pool = self.slot_models.get(i).and_then(|m| s.lamps.get(*m)).and_then(|list| omc_rules::truck_lights::headlight_pool(list));
+                let pool = self.slot_models.get(i).and_then(|m| s.lamps.get(*m)).and_then(|list| omc_rules::truck_lights::headlight_pool(&omc_rules::truck_lights::lamps_left(list, self.bodies.knocks(i))));
                 Some(omc_rules::truck_lights::PoolTruck { pos: p.pos, heading: p.matrix[2].atan2(p.matrix[8]), lit, own_pool: false, cabin_owner: false, pool, matrix: None })
             })
             .collect();
@@ -805,7 +818,7 @@ impl ReplayView {
         let roof_trucks: Vec<_> = poses.iter().enumerate().filter_map(|(i, p)| {
             let pose = p.as_ref()?;
             let list = self.slot_models.get(i).and_then(|m| s.lamps.get(*m))?;
-            crate::race_looks::roof_pool_truck(pose, lamp_state.lamps, list)
+            crate::race_looks::roof_pool_truck(pose, lamp_state.lamps, &omc_rules::truck_lights::lamps_left(list, self.bodies.knocks(i)))
         }).collect();
         pools.extend(crate::race_looks::roof_ground_pools(&roof_trucks, s.rich_lamps.is_some(), s.weather, camera.position));
         // The sparks' light in the dark (tire-effects.js `sparkLight`).
@@ -973,6 +986,8 @@ pub struct ReplayOptions {
     pub names_mode: u32,
     /// Each vehicle's truck name from the catalogue, by vehicle.
     pub truck_names: Vec<String>,
+    /// The catalogue's .TR2 trucks, for the replay saved for the game.
+    pub tr2_trucks: Vec<omc_rules::catalog::CatalogTruck>,
     /// The free camera's course, its scheme and the lens (`fovBase`'s option).
     pub course: Vec<Straight>,
     pub course_open: bool,
@@ -1015,6 +1030,7 @@ mod tests {
             stored_view: 2,
             names_mode: 0,
             truck_names: vec!["Bigfoot".into(), String::new()],
+            tr2_trucks: Vec::new(),
             course: Vec::new(),
             course_open: false,
             fly_controls: omc_rules::settings::FlyControls::Traxx,

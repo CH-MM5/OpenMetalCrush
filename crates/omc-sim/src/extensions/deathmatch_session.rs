@@ -160,7 +160,7 @@ impl DeathmatchRuntime {
             place_truck(s, &mut self.drivers, i, spot.pos, spot.heading);
         }
         revive(&mut self.core.c, i);
-        self.core.restore(i);
+        self.core.restore(s, i);
         self.respawns[i] += 1;
         self.down_at[i] = None;
         let now = CombatCore::clock(s);
@@ -494,7 +494,7 @@ impl ExtensionRuntime for DeathmatchRuntime {
             if rs > respawns[j] {
                 respawns[j] = rs;
                 revive(&mut core.c, j);
-                core.restore(j);
+                core.restore(s, j);
                 down_at[j] = None;
                 protect_until[j] = CombatCore::clock(s) + RESPAWN_PROTECT_S;
             }
