@@ -170,6 +170,14 @@ pub struct NetEntrant {
     pub owned: bool,
 }
 
+/// Where a race entered the Hall of Fame: its board's track and row (0 is best), for the Hall opened from the Winner's
+/// Circle (`context.lastResults.hall` in OpenMTM2).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HallFocus {
+    pub track: String,
+    pub selected: usize,
+}
+
 /// The race that was run, as the results screen takes it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct RaceResults {
@@ -180,6 +188,8 @@ pub struct RaceResults {
     pub replay: bool,
     /// The Hall of Fame place it took, and the like (`take_results`).
     pub note: Option<String>,
+    /// The Hall of Fame board and row it took, when it took one (`take_results`).
+    pub hall: Option<HallFocus>,
 }
 
 /// What a screen asks the app to do.
