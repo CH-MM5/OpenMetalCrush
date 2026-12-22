@@ -505,7 +505,13 @@ impl Renderer {
             Some(t) => omc_rules::track_lights::lights_frame(&t.track_lights, c.position, c.forward, omc_rules::weather::weather_look(f.light.weather).headlights, self.visuals.on.lamps, t.world_ft),
             None => Default::default(),
         };
-        let pools: Vec<PoolLight> = f.race.pools.iter().copied().chain(gantry.light).chain(crate::track_lights::pools(&track_lights)).chain(f.race.rear_pools.iter().copied()).map(|p| PoolLight { intensity: p.intensity * night, ..p }).collect();
+        let lighting = self.visuals.lighting;
+        // XR uses the non-mapped pool path; share the desktop fallback and effect controls.
+        let pools: Vec<PoolLight> = f.race.pools.iter().copied()
+            .filter_map(|p| configured_headlight_pool(p, false, lighting))
+            .chain(f.race.spark_pool)
+            .chain(f.race.beacon_pools.iter().copied().filter_map(|p| configured_beacon_pool(p, lighting)))
+            .chain(gantry.light).chain(crate::track_lights::pools(&track_lights)).chain(f.race.rear_pools.iter().copied()).map(|p| PoolLight { intensity: p.intensity * night, ..p }).collect();
         let pool_u = pool_uniform(if self.visuals.pools { &pools } else { &[] }, self.visuals.pools && f.race.ground_lit, crate::light_rig::model_glow(self.visuals.night_glow));
 
         let mut base_u = ViewUniform {
@@ -840,14 +846,17 @@ impl Renderer {
                     let (Some(Some(body)), Some(d)) = (bodies.get(l.truck), f.trucks.get(l.truck)) else { continue };
                     let Some(lamp) = t.trucks.get(d.model).and_then(|m| m.lamps.get(l.lamp)) else { continue };
                     if let (Some((at, dir, intensity)), Some(beam)) = (l.beam, lamp.beam) {
+                        let (length_scale, beam_alpha) = lamp_beam_adjustment(l.roof, lighting);
                         if l.rich {
                             let beam = crate::scene::Beam { rim: beam.base + (beam.rim - beam.base).max(0.0) * 1.5, ..beam };
-                            shaft_verts.extend(crate::glow::shaft(body, scene_local(at), scene_local(dir), &beam, eye, l.tone.map(|c| c * intensity)).into_iter().map(|mut v| {
+                            let beam = visible_headlight_beam(beam, length_scale);
+                            shaft_verts.extend(crate::glow::shaft(body, scene_local(at), scene_local(dir), &beam, eye, l.tone.map(|c| c * intensity * beam_alpha * non_rt_beam_brightness(l.roof, lighting))).into_iter().map(|mut v| {
                                 v.shape[3] += 2.0;
                                 v
                             }));
                         } else if let Some(fuzz) = beam.fuzz {
-                            let verts = crate::glow::beam_cone(body, scene_local(at), scene_local(dir), &beam, intensity);
+                            let beam = visible_headlight_beam(beam, length_scale);
+                            let verts = crate::glow::beam_cone(body, scene_local(at), scene_local(dir), &beam, intensity * beam_alpha * non_rt_beam_brightness(l.roof, lighting));
                             crate::glow::push_run(&mut beam_runs, &mut beam_verts, fuzz.array as usize + 1, &verts);
                         }
                     }
@@ -1039,12 +1048,13 @@ impl Renderer {
         // Write both eye view uniforms into dedicated staging buffers before encoding.
         let eye_uniforms: [ViewUniform; 2] = std::array::from_fn(|i| {
             let (ep, ef, ev, eproj) = eye_mats[i];
-            ViewUniform {
-                view_proj: (eproj * ev).to_cols_array(),
-                eye: [ep.x, ep.y, ep.z, 0.0],
-                forward: [ef.x, ef.y, ef.z, 0.0],
-                ..base_u
-            }
+            // Copy the full uniform before changing the eye fields; avoids a Rust
+            // 1.95 disjoint-capture MIR bug on const-sized arrays in struct updates.
+            let mut u = base_u;
+            u.view_proj = (eproj * ev).to_cols_array();
+            u.eye = [ep.x, ep.y, ep.z, 0.0];
+            u.forward = [ef.x, ef.y, ef.z, 0.0];
+            u
         });
         let u_size = std::mem::size_of::<ViewUniform>() as u64;
         let eye_staging: [wgpu::Buffer; 2] = std::array::from_fn(|i| {
@@ -1060,7 +1070,10 @@ impl Renderer {
             .map(|(views, _, _)| {
                 std::array::from_fn(|i| {
                     let (ep, ef, ev, eproj) = views[i];
-                    let u = ViewUniform { view_proj: (eproj * ev).to_cols_array(), eye: [ep.x, ep.y, ep.z, 0.0], forward: [ef.x, ef.y, ef.z, 0.0], ..base_u };
+                    let mut u = base_u;
+                    u.view_proj = (eproj * ev).to_cols_array();
+                    u.eye = [ep.x, ep.y, ep.z, 0.0];
+                    u.forward = [ef.x, ef.y, ef.z, 0.0];
                     self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some("xr pane window view"), contents: bytemuck::bytes_of(&u), usage: wgpu::BufferUsages::COPY_SRC })
                 })
             })

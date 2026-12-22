@@ -92,19 +92,21 @@ fn model_pools() -> f32 {
 // shown, put out or not (game/truck-lights.js `placeHeadlightPools`). It goes through the Lambert BRDF as the rest:
 // `c * pools_light(world, n) / PI` beside `lambert`.
 fn pools_light(world: vec3<f32>, n: vec3<f32>) -> vec3<f32> {
-    return pools_light_of(world, n, false, false);
+    return pools_light_of(world, n, false, false, false);
 }
 
 // `pools_light` on a model (`model`: the lamps' light levels off, lamps.wgsl `LAMP_KNEE`), or a camera-facing card
 // (`card`): its rays leave the cards out, as the sun's do (view.wgsl
 // `sun_shadow_of`), for its own tree stands turned to the sun in the scene the rays see and crosses it down its middle.
-fn pools_light_of(world: vec3<f32>, n: vec3<f32>, card: bool, model: bool) -> vec3<f32> {
+fn pools_light_of(world: vec3<f32>, n: vec3<f32>, card: bool, model: bool, cockpit: bool) -> vec3<f32> {
     var sum = vec3<f32>(0.0);
 #ifdef RT_LAMP_SHADOWS
     let mask = select(RT_MASK_ALL, RT_MASK_ALL & ~RT_MASK_CARDS, card);
 #endif
     let count = u32(view.pools.x);
     for (var i = 0u; i < count; i++) {
+        // The seated truck's roof shields its interior even without the exterior mesh.
+        if cockpit && view.pool_colour[i].w > 0.5 { continue; }
         let to = view.pool_at[i].xyz - world;
         let d = max(length(to), 1e-4);
         let l = to / d;
@@ -137,7 +139,7 @@ fn pools_light_of(world: vec3<f32>, n: vec3<f32>, card: bool, model: bool) -> ve
     }
     sum *= select(1.0, model_pools(), model);
 #ifdef RT_LAMP_SHADOWS
-    sum += lamps_light_of(world, n, card, model);
+    sum += lamps_light_of(world, n, card, model, cockpit);
 #endif
     return sum;
 }

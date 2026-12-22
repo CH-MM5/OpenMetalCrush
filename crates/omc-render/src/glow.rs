@@ -145,7 +145,7 @@ pub(crate) fn shaft_frame(v: &[ShaftVertex], lights: bool) -> crate::rt::BeamFra
     let [r, g, b] = v[0].tint;
     let slope = (rim - base).max(0.01) / len;
     let reach = len * (LAMP_REACH / AIR_REACH);
-    crate::rt::BeamFrame { lamp: w(lamp), x: w(x), y: w(y), z: w(z), shape: [reach, base, base + slope * reach, slope], light: [r, g, b, lights as u32 as f32] }
+    crate::rt::BeamFrame { lamp: [lamp.x, lamp.y, lamp.z, len], x: w(x), y: w(y), z: w(z), shape: [reach, base, base + slope * reach, slope], light: [r, g, b, lights as u32 as f32] }
 }
 
 /// A lamp's light across its beam goes out this many times as wide as its drawn cone (lamps.wgsl `lamp_profile`). At
@@ -370,6 +370,7 @@ mod tests {
         let k = LAMP_REACH / AIR_REACH;
         assert!((f.shape[0] - 75.0 * k).abs() < 1e-3 && f.shape[1] == 0.5 && (f.shape[2] - (0.5 + 9.5 * k)).abs() < 1e-3);
         assert!((f.shape[3] - 9.5 / 75.0).abs() < 1e-6);
+        assert_eq!(f.lamp[3], 75.0);
         assert_eq!(f.light, [1.0, 1.0, 1.0, 1.0]);
         assert_eq!(shaft_frame(&v, false).light[3], 0.0);
     }

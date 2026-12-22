@@ -123,7 +123,7 @@ pub fn truck_lamps(index: usize, pose: &TruckPose, list: &[tl::Lamp], state: &La
         if lens.is_some() || beam.is_some() {
             // A lamp's own colour (`lampTone`); a kind without one glows white (`artTone` of no bitmap).
             let tone = tl::lamp_tone(lamp).map(f32s).unwrap_or([1.0; 3]);
-            out.push(LampDraw { truck: index, lamp: k, lens, beam, rich: rich.is_some(), tone });
+            out.push(LampDraw { truck: index, lamp: k, roof: lamp.kind == 3, lens, beam, rich: rich.is_some(), tone });
         }
     }
     out
@@ -285,6 +285,8 @@ pub fn ground_pools(trucks: &[tl::PoolTruck], rich: bool, weather: i32, camera: 
         .iter()
         .map(|s| omc_render::renderer::PoolLight {
             vehicle: true,
+            roof_only: s.roof_only,
+            cabin_blocked: s.cabin_blocked,
             position: f32s(s.position),
             target: f32s(s.target),
             angle: s.angle as f32,
@@ -295,6 +297,23 @@ pub fn ground_pools(trucks: &[tl::PoolTruck], rich: bool, weather: i32, camera: 
             colour: f32s(s.colour),
         })
         .collect()
+}
+
+/// Supplementary directional roof pools, only with all the truck's lights on and with
+/// Truck lamps enabled. The same pool budget/nearest sort applies as to main headlights.
+pub fn roof_pool_truck(pose: &TruckPose, lamps: u8, list: &[tl::Lamp]) -> Option<tl::PoolTruck> {
+    if lamps != 2 { return None; }
+    let pool = tl::supplemental_roof_pool(list)?;
+    Some(tl::PoolTruck { pool: Some(pool), ..pool_truck(pose, lamps, list) })
+}
+
+pub fn roof_ground_pools(trucks: &[tl::PoolTruck], rich: bool, weather: i32, camera: [f64; 3]) -> Vec<omc_render::renderer::PoolLight> {
+    if !rich { return Vec::new(); }
+    let mut pools = ground_pools(trucks, true, weather, camera);
+    // A conservative second pool; unlike mapped individual lights this represents a whole bank.
+    pools.retain(|p| p.intensity > 0.0);
+    for p in &mut pools { p.intensity *= 0.5; }
+    pools
 }
 
 /// Custom Patch: the projected colour of an existing animated TRK lamp.
@@ -338,6 +357,8 @@ pub fn beacon_pools(pose: &TruckPose, list: &[tl::Lamp], beacons: &[BeaconLamp],
         let target: [f64; 3] = std::array::from_fn(|j| pos[j] + dir[j] * 10.0);
         omc_render::renderer::PoolLight {
             vehicle: true,
+            roof_only: false,
+            cabin_blocked: false,
             position: f32s([pos[0], pos[1], -pos[2]]),
             target: f32s([target[0], target[1], -target[2]]),
             angle: if spinning { 1.35 } else { 2.35 },
@@ -400,6 +421,8 @@ pub fn rear_pools(pose: &TruckPose, list: &[tl::Lamp], state: &LampState, knocks
         let (distance, intensity) = if lamp.kind == 5 { (45.0, 1.5) } else { (22.0, 1.2) };
         out.push(omc_render::renderer::PoolLight {
             vehicle: true,
+            roof_only: false,
+            cabin_blocked: false,
             position: f32s([position[0], position[1], -position[2]]),
             target: f32s([target[0], target[1], -target[2]]),
             angle: 1.35, penumbra: 1.0, distance, decay: 0.0,
@@ -410,11 +433,11 @@ pub fn rear_pools(pose: &TruckPose, list: &[tl::Lamp], state: &LampState, knocks
     out
 }
 
-/// A drawn truck as the pools take it (race.js: `heading: p.euler[2]`, `lit: lamps[i] === 2`, its own lamps' pool and its
-/// rotation).
+/// A drawn truck as the pools take it: its heading, switch, main pool and rotation.
 pub fn pool_truck(pose: &TruckPose, lamps: u8, list: &[tl::Lamp]) -> tl::PoolTruck {
     let m = &pose.matrix;
-    tl::PoolTruck { pos: pose.pos, heading: m[2].atan2(m[8]), lit: lamps == 2, own_pool: true, pool: tl::headlight_pool(list), matrix: Some(pose.matrix) }
+    let pool = tl::headlight_pool(list);
+    tl::PoolTruck { pos: pose.pos, heading: m[2].atan2(m[8]), lit: tl::main_lamps_on(lamps) && !(lamps == 1 && pool.is_some_and(|p| p.roof_only)), own_pool: true, cabin_owner: false, pool, matrix: Some(pose.matrix) }
 }
 
 #[cfg(test)]
@@ -493,6 +516,31 @@ mod tests {
         let pools = ground_pools(&[replay], true, 7, [0.0; 3]);
         assert_eq!(pools[0].colour, [1.0, 0.0, 0.0]);
         assert_eq!(pools[0].distance, tl::DEFAULT_POOL_DISTANCE as f32);
+    }
+
+    #[test]
+    fn roof_and_beacon_projection_follow_the_aux_switch() {
+        let head = tl::Lamp { kind: 0, pos: [1.0, 2.0, 8.0], cone_length: 75.0, cone_rim: 10.0, ..Default::default() };
+        let roof = tl::Lamp { kind: 3, pos: [0.0, 8.0, 1.0], cone_length: 40.0, cone_rim: 5.0, ..Default::default() };
+        let beacon = tl::Lamp { kind: 4, pos: [0.0, 8.0, 0.0], ..Default::default() };
+        let list = [head, roof, beacon];
+        let p = pose(40.0);
+        let supplement = roof_pool_truck(&p, 2, &list).unwrap();
+        let pools = roof_ground_pools(&[supplement], true, 7, [0.0; 3]);
+        assert_eq!(pools.len(), 1);
+        assert!(pools[0].roof_only && pools[0].intensity > 0.0);
+        assert_eq!(pools[0].distance, 160.0);
+        assert!(roof_ground_pools(&[supplement], false, 7, [0.0; 3]).is_empty());
+        assert!(roof_pool_truck(&p, 1, &list).is_none());
+        assert!(roof_pool_truck(&p, 0, &list).is_none());
+        assert!(roof_pool_truck(&p, 2, &[roof]).is_none()); // no double-counting
+        assert!(pool_truck(&p, 1, &list).lit);
+        assert!(!pool_truck(&p, 1, &[roof]).lit);
+        for level in [0, 1, 2] {
+            let state = LampState { lamps: level, ..Default::default() };
+            let bs = [BeaconLamp { lamp: 2, colour: [1.0, 0.0, 0.0] }];
+            assert_eq!(beacon_pools(&p, &list, &bs, &state, &[], 0.0, 0.0).is_empty(), level != 2);
+        }
     }
 
     #[test]

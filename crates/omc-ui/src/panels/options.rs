@@ -7,7 +7,7 @@
 //! videos" (the videos are read from the install in place) and "Clear browser game data". The enhanced graphics' parts
 //! are shown and kept as OpenMTM2 shows them; the renderer honours them from Phase 5.
 
-use super::widgets::{button, choose, heading, muted, option_columns, percent, row, slider, slider_u32, toggle, toggle_enabled, toggle_number, Tr};
+use super::widgets::{aligned_slider_u32, button, choose, heading, muted, option_columns, percent, row, slider, slider_u32, toggle, toggle_enabled, toggle_number, Tr};
 use super::{FileFilter, PanelAction, PanelHost, Screen};
 use egui::{Align2, Context, Id, Ui};
 use omc_rules::aa::{AaChoice, AA_HINT};
@@ -54,14 +54,28 @@ fn race_button(ui: &mut Ui, t: &Tr, label: &str, hint: Option<&str>, in_race: bo
 /// The tabs, in OpenMTM2's order.
 pub const TABS: [&str; 9] = ["Game", "Display", "Headset", "Sound", "Keys", "Multiplayer", "Extensions", "Advanced", "Data"];
 /// Display's pages (`display`).
-const DISPLAY_TABS: [&str; 4] = ["Standard", "Advanced", "Ray tracing", "PBR"];
+const DISPLAY_TABS: [&str; 5] = ["Standard", "Advanced", "Ray tracing", "Lighting", "PBR"];
 const KEY_TABS: [&str; 7] = ["Keyboard", "Gamepad", "Mouse", "System", "Replay", "Free Camera", "GOLD / Z-mode"];
 const CONTROL_BOLD_FONT: &str = "omc-control-bold";
 
-/// The Options dialog's largest size, the same on every page (its content; the title bar and margins are added), and
-/// how much of the window is left round it.
-const OPTIONS_MAX: egui::Vec2 = egui::vec2(1040.0, 720.0);
+/// OMC Custom Patch: keep the existing width and default height, but let the user resize
+/// the single shared window vertically. Clamp the actual height to the available display
+/// without overwriting the preferred height on a smaller display.
+const OPTIONS_MAX_WIDTH: f32 = 1040.0;
 const OPTIONS_EDGE: f32 = 32.0;
+const OPTIONS_MIN_HEIGHT: f32 = 300.0;
+const OPTIONS_GRIP_HEIGHT: f32 = 12.0;
+
+#[derive(Clone, Copy)]
+struct HeightDrag {
+    start: f32,
+    height: f32,
+}
+
+fn options_height_limits(screen_height: f32) -> (f32, f32) {
+    let max = (screen_height - OPTIONS_EDGE).max(120.0);
+    (OPTIONS_MIN_HEIGHT.min(max), max)
+}
 
 /// How long the pad waits for a button to bind (`PAD_WAIT_MS`).
 const PAD_WAIT: Duration = Duration::from_millis(8000);
@@ -99,6 +113,7 @@ pub struct OptionsPanel {
     draft: Settings,
     stored: Settings,
     tab: usize,
+    height_drag: Option<HeightDrag>,
     sub: HashMap<&'static str, usize>,
     only_extension: Option<String>,
     listening: Option<BindingTarget>,
@@ -134,6 +149,7 @@ impl Default for OptionsPanel {
             draft: Settings::default(),
             stored: Settings::default(),
             tab: 0,
+            height_drag: None,
             sub: HashMap::new(),
             only_extension: None,
             listening: None,
@@ -196,6 +212,7 @@ impl OptionsPanel {
             return;
         }
         self.open = true;
+        self.height_drag = None;
         self.draft = live.clone();
         self.stored = live.clone();
         if let Some(i) = tab.and_then(|n| TABS.iter().position(|t| *t == n)) {
@@ -288,6 +305,7 @@ impl OptionsPanel {
     }
 
     fn close(&mut self) {
+        self.finish_height_drag();
         self.open = false;
         self.listening = None;
         self.pad = None;
@@ -323,16 +341,15 @@ impl OptionsPanel {
         if !modal_up && !self.capturing_keys() && !recently_cancelled && ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
             self.request_close(None);
         }
-        // OMC (user, 2026-12-17): one size for every page, between the old pages' 820 x 560 and Keys' 1320 x 1200, so
-        // the dialog does not jump as the tabs change; Keys keeps its compact two columns in it. Within the window
-        // always, and scrolled on a small one or with larger UI fonts.
+        // One shared width and height, independent of the selected tab. The scroll area
+        // takes all the additional space; the footer and resize grip remain visible.
         let screen = ctx.content_rect();
         let margin = ctx.global_style().spacing.window_margin.sum();
-        // The title bar over the content (a line of text and its padding).
-        let title_h = 28.0;
+        let (min_height, max_height) = options_height_limits(screen.height());
+        let preferred = self.height_drag.map_or(self.stored.options_window_height as f32, |drag| drag.height);
         let size = egui::vec2(
-            ((screen.width() - OPTIONS_EDGE).min(OPTIONS_MAX.x) - margin.x).max(160.0),
-            ((screen.height() - OPTIONS_EDGE - title_h).min(OPTIONS_MAX.y) - margin.y).max(120.0),
+            ((screen.width() - OPTIONS_EDGE).min(OPTIONS_MAX_WIDTH) - margin.x).max(160.0),
+            preferred.clamp(min_height, max_height),
         );
         // Opened in the middle, then moved by its title bar wherever the player likes, and held inside the window. Still
         // modal: while it is open the game and the menus take no input (openmetalcrush panels.rs `blocks_game_input`).
@@ -343,8 +360,8 @@ impl OptionsPanel {
             .movable(true)
             .constrain(true)
             .fixed_size(size)
-            .pivot(Align2::CENTER_CENTER)
-            .default_pos(screen.center())
+            .pivot(Align2::LEFT_TOP)
+            .default_pos(screen.center() - size * 0.5)
             .show(ctx, |ui| {
                 ui.horizontal_wrapped(|ui| {
                     for (i, name) in TABS.iter().enumerate() {
@@ -354,7 +371,7 @@ impl OptionsPanel {
                     }
                 });
                 ui.separator();
-                let footer_h = 34.0;
+                let footer_h = 34.0 + OPTIONS_GRIP_HEIGHT + ui.spacing().item_spacing.y;
                 let body_h = (ui.available_height() - footer_h).max(80.0);
                 ui.allocate_ui(egui::vec2(ui.available_width(), body_h), |ui| {
                     egui::ScrollArea::vertical().auto_shrink([false, false]).id_salt(("omc-options-page", self.tab)).show(ui, |ui| {
@@ -374,9 +391,57 @@ impl OptionsPanel {
                 });
                 ui.separator();
                 self.footer(ui, &t, host);
+                ui.add_space((ui.available_height() - OPTIONS_GRIP_HEIGHT).max(0.0));
+                self.height_grip(ui, size.y, min_height, max_height, modal_up);
             });
         self.dialogs(ctx, &t);
         std::mem::take(&mut self.out)
+    }
+
+    /// A full-width bottom grip. Use a fixed-size Window instead of egui's two-axis
+    /// resize state so a temporary screen-size clamp never changes the saved preference.
+    fn height_grip(&mut self, ui: &mut Ui, height: f32, min: f32, max: f32, blocked: bool) {
+        let (_, rect) = ui.allocate_space(egui::vec2(ui.available_width(), OPTIONS_GRIP_HEIGHT));
+        let response = ui.interact(
+            rect,
+            Id::unique("omc-options-height-grip"),
+            if blocked { egui::Sense::hover() } else { egui::Sense::drag() },
+        ).on_hover_and_drag_cursor(egui::CursorIcon::ResizeVertical);
+        let color = if response.hovered() || response.dragged() {
+            ui.visuals().widgets.hovered.fg_stroke.color
+        } else {
+            ui.visuals().widgets.inactive.fg_stroke.color
+        };
+        for offset in [-2.0, 2.0] {
+            let center = rect.center() + egui::vec2(0.0, offset);
+            ui.painter().line_segment(
+                [center - egui::vec2(18.0, 0.0), center + egui::vec2(18.0, 0.0)],
+                egui::Stroke::new(1.0, color),
+            );
+        }
+        if response.drag_started() {
+            self.height_drag = Some(HeightDrag { start: height, height });
+        }
+        if let (Some(drag), Some(delta)) = (&mut self.height_drag, response.total_drag_delta()) {
+            drag.height = (drag.start + delta.y).clamp(min, max).round();
+            ui.ctx().request_repaint();
+        }
+        if self.height_drag.is_some() && !response.dragged() {
+            self.finish_height_drag();
+        }
+    }
+
+    fn finish_height_drag(&mut self) {
+        let Some(drag) = self.height_drag.take() else { return };
+        // Clicking the grip or dragging only horizontally must not replace the preferred
+        // height with the temporarily clamped value on a smaller display.
+        if (drag.height - drag.start).abs() < 1.0 {
+            return;
+        }
+        let height = drag.height.round() as u32;
+        self.stored.options_window_height = height;
+        self.draft.options_window_height = height;
+        self.out.push(PanelAction::SetOptionsHeight(height));
     }
 
     /// A page's sub-tabs (`subTabbed`): the buttons, and which one is shown.
@@ -461,12 +526,12 @@ impl OptionsPanel {
     }
 
     fn display(&mut self, ui: &mut Ui, t: &Tr) {
-        // OMC (user, 2026-12-17): the page in four, as it had grown past one screen: what every player sets, then the
-        // finer picture settings, and the two desktop additions that each have a page of their own.
+        // Display's separate pages keep related controls together.
         match self.subtabs(ui, t, "Display", &DISPLAY_TABS) {
             0 => self.display_standard(ui, t),
             1 => self.display_advanced(ui, t),
             2 => self.display_ray_tracing(ui, t),
+            3 => self.display_lighting(ui, t),
             _ => self.display_pbr(ui, t),
         }
     }
@@ -621,16 +686,64 @@ impl OptionsPanel {
         toggle_enabled(ui, &t.s("Ray-traced ambient occlusion"), &mut s.rt_ambient_occlusion, rt, Some(&t.s("Contact shadows from short rays at each point in place of GTAO's estimate from the screen: under trucks, bridges and overhangs also where they are off the screen. From the next race")));
         toggle_enabled(ui, &t.s("Ray-traced global illumination"), &mut s.rt_gi, rt, Some(&t.s("Sunlight bounced once off what is near, so a lit wall or the ground tints what faces it and a shaded side is not left flat. From the next race")));
         toggle_enabled(ui, &t.s("Ray-traced lamp shadows"), &mut s.rt_lamp_shadows, rt, Some(&t.s("The headlights, the start gantry and the track lights cast shadows: their light on what they shine at and the trucks' beams in the air are cut where something stands in the way, and in the fogs, Rain and Snow the beams show in the air. Needs Truck lamps, or a weather that lights the lamps. From the next race")));
-        // How strongly bright paint glows at Dusk, Night and Pitch Black, against OMC's own (100%; an OpenMetalCrush
-        // desktop addition, user 2026-12-18): the lamps' light on models (most of it from Ray-traced lamp shadows'
-        // beams), and also the plain lamp pools and the screen's glow, so it is offered without ray tracing too.
-        s.night_glow = s.night_glow.min(omc_rules::settings::NIGHT_GLOW_MAX);
-        slider_u32(ui, &t.s("Night glow"), &mut s.night_glow, 0, omc_rules::settings::NIGHT_GLOW_MAX, 5, &|v| format!("{v}%"), Some(&t.s("How strongly yellow paint, signs and other bright faces glow at Dusk, Night and Pitch Black in the truck lamps' light, most of all with Ray-traced lamp shadows, and in the screen's glow: 100% is OpenMetalCrush's own, 0% none, 150% as before it was softened. From the next race")));
         if !rt && self.rt_needs_dxc {
             muted(ui, &t.s("Direct3D 12 ray traces only with Microsoft's dxcompiler.dll (DirectX Shader Compiler 1.8.2502 or later, from its GitHub releases, bin\\x64) beside openmetalcrush.exe. Or pick Vulkan in Graphics API"));
         } else if !rt {
             muted(ui, &t.s("Ray tracing needs a graphics card and driver that trace rays in hardware, through Vulkan or DirectX 12."));
         }
+    }
+
+    /// Display's Lighting page: preserve Juan's ray tracing switches and allow independent visual tuning.
+    fn display_lighting(&mut self, ui: &mut Ui, t: &Tr) {
+        let s = &mut self.draft;
+        s.lighting = s.lighting.clamped();
+        heading(ui, &t.s("Headlights"));
+        let pct = |v| format!("{v}%");
+        aligned_slider_u32(ui, &t.s("Headlight length"), &mut s.lighting.headlight_range, 100, 200, 5, &pct, Some(&t.s("Distance reached by headlight illumination on the road and scenery. 100% is 0.8.1 and 2.81; 200% doubles the reach. Does not change the visible ray length.")));
+        aligned_slider_u32(ui, &t.s("Headlight width"), &mut s.lighting.headlight_width, 0, 100, 5, &pct, Some(&t.s("Widen each individual ray-traced headlight from the original 0.8.1 cone (0%) toward the broad 2.81 coverage (100%). Each retains its own shadows; roof lights are unaffected. Non-ray-traced headlights already use the wide pools.")));
+        aligned_slider_u32(ui, &t.s("Headlight ray length"), &mut s.lighting.beam_length, omc_rules::settings::HEADLIGHT_RAY_LENGTH_MIN, omc_rules::settings::HEADLIGHT_RAY_LENGTH_MAX, 1, &|v| if v == 100 { "0%".into() } else { format!("+{}%", v.saturating_sub(100)) }, Some(&t.s("Extra length of the visible headlight rays in the air. 0% is the original 0.8.1 length; +50% is one and a half times that length. Does not change the distance lit on the ground.")));
+        aligned_slider_u32(ui, &t.s("Headlight ray softness"), &mut s.lighting.beam_softness, 0, 100, 5, &pct, Some(&t.s("Reduces the visibility of harsh light rays in the air down to a faint glow at 100%. Does not dim the light falling on the road or the lens.")));
+        ui.separator();
+        heading(ui, &t.s("Roof lights"));
+        aligned_slider_u32(ui, &t.s("Roof light length"), &mut s.lighting.roof_light_range, 100, 3000, 5, &pct, Some(&t.s("Distance reached by roof light illumination on the road and scenery. 100% is the original 0.8.1 reach; 3000% is thirty times that reach. Does not change visible ray length or headlights.")));
+        aligned_slider_u32(ui, &t.s("Roof light width"), &mut s.lighting.roof_light_width, 0, 100, 5, &pct, Some(&t.s("Widen the ray-traced roof light cones from their original width (0%) toward broad coverage (100%). Non-ray-traced roof lights already use a broad pool.")));
+        aligned_slider_u32(ui, &t.s("Roof light ray length"), &mut s.lighting.roof_beam_length, 50, 3000, 1, &pct, Some(&t.s("Length of the visible roof light rays in the air. 100% is the original length; 3000% is thirty times that length. Does not change the distance lit on the ground.")));
+        aligned_slider_u32(ui, &t.s("Roof light intensity"), &mut s.lighting.roof_beam_brightness, 0, 100, 1, &pct, Some(&t.s("Strength of the roof lights on surfaces and in the air, before ray softness. 0% preserves original surface lighting and the MTM2 ray reference (30.3% of a headlight); 100% raises native surface intensity by about 9.9 times and rays to 300% of a headlight. Does not change lamp lenses.")));
+        aligned_slider_u32(ui, &t.s("Roof light ray softness"), &mut s.lighting.roof_beam_softness, 0, 100, 5, &pct, Some(&t.s("0% retains the selected roof light intensity. 100% softens the visible rays to 20% of that brightness. Does not dim the road or lamp lenses.")));
+        ui.add_space(6.0);
+        let border = ui.visuals().strong_text_color();
+        egui::Frame::group(ui.style())
+            .stroke(egui::Stroke::new(1.5, border))
+            .inner_margin(egui::Margin::same(8))
+            .show(ui, |ui| {
+                ui.set_min_width(ui.available_width());
+                ui.checkbox(&mut s.lighting.combine_roof_lights, t.s("Combine roof lights")).on_hover_text(t.s("Combine multiple roof driving lamps into one ray-traced source to reduce GPU workload. From the next race."));
+                muted(ui, &t.s("Uses one shared light and ray at the center of each roof lamp bank, with Iron Verdict's forward aim and cone. All roof sliders still apply. Individual lenses, headlights and beacons stay separate. This can improve ray-tracing performance, but shadows and narrow light patterns are less accurate."));
+            });
+        ui.add_space(6.0);
+        ui.separator();
+        heading(ui, &t.s("Other lighting"));
+        aligned_slider_u32(ui, &t.s("Roof beacon intensity"), &mut s.lighting.beacon_intensity, 0, 100, 5, &pct, Some(&t.s("Monster Patrol (MTM1 and MTM2) roof illumination. Default and Modern (50%) use half-headlight strength, 0% disables projected light, 100% is full headlight strength. The visible flashing lights remain independent. Needs Truck lamps.")));
+        s.night_glow = s.night_glow.min(NIGHT_GLOW_MAX);
+        aligned_slider_u32(ui, &t.s("Night glow"), &mut s.night_glow, 0, NIGHT_GLOW_MAX, 5, &pct, Some(&t.s("How strongly yellow paint, signs and other bright faces glow at Dusk, Night and Pitch Black in the truck lamps' light, most of all with Ray-traced lamp shadows, and in the screen's glow: 100% is OpenMetalCrush's own, 0% none, 150% as before it was softened. From the next race")));
+        muted(ui, &t.s("Lighting changes take effect from the next race. Enable Truck lamps for vehicle-controlled lighting."));
+        ui.add_space(10.0);
+        ui.separator();
+        heading(ui, &t.s("Lighting presets"));
+        muted(ui, &t.s("These buttons replace all the lighting values above. You can fine-tune the sliders afterward. Ray tracing and other graphics options remain unchanged."));
+        ui.horizontal_wrapped(|ui| {
+            let size = egui::vec2(ui.available_width().min(220.0), 36.0);
+            if ui.add(egui::Button::new(t.s("Reset to Default")).min_size(size))
+                .on_hover_text(t.s("Restore the standard OpenMetalCrush 0.8.1 lighting values.")).clicked() {
+                s.lighting = LightingSettings::default();
+                s.night_glow = 100;
+            }
+            if ui.add(egui::Button::new(t.s("Apply Modern Preset")).min_size(size))
+                .on_hover_text(t.s("Apply wider, softer headlights and long-range, brighter roof driving lights. Roof length and ray length 3000%, width 50%, intensity 100%, ray softness 50%.")).clicked() {
+                s.lighting = LightingSettings::modern();
+                s.night_glow = 100;
+            }
+        });
     }
 
     /// Display's PBR page: physically based material layers.
@@ -1633,7 +1746,9 @@ impl OptionsPanel {
                 }
                 (Some(true), Confirm::Import(s, _)) => {
                     // They replace the stored settings at once, and the dialog closes (its controls showed the old ones).
+                    let height = self.stored.options_window_height;
                     self.draft = *s;
+                    self.draft.options_window_height = height;
                     self.store();
                     self.close();
                 }
@@ -1932,7 +2047,7 @@ mod tests {
                 let rect = ctx.memory(|m| m.area_rect(Id::unique("omc-options"))).expect("the dialog");
                 assert!(screen.contains_rect(rect), "{name} at {w}x{h}: {rect:?}");
                 // One size for every page (no jump between tabs), no wider than the one size allows.
-                assert!(rect.width() <= OPTIONS_MAX.x + 40.0, "{name}: {rect:?}");
+                assert!(rect.width() <= OPTIONS_MAX_WIDTH + 40.0, "{name}: {rect:?}");
                 let first = *first.get_or_insert(rect);
                 assert!((rect.size() - first.size()).length() < 1.0, "{name} at {w}x{h} is {:?}, the first page {:?}", rect.size(), first.size());
                 if w >= 1280.0 && h >= 800.0 {
@@ -1941,6 +2056,94 @@ mod tests {
                 assert!((rect.center().x - w / 2.0).abs() < 1.0 && (rect.center().y - h / 2.0).abs() < 1.0, "{name} not opened centred: {rect:?}");
             }
         }
+    }
+
+    #[test]
+    fn resizing_is_vertical_shared_and_saved_without_applying_the_draft() {
+        let mut host = Host::default();
+        let strings = Strings::default();
+        let ctx = Context::default();
+        OptionsPanel::install_fonts(&ctx);
+        let mut panel = OptionsPanel::new();
+        let mut live = Settings::default();
+        panel.open(&live, &mut host, Some("Keys"), None);
+        let large = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1920.0, 1080.0));
+        let small = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(640.0, 480.0));
+        let mut pass = |panel: &mut OptionsPanel, ctx: &Context, screen, events| {
+            let mut actions = Vec::new();
+            let input = egui::RawInput { screen_rect: Some(screen), events, ..Default::default() };
+            let mut out = ctx.run_pass(input, |ctx| {
+                actions.extend(panel.show(ctx, &strings, &mut host));
+            });
+            out.textures_delta.clear();
+            let rect = ctx.memory(|m| m.area_rect(Id::unique("omc-options"))).expect("dialog");
+            let grip = ctx.read_response(Id::unique("omc-options-height-grip")).expect("resize grip").rect;
+            (rect, grip, actions)
+        };
+        pass(&mut panel, &ctx, large, vec![]);
+        let (original, grip, _) = pass(&mut panel, &ctx, large, vec![]);
+        assert!(original.contains_rect(grip) && original.bottom() - grip.bottom() < 18.0, "grip at bottom");
+        panel.draft.laps = 9;
+        let from = grip.center();
+        let to = from + egui::vec2(100.0, 160.0);
+        let click = |pos, pressed| egui::Event::PointerButton {
+            pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default()
+        };
+        assert!(pass(&mut panel, &ctx, large, vec![egui::Event::PointerMoved(from), click(from, true)]).2.is_empty());
+        assert!(pass(&mut panel, &ctx, large, vec![egui::Event::PointerMoved(to)]).2.is_empty(), "no disk write halfway through a drag");
+        let (_, _, actions) = pass(&mut panel, &ctx, large, vec![click(to, false)]);
+        let [PanelAction::SetOptionsHeight(height)] = actions.as_slice() else { panic!("expected only the height action: {actions:?}") };
+        assert_eq!(*height, OPTIONS_DEFAULT_HEIGHT + 160);
+        live.options_window_height = *height;
+        let (resized, grip, _) = pass(&mut panel, &ctx, large, vec![]);
+        assert_eq!(resized.width(), original.width());
+        assert_eq!(resized.left_top(), original.left_top(), "bottom grip keeps the top edge fixed");
+        assert!((resized.height() - original.height() - 160.0).abs() < 1.0, "{original:?} -> {resized:?}");
+        assert!(panel.unsaved());
+        assert_eq!(panel.draft.laps, 9);
+        assert_eq!(panel.stored.laps, live.laps);
+        assert_eq!(panel.stored.options_window_height, live.options_window_height);
+        // A purely horizontal drag is ignored, even though the grip is draggable.
+        let from = grip.center();
+        let to = from + egui::vec2(100.0, 0.0);
+        assert!(pass(&mut panel, &ctx, large, vec![egui::Event::PointerMoved(from), click(from, true)]).2.is_empty());
+        assert!(pass(&mut panel, &ctx, large, vec![egui::Event::PointerMoved(to)]).2.is_empty());
+        assert!(pass(&mut panel, &ctx, large, vec![click(to, false)]).2.is_empty());
+        // Switching all tabs keeps the shared dimensions.
+        for tab in 0..TABS.len() {
+            panel.tab = tab;
+            let (rect, _, actions) = pass(&mut panel, &ctx, large, vec![]);
+            assert_eq!(rect.size(), resized.size());
+            assert!(actions.is_empty());
+        }
+        // A smaller display temporarily clamps the layout, not the saved height.
+        for _ in 0..3 {
+            pass(&mut panel, &ctx, small, vec![]);
+        }
+        let (clamped, grip, actions) = pass(&mut panel, &ctx, small, vec![]);
+        assert!(small.contains_rect(clamped) && clamped.contains_rect(grip), "{clamped:?}, {grip:?}");
+        assert!(actions.is_empty());
+        assert_eq!(panel.stored.options_window_height, live.options_window_height);
+        pass(&mut panel, &ctx, large, vec![]);
+        let (restored, _, _) = pass(&mut panel, &ctx, large, vec![]);
+        assert_eq!(restored.size(), resized.size());
+
+        // Discard the unrelated change, close, and load the saved preference in a new context.
+        panel.request_close(None);
+        assert!(matches!(panel.confirm, Some(Confirm::Close(None))));
+        panel.confirm = None;
+        panel.close();
+        assert!(!panel.is_open());
+        let saved = Settings::from_json(&live.to_json());
+        let mut reopened = OptionsPanel::new();
+        reopened.open(&saved, &mut Host::default(), Some("Display"), None);
+        assert!(!reopened.unsaved());
+        let ctx2 = Context::default();
+        OptionsPanel::install_fonts(&ctx2);
+        pass(&mut reopened, &ctx2, large, vec![]);
+        let (rect, _, actions) = pass(&mut reopened, &ctx2, large, vec![]);
+        assert_eq!(rect.size(), resized.size());
+        assert!(actions.is_empty());
     }
 
     /// The dialog moves where its title bar is dragged, and stays inside the window when dragged past its edge.

@@ -351,6 +351,25 @@ mod tests {
     }
 
     #[test]
+    fn ctrl_chords_are_reserved_only_in_their_active_modes() {
+        let mut g = Gold::new(false, ZOOM_ONE);
+        for code in ["KeyT", "KeyY", "KeyB", "KeyW", "KeyL", "ControlLeft", "KeyA", "Digit1"] {
+            assert!(!g.claims_chord(code));
+        }
+        g.gold = true;
+        for code in ["KeyT", "KeyY", "KeyB", "KeyW"] {
+            assert!(g.claims_chord(code));
+        }
+        assert!(!g.claims_chord("KeyL"));
+        assert!(!g.claims_chord("KeyA"));
+        assert!(!g.claims_chord("Digit1"));
+        g.z_mode = true;
+        assert!(g.claims_chord("KeyL"));
+        assert!(!g.claims_chord("ControlLeft"));
+        assert!(Gold::new(true, ZOOM_ONE).claims_chord("KeyL"));
+    }
+
+    #[test]
     fn fov_works_without_z_mode_and_keeps_its_original_steps() {
         let mut g = Gold::new(false, ZOOM_ONE);
         assert_eq!(g.step_fov(1.0, 0.016), Some(ZOOM_ONE - ZOOM_STEP));

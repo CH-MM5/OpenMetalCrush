@@ -798,12 +798,18 @@ impl ReplayView {
             .filter_map(|(i, p)| {
                 let p = p.as_ref()?;
                 let pool = self.slot_models.get(i).and_then(|m| s.lamps.get(*m)).and_then(|list| omc_rules::truck_lights::headlight_pool(list));
-                Some(omc_rules::truck_lights::PoolTruck { pos: p.pos, heading: p.matrix[2].atan2(p.matrix[8]), lit, own_pool: false, pool, matrix: None })
+                Some(omc_rules::truck_lights::PoolTruck { pos: p.pos, heading: p.matrix[2].atan2(p.matrix[8]), lit, own_pool: false, cabin_owner: false, pool, matrix: None })
             })
             .collect();
         let mut pools = crate::race_looks::ground_pools(&pool_trucks, s.rich_lamps.is_some(), s.weather, camera.position);
+        let roof_trucks: Vec<_> = poses.iter().enumerate().filter_map(|(i, p)| {
+            let pose = p.as_ref()?;
+            let list = self.slot_models.get(i).and_then(|m| s.lamps.get(*m))?;
+            crate::race_looks::roof_pool_truck(pose, lamp_state.lamps, list)
+        }).collect();
+        pools.extend(crate::race_looks::roof_ground_pools(&roof_trucks, s.rich_lamps.is_some(), s.weather, camera.position));
         // The sparks' light in the dark (tire-effects.js `sparkLight`).
-        pools.extend(self.effects.as_ref().and_then(|fx| fx.spark_light()));
+        let spark_pool = self.effects.as_ref().and_then(|fx| fx.spark_light());
         let mut lamps = Vec::new();
         let mut glows = Vec::new();
         let mut beacons = Vec::new();
@@ -817,7 +823,7 @@ impl ReplayView {
                 glows.extend(crate::race_looks::evo_glows(k, pose, list, g, &lamp_state, camera.position, self.clock * 1000.0));
             }
         }
-        pools.extend(crate::race_looks::nearest_beacon_pools(beacons, camera.position));
+        let beacon_pools = crate::race_looks::nearest_beacon_pools(beacons, camera.position);
         // Dust, tracks, spray and sparks, as in the race, read off the film (replay.js `tireFx.update`, `hit`): only as
         // the film plays forward; played backward, or jumped about in, nothing new is thrown. The port's own with "Rich
         // particles", the game's without (`classic`).
@@ -945,7 +951,7 @@ impl ReplayView {
             backdrops: s.backdrops,
             hud: &hud,
             layer: None,
-            race: omc_render::renderer::RaceDraw { lamps: &lamps, lamp_glows: &glows, contact: &contact, pools: &pools, ground_lit: headlights, ..Default::default() },
+            race: omc_render::renderer::RaceDraw { lamps: &lamps, lamp_glows: &glows, contact: &contact, pools: &pools, beacon_pools: &beacon_pools, spark_pool, ground_lit: headlights, ..Default::default() },
         };
         s.renderer.render(&input);
         let positions = poses.iter().map(|p| p.map(|p| p.pos).unwrap_or([0.0; 3])).collect();

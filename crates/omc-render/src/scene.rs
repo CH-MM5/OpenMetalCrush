@@ -389,6 +389,8 @@ pub struct TruckModel {
 /// and its fuzz texture a beam (render/light-beam.js `beamGeometry`, `beamMaterial`).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct TruckLamp {
+    /// A TRK kind-0 main headlight (including when it is off).
+    pub main_headlight: bool,
     pub lens: Option<TextureRef>,
     pub radius: f32,
     pub beam: Option<Beam>,

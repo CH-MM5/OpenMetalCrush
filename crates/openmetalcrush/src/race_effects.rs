@@ -1067,6 +1067,8 @@ impl RaceEffects {
         // A spot opened all round (its aim straight down) stands for the point light.
         Some(omc_render::renderer::PoolLight {
             vehicle: false,
+            roof_only: false,
+            cabin_blocked: false,
             position: at,
             target: [at[0], at[1] - 1.0, at[2]],
             angle: std::f32::consts::PI,

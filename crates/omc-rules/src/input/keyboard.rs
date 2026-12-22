@@ -52,8 +52,8 @@ impl KeyboardInput {
         &self.bindings
     }
 
-    /// A key went down. A repeat is ignored, and a combination (Ctrl, Alt or Cmd with a key) is never a single key's
-    /// action. Returns whether the key drives the truck (the browser's `preventDefault`).
+    /// A key went down. A repeat or a combination reserved by the caller is ignored. Unclaimed Ctrl inputs in a
+    /// normal race are passed as ordinary keys. Returns whether the key drives the truck (the browser's `preventDefault`).
     pub fn key_down(&mut self, code: &str, repeat: bool, combination: bool) -> bool {
         if repeat || combination {
             return false;

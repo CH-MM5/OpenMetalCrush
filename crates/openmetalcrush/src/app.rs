@@ -1067,8 +1067,11 @@ impl App {
         }
         // The Headlights key (L): the player's lamps; every other truck keeps what the weather gave it.
         if b.is("headlights", &name) && !repeat {
+            let model = self.slot_models.first().copied();
+            let has_aux = model.and_then(|m| self.looks.truck_lamps.get(m)).is_some_and(|l| omc_rules::truck_lights::has_roof_lamps(l))
+                || model.and_then(|m| self.looks.truck_beacons.get(m)).is_some_and(|b| !b.is_empty());
             if let Some(l) = self.lamps.first_mut() {
-                *l = omc_rules::truck_lights::toggle_lamps(*l);
+                *l = omc_rules::truck_lights::toggle_lamps(*l, has_aux);
                 let lamps = u32::from(*l);
                 if let Some(n) = self.net.as_mut() {
                     n.send_local(omc_net::net_race::LocalEvent::Lights { lamps }, self.finish_sent);
@@ -2193,13 +2196,25 @@ impl App {
         let pool_trucks: Vec<omc_rules::truck_lights::PoolTruck> = shown
             .iter()
             .enumerate()
-            .map(|(i, p)| crate::race_looks::pool_truck(p, self.lamps.get(i).copied().unwrap_or(0), self.slot_models.get(i).and_then(|&m| self.looks.truck_lamps.get(m)).map_or(&[], |l| l.as_slice())))
+            .map(|(i, p)| {
+                let mut truck = crate::race_looks::pool_truck(p, self.lamps.get(i).copied().unwrap_or(0), self.slot_models.get(i).and_then(|&m| self.looks.truck_lamps.get(m)).map_or(&[], |l| l.as_slice()));
+                truck.cabin_owner = seated.is_some() && i == target;
+                truck
+            })
             .collect();
         let mut pools = crate::race_looks::ground_pools(&pool_trucks, self.shell.settings.truck_lamps, self.weather, camera.position);
+        let roof_trucks: Vec<_> = shown.iter().enumerate().filter_map(|(i, p)| {
+            let list = self.slot_models.get(i).and_then(|&m| self.looks.truck_lamps.get(m))?;
+            crate::race_looks::roof_pool_truck(p, self.lamps.get(i).copied().unwrap_or(0), list).map(|mut truck| {
+                truck.cabin_owner = seated.is_some() && i == target;
+                truck
+            })
+        }).collect();
+        pools.extend(crate::race_looks::roof_ground_pools(&roof_trucks, self.shell.settings.truck_lamps, self.weather, camera.position));
         // Use exactly the same frame clock for the beacon's visible lamps and surface illumination.
         self.lamp_clock_ms += if self.paused { 0.0 } else { dt * 1000.0 };
         // The sparks' light in the dark (tire-effects.js `sparkLight`), with "Rich particles" in a race begun in it.
-        pools.extend(self.effects.as_ref().and_then(|fx| fx.spark_light()));
+        let spark_pool = self.effects.as_ref().and_then(|fx| fx.spark_light());
         // Custom patch: reserve at most four rear lights, nearest the camera first.
         let mut rear_pools = Vec::new();
         let mut beacons = Vec::new();
@@ -2225,7 +2240,7 @@ impl App {
             rear.sort_by(|a, b| distance(a).total_cmp(&distance(b)));
             rear_pools.extend(rear.into_iter().take(4));
         }
-        pools.extend(crate::race_looks::nearest_beacon_pools(beacons, camera.position));
+        let beacon_pools = crate::race_looks::nearest_beacon_pools(beacons, camera.position);
         // The lamps, the cockpit the view sits in, the mirror and the drag tree (`race_looks`).
         let knocks: Vec<&[omc_rules::truck_lights::Knock]> = (0..shown.len()).map(|i| self.body_dents.knocks(i)).collect();
         let mirror_window = self.race_hud.race.art.cockpit.as_ref().and_then(|c| c.layout.as_ref()?.mirrors.first()).map(|m| m.location);
@@ -2410,6 +2425,8 @@ impl App {
                 sun: self.enhanced.then_some(omc_render::renderer::SunDraw { test: sun_test.map(|h| omc_render::sun_flare::SunTest { height_at: h, wraps: true, world_ft: self.world_ft }), flare: self.shell.settings.sun_flare }),
                 contact: &contact,
                 pools: &pools,
+                beacon_pools: &beacon_pools,
+                spark_pool,
                 rear_pools: &rear_pools,
                 // The classic ground's lit twin in the weathers that light the lamps (weather-scene.js `set`).
                 ground_lit: omc_rules::weather::weather_look(self.weather).headlights,

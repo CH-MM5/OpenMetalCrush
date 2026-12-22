@@ -208,6 +208,18 @@ pub struct HudState<'a> {
     pub mirror: Option<([f32; 4], [u32; 2])>,
 }
 
+/// Chase-style instruments replace a missing dashboard, not a rendered 3D cab.
+/// The G cycle remains full cockpit (0), overlay gauges (1), and neither (2).
+fn overlay_gauges_visible(flying: bool, cockpit3d: bool, cockpit_view: bool, mode: u32, has_2d: bool, dashboard: bool) -> bool {
+    if flying || cockpit3d {
+        false
+    } else if cockpit_view {
+        mode == 1 || mode == 0 && !has_2d
+    } else {
+        dashboard
+    }
+}
+
 /// The HUD's state between frames: the caption's message, the OpenMTM2 map's eased turn and zoom, the classic
 /// map's pulse.
 pub struct RaceHud {
@@ -277,8 +289,9 @@ impl RaceHud {
             }
             self.map(&mut c, &art, s);
             name_tags(&mut c, &art, s);
-            // A flown camera (a fly-by, a watched race's free camera) sits in no truck: no gauges (user 2026-12-17).
-            let gauges_on = if s.flying { false } else if cockpit_view { s.cockpit_mode == 1 || art.cockpit.as_ref().is_none_or(|c| c.layout.is_none()) && s.cockpit_mode == 0 } else { s.settings.dashboard };
+            // Use the actual rendered cockpit, even for a FreePack truck without any 2D dashboard art.
+            let has_2d = art.cockpit.as_ref().is_some_and(|c| c.layout.is_some());
+            let gauges_on = overlay_gauges_visible(s.flying, s.cockpit3d, cockpit_view, s.cockpit_mode, has_2d, s.settings.dashboard);
             if gauges_on {
                 gauges_draw(&mut c, &art, s, scale);
             }
@@ -1392,6 +1405,30 @@ fn results(hud: &mut Hud, r: &RaceView, names: &[String]) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn dashboard_cycle_respects_the_rendered_cockpit_not_the_art_pack() {
+        use super::overlay_gauges_visible;
+        // FreePack: a real 3D cab, without 2D artwork. Stock MTM2 has both.
+        for has_2d in [false, true] {
+            for dashboard in [false, true] {
+                assert!(!overlay_gauges_visible(false, true, true, 0, has_2d, dashboard));
+                assert!(overlay_gauges_visible(false, false, true, 1, has_2d, dashboard));
+                assert!(!overlay_gauges_visible(false, false, true, 2, has_2d, dashboard));
+            }
+        }
+        // A 2D-only cockpit or a truck without any dashboard keeps its fallback.
+        assert!(!overlay_gauges_visible(false, false, true, 0, true, true));
+        assert!(overlay_gauges_visible(false, false, true, 0, false, false));
+        // A chase camera still obeys the dashboard setting; free cameras have no gauges.
+        for mode in 0..3 {
+            assert!(overlay_gauges_visible(false, false, false, mode, false, true));
+            assert!(!overlay_gauges_visible(false, false, false, mode, false, false));
+            assert!(!overlay_gauges_visible(true, false, false, mode, false, true));
+        }
+        // A VR cab can be rendered independently of the desktop camera's view index.
+        assert!(!overlay_gauges_visible(false, true, false, 0, false, true));
+    }
+
     #[test]
     fn helipath_projects_the_drop_and_clips_behind_the_camera() {
         use super::*;

@@ -28,6 +28,9 @@ pub const EVO_FOREST_MODEL_FT_MIN: u32 = 128;
 pub const EVO_FOREST_MODEL_FT_MAX: u32 = 4096;
 pub const EVO_FOREST_MODEL_FT_STEP: u32 = 64;
 
+/// OMC's preferred Options dialog height, in logical (egui) points. The display clamps the actual height.
+pub const OPTIONS_DEFAULT_HEIGHT: u32 = 708;
+
 pub const SETTINGS_VERSION: u32 = 17;
 /// The format name an exported options file carries (`OPTIONS_FILE_FORMAT`).
 pub const OPTIONS_FILE_FORMAT: &str = "openmtm2-options";
@@ -310,6 +313,78 @@ impl<'de> Deserialize<'de> for WeatherChoice {
 /// `Settings::night_glow`).
 pub const NIGHT_SKY_RANGE: (u32, u32) = (0, 400);
 pub const NIGHT_GLOW_MAX: u32 = 150;
+/// Headlight ray length is stored as an absolute percentage of the original 0.8.1 shaft.
+/// The Options slider displays the extension above this original length (0 to +50%).
+pub const HEADLIGHT_RAY_LENGTH_MIN: u32 = 100;
+pub const HEADLIGHT_RAY_LENGTH_MAX: u32 = 150;
+
+/// Custom Patch: independently tune surface reach and visible beam length for each driving lamp bank.
+/// Percentages are relative to the 0.8.1 renderer, except width (0 native, 100 broad individual cones)
+/// and beacon intensity (50 is the original beacon's half-headlight strength).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct LightingSettings {
+    pub headlight_range: u32,
+    pub headlight_width: u32,
+    pub beam_length: u32,
+    pub beam_softness: u32,
+    pub roof_light_range: u32,
+    pub roof_light_width: u32,
+    pub roof_beam_length: u32,
+    pub roof_beam_brightness: u32,
+    pub roof_beam_softness: u32,
+    pub combine_roof_lights: bool,
+    pub beacon_intensity: u32,
+}
+
+impl Default for LightingSettings {
+    fn default() -> Self {
+        Self { headlight_range: 100, headlight_width: 0, beam_length: 100, beam_softness: 0, roof_light_range: 100, roof_light_width: 0, roof_beam_length: 100, roof_beam_brightness: 0, roof_beam_softness: 0, combine_roof_lights: false, beacon_intensity: 50 }
+    }
+}
+
+impl LightingSettings {
+    pub const fn modern() -> Self {
+        // The 2.81 ground reach is the same 4x TRK length; retain that reach and widen the individual headlight cones.
+        // Keep the R8 full headlight beam length and reach; soften its shaft, and extend/brighten the roof bank.
+        Self { headlight_range: 100, headlight_width: 100, beam_length: 100, beam_softness: 100, roof_light_range: 3000, roof_light_width: 50, roof_beam_length: 3000, roof_beam_brightness: 100, roof_beam_softness: 50, combine_roof_lights: false, beacon_intensity: 50 }
+    }
+
+    pub fn clamped(self) -> Self {
+        Self {
+            headlight_range: self.headlight_range.clamp(100, 200),
+            headlight_width: self.headlight_width.min(100),
+            beam_length: self.beam_length.clamp(HEADLIGHT_RAY_LENGTH_MIN, HEADLIGHT_RAY_LENGTH_MAX),
+            beam_softness: self.beam_softness.min(100),
+            roof_light_range: self.roof_light_range.clamp(100, 3000),
+            roof_light_width: self.roof_light_width.min(100),
+            roof_beam_length: self.roof_beam_length.clamp(50, 3000),
+            roof_beam_brightness: self.roof_beam_brightness.min(100),
+            roof_beam_softness: self.roof_beam_softness.min(100),
+            combine_roof_lights: self.combine_roof_lights,
+            beacon_intensity: self.beacon_intensity.min(100),
+        }
+    }
+
+    pub fn range_scale(self) -> f32 { self.headlight_range.clamp(100, 200) as f32 / 100.0 }
+    pub fn width_mix(self) -> f32 { self.headlight_width.min(100) as f32 / 100.0 }
+    pub fn beam_length_scale(self) -> f32 { self.beam_length.clamp(HEADLIGHT_RAY_LENGTH_MIN, HEADLIGHT_RAY_LENGTH_MAX) as f32 / 100.0 }
+    /// Soften the visible shafts down to 20% without reducing the light falling on surfaces.
+    pub fn beam_alpha(self) -> f32 { 1.0 - 0.8 * self.beam_softness.min(100) as f32 / 100.0 }
+    pub fn roof_range_scale(self) -> f32 { self.roof_light_range.clamp(100, 3000) as f32 / 100.0 }
+    pub fn roof_width_mix(self) -> f32 { self.roof_light_width.min(100) as f32 / 100.0 }
+    pub fn roof_beam_length_scale(self) -> f32 { self.roof_beam_length.clamp(50, 3000) as f32 / 100.0 }
+    /// Visible air brightness relative to an unsoftened main headlight.
+    pub fn roof_beam_strength_ratio(self) -> f32 {
+        let t = self.roof_beam_brightness.min(100) as f32 / 100.0;
+        0.303 + (3.0 - 0.303) * t
+    }
+    /// Surface power relative to each authored lamp's native 0.8.1 strength.
+    /// Keep Default exactly native, and apply the same relative intensity adjustment as the rays.
+    pub fn roof_surface_scale(self) -> f32 { self.roof_beam_strength_ratio() / 0.303 }
+    pub fn roof_beam_alpha(self) -> f32 { 1.0 - 0.8 * self.roof_beam_softness.min(100) as f32 / 100.0 }
+    pub fn beacon_scale(self) -> f32 { self.beacon_intensity.min(100) as f32 / 50.0 }
+}
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
@@ -438,6 +513,8 @@ pub struct Settings {
     /// A `.LOC` from the install that rewords the game's text, "" for the standard wording.
     pub wording: String,
     pub skin: Skin,
+    /// OMC's local Options window height. Saved independently of the options draft.
+    pub options_window_height: u32,
     pub developer: bool,
     pub sound: SoundSettings,
     pub commentary: bool,
@@ -641,6 +718,7 @@ pub struct Settings {
     /// How strongly bright paint glows at Dusk, Night and Pitch Black, percent of OMC's own (omc-render
     /// `light_rig::DARK_GLOW`): the lamps' light on models and the lens's glow, 0 to 150 (user, 2026-12-18).
     pub night_glow: u32,
+    pub lighting: LightingSettings,
     /// OMC desktop graphics addition (not in OpenMTM2; user, 2026-12-13): with Reflective water, the water mirrors the
     /// world in its plane as a picture of its own, broken up by the waves, its wave crests let the light through, its
     /// shallows show the bed and the light the waves focus on it, and foam runs in to the shore (omc-render
@@ -726,6 +804,7 @@ impl Default for Settings {
             team_picks: Map::new(),
             wording: String::new(),
             skin: Skin::Auto,
+            options_window_height: OPTIONS_DEFAULT_HEIGHT,
             developer: false,
             sound: SoundSettings::default(),
             commentary: true,
@@ -884,6 +963,7 @@ impl Default for Settings {
             cloud_size: crate::sky::DEFAULT_CLOUD_SIZE,
             night_sky: 100,
             night_glow: 100,
+            lighting: LightingSettings::default(),
             realistic_water: true,
             pbr_materials: false,
             pbr_auto_maps: true,
@@ -1094,6 +1174,16 @@ pub fn migrate_map(stored: &mut Map<String, Value>) {
     if !is_preset(stored.get("graphics")) {
         stored.remove("graphics");
     }
+    // R12 no longer permits shorter-than-stock headlight rays. The saved representation stays absolute.
+    // R9/R10 linked roof length to reach. Preserve that appearance for saves without a separate length.
+    if let Some(lighting) = stored.get_mut("lighting").and_then(Value::as_object_mut) {
+        if let Some(length) = lighting.get("beamLength").and_then(Value::as_u64) {
+            lighting.insert("beamLength".into(), Value::from(length.clamp(HEADLIGHT_RAY_LENGTH_MIN as u64, HEADLIGHT_RAY_LENGTH_MAX as u64)));
+        }
+        if let Some(range) = lighting.get("roofLightRange").and_then(Value::as_u64) {
+            lighting.entry("roofBeamLength").or_insert_with(|| Value::from(range.clamp(100, 3000)));
+        }
+    }
     // Every shipped extension's settings, completed with its defaults; unknown extensions are not kept.
     let mut extensions = extension_setting_defaults();
     let old = stored.get("extensions").and_then(Value::as_object).cloned().unwrap_or_default();
@@ -1224,6 +1314,7 @@ pub fn options_file(settings: &Settings, exported_iso: &str) -> String {
     let mut s = settings.to_value();
     if let Value::Object(m) = &mut s {
         m.remove("omcMounts");
+        m.remove("optionsWindowHeight");
     }
     let file = OptionsFile { format: OPTIONS_FILE_FORMAT, version: SETTINGS_VERSION, exported: exported_iso, settings: s };
     format!("{}\n", serde_json::to_string_pretty(&file).unwrap_or_default())
@@ -1244,6 +1335,7 @@ pub fn read_options_file(text: &str) -> Result<Settings, String> {
     let mut settings = settings;
     settings.insert("version".into(), version.into());
     settings.remove("omcMounts");
+    settings.remove("optionsWindowHeight");
     Ok(Settings::migrate(Value::Object(settings)))
 }
 
@@ -1429,6 +1521,81 @@ mod tests {
     }
 
     #[test]
+    fn lighting_presets_and_old_settings() {
+        let d = LightingSettings::default();
+        assert_eq!(load(json!({})).lighting, d);
+        let partial = load(json!({ "lighting": { "headlightWidth": 65 } })).lighting;
+        assert_eq!(partial, LightingSettings { headlight_width: 65, ..d });
+        let m = LightingSettings::modern();
+        assert_eq!(m.width_mix(), 1.0);
+        assert_eq!(m.range_scale(), 1.0);
+        assert_eq!(d.range_scale(), 1.0);
+        assert_eq!(d.beam_length_scale(), 1.0);
+        assert_eq!(m.beam_length_scale(), 1.0);
+        assert_eq!(d.beacon_scale(), 1.0);
+        assert!((m.beam_alpha() - 0.2).abs() < 1e-6);
+        assert_eq!(m.beacon_scale(), 1.0);
+        let mut s = Settings::default();
+        s.lighting = m;
+        assert_eq!(Settings::from_json(&s.to_json()).lighting, m);
+    }
+
+    #[test]
+    fn lighting_slider_bounds() {
+        let l = LightingSettings { headlight_range: 0, headlight_width: 999, beam_length: 0, beam_softness: 999, beacon_intensity: 999, ..LightingSettings::default() }.clamped();
+        assert_eq!(l, LightingSettings { headlight_range: 100, headlight_width: 100, beam_length: 100, beam_softness: 100, beacon_intensity: 100, ..LightingSettings::default() });
+        assert_eq!(l.beacon_scale(), 2.0);
+        assert_eq!(l.beam_length_scale(), 1.0);
+        assert_eq!(LightingSettings { beam_length: 50, ..l }.beam_length_scale(), 1.0);
+        assert_eq!(LightingSettings { beam_length: 125, ..l }.beam_length_scale(), 1.25);
+        let upper = LightingSettings { headlight_range: 999, beam_length: 999, ..l }.clamped();
+        assert_eq!((upper.headlight_range, upper.beam_length), (200, 150));
+        assert_eq!(LightingSettings { beacon_intensity: 0, ..l }.beacon_scale(), 0.0);
+    }
+
+    #[test]
+    fn roof_lighting_defaults_bounds_and_roundtrip() {
+        for l in [LightingSettings::default(), load(json!({ "lighting": {"headlightWidth": 100} })).lighting] {
+            assert_eq!((l.roof_range_scale(), l.roof_width_mix(), l.roof_beam_length_scale(), l.roof_beam_alpha()), (1.0, 0.0, 1.0, 1.0));
+            assert_eq!(l.roof_beam_strength_ratio(), 0.303);
+            assert!(!l.combine_roof_lights);
+        }
+        let m = LightingSettings::modern();
+        assert_eq!((m.roof_light_range, m.roof_light_width, m.roof_beam_length, m.roof_beam_brightness, m.roof_beam_softness, m.combine_roof_lights), (3000, 50, 3000, 100, 50, false));
+        assert_eq!((m.roof_range_scale(), m.roof_width_mix(), m.roof_beam_length_scale(), m.roof_beam_strength_ratio()), (30.0, 0.5, 30.0, 3.0));
+        assert!((m.roof_beam_alpha() - 0.6).abs() < 1e-6);
+        let l = LightingSettings { roof_light_range: 3999, roof_light_width: 999, roof_beam_length: 3999, roof_beam_brightness: 999, roof_beam_softness: 999, combine_roof_lights: true, ..LightingSettings::default() }.clamped();
+        assert_eq!((l.roof_light_range, l.roof_light_width, l.roof_beam_length, l.roof_beam_brightness, l.roof_beam_softness), (3000, 100, 3000, 100, 100));
+        assert_eq!(l.roof_range_scale(), 30.0);
+        assert_eq!(l.roof_beam_length_scale(), 30.0);
+        assert_eq!(LightingSettings { roof_beam_length: 0, ..l }.clamped().roof_beam_length, 50);
+        assert!((l.roof_beam_alpha() - 0.2).abs() < 1e-6);
+        assert_eq!(l.roof_beam_strength_ratio(), 3.0);
+        assert!((LightingSettings { roof_beam_brightness: 50, ..l }.roof_beam_strength_ratio() - 1.6515).abs() < 1e-6);
+        assert_eq!(LightingSettings { roof_light_range: 0, ..l }.clamped().roof_light_range, 100);
+        let mut s = Settings::default();
+        s.lighting = l;
+        assert_eq!(Settings::from_json(&s.to_json()).lighting, l);
+    }
+
+    #[test]
+    fn lighting_settings_restore_independent_ray_lengths() {
+        let l = load(json!({"lighting": {"headlightRange": 180, "beamLength": 50, "roofLightRange": 1500, "roofBeamLength": 75, "roofBeamBrightness": 65}})).lighting;
+        assert_eq!(l, LightingSettings { headlight_range: 180, beam_length: 100, roof_light_range: 1500, roof_beam_length: 75, roof_beam_brightness: 65, ..LightingSettings::default() });
+        // Saved shorter headlight rays return to stock length; independent roof lengths remain unchanged.
+        let value = serde_json::to_value(l).unwrap();
+        assert_eq!(value["beamLength"], json!(100));
+        let longer = load(json!({"lighting": {"beamLength": 125}})).lighting;
+        assert_eq!(longer.beam_length, 125);
+        assert_eq!(value["roofBeamLength"], json!(75));
+        let linked = load(json!({"lighting": {"headlightRange": 180, "roofLightRange": 3000}})).lighting;
+        assert_eq!((linked.headlight_range, linked.beam_length, linked.roof_light_range, linked.roof_beam_length), (180, 100, 3000, 3000));
+        let mut s = Settings::default();
+        s.lighting = l;
+        assert_eq!(Settings::from_json(&s.to_json()).lighting, l);
+    }
+
+    #[test]
     fn track_lengths_survive_reload_and_leave_unedited_tracks_on_defaults() {
         let mut s = load(json!({ "defaultCircuitLapsOn": true, "defaultCircuitLaps": 6 }));
         s.track_lengths.insert("a.sit".into(), 2);
@@ -1548,6 +1715,16 @@ mod tests {
         assert_eq!(load(json!({ "version": 7, "graphics": "dlss", "aa": "msaa" })).graphics, GraphicsChoice::Off);
         // aa.test.mjs: an unknown way takes Auto.
         assert_eq!(load(json!({ "version": 6, "aa": "dlss" })).aa, AaChoice::Auto);
+    }
+
+    #[test]
+    fn options_height_is_a_local_preference_with_a_backward_compatible_default() {
+        assert_eq!(Settings::from_json("{}").options_window_height, OPTIONS_DEFAULT_HEIGHT);
+        assert_eq!(Settings::from_json(r#"{"optionsWindowHeight":-1}"#).options_window_height, OPTIONS_DEFAULT_HEIGHT);
+        let s = Settings { options_window_height: 930, ..Settings::default() };
+        assert_eq!(Settings::from_json(&s.to_json()).options_window_height, 930);
+        let exported = options_file(&s, "2026-12-20T00:00:00Z");
+        assert!(serde_json::from_str::<Value>(&exported).unwrap()["settings"].get("optionsWindowHeight").is_none());
     }
 
     #[test]
