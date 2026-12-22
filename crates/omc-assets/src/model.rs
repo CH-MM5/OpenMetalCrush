@@ -41,6 +41,20 @@ struct Group {
 /// Decode a model (`decodeModel`): `None` for anything that is not a plain MRGL model; an animated BIN lists its
 /// frame models in `frame_names` and has no meshes. `unit_scale` multiplies the model's size.
 pub fn decode_model(bytes: &[u8], name: &str, unit_scale: f64) -> Option<Model> {
+    decode_model_with_precision(bytes, name, unit_scale, false)
+}
+
+/// The default 3D cockpit exports use the low bit of the BIN coordinates for fine model detail.
+/// Retain it only when loading this cab, not for legacy track/truck geometry or custom layouts.
+pub(crate) fn decode_default_cockpit_model(bytes: &[u8], name: &str) -> Option<Model> {
+    decode_model_with_precision(bytes, name, 1.0, name.eq_ignore_ascii_case("_DEFAULT_CP.BIN"))
+}
+
+fn vertex_coord(word: i32, scale: f64, full_precision: bool) -> f64 {
+    if full_precision { word as f64 * (scale * 0.5) } else { (word >> 1) as f64 * scale }
+}
+
+fn decode_model_with_precision(bytes: &[u8], name: &str, unit_scale: f64, full_precision: bool) -> Option<Model> {
     let bin = parse_bin(bytes).ok()?;
     if bin.kind == BinKind::Animated {
         return Some(Model { name: name.into(), frame_names: bin.frame_names.clone(), frame_seconds: bin.frame_seconds, ..Default::default() });
@@ -55,7 +69,7 @@ pub fn decode_model(bytes: &[u8], name: &str, unit_scale: f64) -> Option<Model> 
     let (mut vx, mut vy, mut vz) = (vec![0f32; count], vec![0f32; count], vec![0f32; count]);
     let (mut lo, mut hi) = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
     for i in 0..count {
-        let g = [(w[i * 3] >> 1) as f64 * scale, (w[i * 3 + 1] >> 1) as f64 * scale, (w[i * 3 + 2] >> 1) as f64 * scale];
+        let g = [w[i * 3], w[i * 3 + 1], w[i * 3 + 2]].map(|word| vertex_coord(word, scale, full_precision));
         vx[i] = g[0] as f32;
         vy[i] = g[1] as f32;
         vz[i] = -g[2] as f32;
@@ -418,6 +432,15 @@ mod tests {
         assert!(keyframed_collision_soup(Some(&missing)).is_none());
         let still = Model { name: "BOX".into(), meshes: vec![ModelMesh { positions: slab(0.0), ..ModelMesh::default() }], ..Model::default() };
         assert!(keyframed_collision_soup(Some(&still)).is_none());
+    }
+
+    #[test]
+    fn default_cockpit_preserves_substep_vertices() {
+        let scale = bin_scale(Some(65535));
+        assert_eq!(vertex_coord(754, scale, false), vertex_coord(755, scale, false));
+        assert!(vertex_coord(753, scale, true) < vertex_coord(754, scale, true));
+        assert!(vertex_coord(754, scale, true) < vertex_coord(755, scale, true));
+        assert_eq!(vertex_coord(-755, scale, true), -vertex_coord(755, scale, true));
     }
 
     #[test]

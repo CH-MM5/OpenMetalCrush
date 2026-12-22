@@ -84,6 +84,10 @@ struct View {
     // PBR material layers (pbr.wgsl, docs/PBR_MATERIALS.md): x weather wetness (0..1), y night factor (0..1) for
     // night-only emissives, z environment reflection strength, w surface relief strength scale.
     pbr: vec4<f32>,
+    // Desktop cockpit part transforms (cab and four animated parts); zero enable in secondary/XR views.
+    cab_relative: array<mat4x4<f32>, 5>,
+    cab_clip: array<mat4x4<f32>, 5>,
+    cab_enabled: vec4<f32>,
     // Further parts (Phase 5's ground, water, weather, particles) add their fields after these, and the same at the end
     // of renderer.rs `ViewUniform`.
 };

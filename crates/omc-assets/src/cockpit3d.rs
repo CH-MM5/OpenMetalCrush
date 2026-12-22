@@ -9,7 +9,7 @@
 //! Departure: normal and occlusion maps are not loaded (a Phase 5 hook, as for the trucks).
 
 use crate::art::{load_art_texture, ArtOptions};
-use crate::model::decode_model;
+use crate::model::decode_default_cockpit_model;
 use crate::palette::PaletteResolver;
 use crate::pod_set::PodSet;
 use crate::render_data::{Model, RenderData, Texture};
@@ -55,7 +55,7 @@ fn read_layout(vfs: &PodSet, name: &str) -> Option<Layout> {
 fn read_model(vfs: &PodSet, name: &str) -> Option<Model> {
     let key = name.to_uppercase();
     let bytes = vfs.read(&format!("MODELS\\{key}")).ok().flatten()?;
-    decode_model(&bytes, &key, 1.0).filter(|m| !m.meshes.is_empty())
+    decode_default_cockpit_model(&bytes, &key).filter(|m| !m.meshes.is_empty())
 }
 
 /// `resolveTruckCockpit`: the layout a truck's cockpit is drawn from (`resolve_cockpit`) and the models read.
