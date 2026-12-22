@@ -267,8 +267,19 @@ pub struct SunDraw<'a> {
     pub flare: bool,
 }
 
+/// A lamp's lens as drawn this frame: its place on the body (`at`, body feet in the game's axes), its aim there, its
+/// brightness (the base look's opacity or "Truck lamps"' glow against white), and whether it is mirrored: a lamp on the
+/// body's right (`x > 0`), as the game mirrors its flat bitmap decal (MONSTER_EXE_ANALYSIS.md 11b).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct LensDraw {
+    pub at: [f32; 3],
+    pub aim: [f32; 3],
+    pub strength: f32,
+    pub mirror: bool,
+}
+
 /// A lamp of truck `truck` (its place in `FrameInput::trucks`), lamp `lamp` of its model's, as the base look draws it
-/// this frame (render/truck-object.js `createLamps`), body feet in the game's axes: the lens's centre and opacity, the
+/// this frame (render/truck-object.js `createLamps`), body feet in the game's axes: the lens decal and opacity, the
 /// beam's start, aim and intensity.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct LampDraw {
@@ -276,10 +287,10 @@ pub struct LampDraw {
     pub lamp: usize,
     /// A TRK kind-3 driving lamp, separate from the main headlights and flashing beacons.
     pub roof: bool,
-    pub lens: Option<([f32; 3], f32)>,
+    pub lens: Option<LensDraw>,
     pub beam: Option<([f32; 3], [f32; 3], f32)>,
-    /// "Truck lamps" (truck-object.js `createRichLamps`): the lens glows in its colour (`lens.1` its glow against white,
-    /// a soft round glow in `tone` where the lamp has no bitmap) and the beam is light in the air (light-beam.js
+    /// "Truck lamps" (truck-object.js `createRichLamps`): the lens glows in its colour (`lens.strength` its glow against
+    /// white, a soft round glow in `tone` where the lamp has no bitmap) and the beam is light in the air (light-beam.js
     /// `shaftMaterial`, `beam.2` its intensity) in `tone`.
     pub rich: bool,
     pub tone: [f32; 3],
@@ -3066,8 +3077,9 @@ impl Renderer {
         });
         let mirror_draws = mirror.is_some_and(|m| m.redraw || self.mirror.as_ref().is_none_or(|t| t.size != m.size));
 
-        // The lamps (render/truck-object.js `createLamps`): the beams, then the lenses facing the frame's camera, and
-        // the lenses again facing the mirror's.
+        // The lamps (render/truck-object.js `createLamps`): the beams, then the lenses as flat decals on each truck's
+        // body, aimed by the lamp and mirrored on the body's right (MONSTER_EXE_ANALYSIS.md 11b), in the frame's view
+        // and again in the mirror's.
         // Each kind in its own list, so a run is one texture array's lamps of that kind (a draw each).
         let (mut beam_verts, mut lens_verts, mut mirror_verts) = (Vec::new(), Vec::new(), Vec::new());
         let (mut beam_runs, mut lens_runs, mut mirror_lens_runs) = (Vec::new(), Vec::new(), Vec::new());
@@ -3134,38 +3146,34 @@ impl Renderer {
                     continue;
                 }
                 // The lens: the base look's bitmap at its opacity; "Truck lamps"' bitmap glowing, as large as the TRK
-                // makes it, or without one a soft round glow 2.6 radii across in the lamp's tone (`createRichLamps`).
-                let Some((centre, strength)) = l.lens.filter(|_| lamp.radius > 0.0) else { continue };
+                // makes it, or without one a soft round glow 2.6 radii across in the lamp's tone (`createRichLamps`). It
+                // is a flat decal on the body (MONSTER_EXE_ANALYSIS.md 11b), turned by the lamp's aim and mirrored on
+                // the body's right, so it rolls with the truck and the mirror sees the same quad as the frame.
+                let Some(lens) = l.lens.filter(|_| lamp.radius > 0.0) else { continue };
                 let (kind, half, array, layer) = match (lamp.lens, l.rich) {
                     (Some(tex), false) => (crate::glow::LensKind::Base, lamp.radius, tex.array as usize + 1, tex.layer),
                     (Some(tex), true) => (crate::glow::LensKind::Bitmap, lamp.radius, tex.array as usize + 1, tex.layer),
                     (None, true) => (crate::glow::LensKind::Soft(l.tone), lamp.radius * 1.3, 0, 0),
                     (None, false) => continue,
                 };
-                let world = body.transform_point3(scene_local(centre));
                 // With ray-traced lamp shadows, "Truck lamps"' lens as its lamp's light shows it (docs/RAY_TRACING.md,
                 // "Lamps"): a lamp with a beam its lit glass and glare, as wide as the lens its light leaves by (glow.rs
-                // `lamp_glare`), any other its bitmap's shape in its own colour (a kind with none, white, keeps its art's),
-                // each turned with its truck (`turned_with`).
+                // `lamp_glare`), any other its bitmap's shape in its own colour (a kind with none, white, keeps its art's).
                 let traced_lens = traced_lamps && l.rich;
                 let own_tone = l.tone != [1.0; 3];
-                let (kind, world, half, strength, array, layer) = match (l.beam.zip(lamp.beam), kind) {
-                    (Some(((_, dir, _), beam)), _) if traced_lens && own_tone => {
-                        let aim = body.transform_vector3(scene_local(dir));
-                        let g = crate::glow::lamp_glare(&beam, world, strength, Some(aim), eye);
-                        (crate::glow::LensKind::Glare(l.tone), g.centre, g.half, g.strength, 0, 0)
+                let (kind, half, strength, array, layer) = match (l.beam.zip(lamp.beam), kind) {
+                    (Some(((_, _, _), beam)), _) if traced_lens && own_tone => {
+                        let at = body.transform_point3(scene_local(lens.at));
+                        let aim = body.transform_vector3(scene_local(lens.aim));
+                        let g = crate::glow::lamp_glare(&beam, at, lens.strength, Some(aim), eye);
+                        (crate::glow::LensKind::Glare(l.tone), g.half, g.strength, 0, 0)
                     }
-                    (_, crate::glow::LensKind::Bitmap) if traced_lens && own_tone => (crate::glow::LensKind::Toned(l.tone), world, half, strength, array, layer),
-                    _ => (kind, world, half, strength, array, layer),
+                    (_, crate::glow::LensKind::Bitmap) if traced_lens && own_tone => (crate::glow::LensKind::Toned(l.tone), half, lens.strength, array, layer),
+                    _ => (kind, half, lens.strength, array, layer),
                 };
-                let body_up = body.transform_vector3(Vec3::Y);
-                let turn = |r: Vec3, u: Vec3| if traced_lens { crate::glow::turned_with(r, u, body_up) } else { (r, u) };
-                let (lens_right, lens_up) = turn(right, up_axis);
-                let quad = crate::glow::lens_quad(world, half, lens_right, lens_up, strength, layer, kind);
+                let quad = crate::glow::lens_decal(body, scene_local(lens.at), scene_local(lens.aim), half, strength, layer, kind, lens.mirror);
                 crate::glow::push_run(&mut lens_runs, &mut lens_verts, array, &quad);
-                if let Some((mr, mu)) = mirror_axes {
-                    let (mr, mu) = turn(mr, mu);
-                    let quad = crate::glow::lens_quad(world, half, mr, mu, strength, layer, kind);
+                if mirror_axes.is_some() {
                     crate::glow::push_run(&mut mirror_lens_runs, &mut mirror_verts, array, &quad);
                 }
             }

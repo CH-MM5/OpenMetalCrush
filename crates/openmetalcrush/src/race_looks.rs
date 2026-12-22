@@ -7,7 +7,7 @@
 
 use crate::sim_thread::SimFrame;
 use crate::track_scene::RaceLooks;
-use omc_render::renderer::{CockpitDraw, LampDraw, LampGlow, MirrorView};
+use omc_render::renderer::{CockpitDraw, LampDraw, LampGlow, LensDraw, MirrorView};
 use omc_render::{CameraInput, TruckPose};
 use omc_rules::cockpit3d::{self as c3, Eye};
 use omc_rules::hud::cockpit::{mirror_shown, mirror_target_size, MirrorCase, MIRROR_EVERY_FRAMES, MIRROR_FOV_DEG};
@@ -76,9 +76,10 @@ fn f32s(v: [f64; 3]) -> [f32; 3] {
     v.map(|x| x as f32)
 }
 
-/// One truck's lamps this frame (render/truck-object.js `createLamps` `update`): each lit lamp's lens toward the eye and
-/// its beam in the dark, its aim knocked by the dents. `index` is the truck's place in the frame's list, `eye` the
-/// camera (world feet), `clock_ms` the lamps' blink and spin clock.
+/// One truck's lamps this frame (render/truck-object.js `createLamps` `update`): each lit lamp's lens on its body at
+/// the lamp's place and aim (a flat decal the renderer turns with the truck, mirrored for lamps with x > 0:
+/// MONSTER_EXE_ANALYSIS.md 11b) and its beam in the dark, both aims knocked by the dents. `index` is the truck's place
+/// in the frame's list, `eye` the camera (world feet), `clock_ms` the lamps' blink and spin clock.
 ///
 /// "Truck lamps" in a weather (truck-object.js `createRichLamps`'s `state`): how light it is (`daylight`, game/weather.js
 /// `light`) and how much there is in the air to show a beam (`air`, `beam_air`).
@@ -118,9 +119,9 @@ pub fn truck_lamps(index: usize, pose: &TruckPose, list: &[tl::Lamp], state: &La
         let at = knock.place(lamp);
         let lens = match rich {
             Some(r) => tl::rich_lens(lamp, level, r.daylight, state.cockpit, at, dir, viewer),
-            None => tl::base_lens(lamp.radius, level, state.cockpit, at, dir, viewer),
+            None => tl::base_lens(level, state.cockpit, at, dir, viewer),
         }
-        .map(|l| (f32s(l.centre), l.opacity as f32));
+        .map(|l| LensDraw { at: f32s(l.centre), aim: f32s(dir), strength: l.opacity as f32, mirror: lamp.pos[0] > 0.0 });
         let beam = match rich {
             Some(r) => (tl::throws_beam(lamp) && r.air > 0.01).then(|| (f32s(at), f32s(dir), (tl::SHAFT_INTENSITY * level * r.air) as f32)),
             None => tl::beam_shows(lamp, level, state.night).then(|| (f32s(at), f32s(dir), (tl::BEAM_INTENSITY * level) as f32)),
@@ -490,6 +491,24 @@ mod tests {
         let turned = beacon_pools(&p, &lamps, &beacons, &state, &[], 0.0, 250.0);
         assert!(turned[0].target[0] > on[0].target[0]);
         assert_eq!(turned[1].target, on[1].target);
+    }
+
+    #[test]
+    fn truck_lenses_are_decals_on_the_body_mirrored_on_the_right() {
+        let left = tl::Lamp { kind: 1, pos: [-2.68, 2.55, -8.59], radius: 0.85, heading: 3.0, ..Default::default() };
+        let right = tl::Lamp { pos: [2.68, 2.55, -8.59], ..left };
+        let state = LampState { lamps: 2, ..Default::default() };
+        // Both tail lamps face the eye behind the truck.
+        for rich in [None, Some(RichLamps { daylight: 0.0, air: 1.0 })] {
+            let drawn = truck_lamps(0, &pose(0.0), &[left, right], &state, &[], [0.0, 3.0, -30.0], 0.0, rich);
+            assert_eq!(drawn.len(), 2);
+            let (l, r) = (drawn[0].lens.expect("left lens"), drawn[1].lens.expect("right lens"));
+            assert!(!l.mirror && r.mirror, "only a lamp on the body's right (x > 0) is mirrored");
+            assert_eq!(l.at, [-2.68, 2.55, -8.59], "at the lamp's body position, not pulled toward the eye");
+            assert_eq!(r.at, [2.68, 2.55, -8.59]);
+            assert_eq!(l.aim, r.aim, "the TRK's aim, which the renderer turns the decal by");
+            assert!(l.strength > 0.0 && r.strength == l.strength);
+        }
     }
 
     #[test]
