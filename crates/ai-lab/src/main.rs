@@ -634,6 +634,18 @@ fn simulate_inner(mut init: SessionInit, max_seconds: f64, stop_after: Option<f6
                 } else {
                     s.neural_training_target(i)
                 };
+                let mut y = y;
+                // Optional lookahead-route labels: use the pure-pursuit steering and braking-aware speed features
+                // from the extended local-course lookahead block (raw indices 796 = steer, 797 = speed), while
+                // keeping the stock driver's speed target as an upper bound.
+                if std::env::var_os("NN_LOOKAHEAD_LABEL").is_some() && x.len() >= 806 {
+                    let look_sh = x[796].clamp(-1.5, 1.5);
+                    let look_sp = x[797].clamp(0.0, 1.25);
+                    y[0] = look_sh;
+                    if std::env::var_os("NN_LOOKAHEAD_SPEED").is_some() {
+                        y[1] = if y[1] > 0.01 { y[1].min(look_sp) } else { look_sp };
+                    }
+                }
                 col.samples.push(NeuralSample { x, y });
             }
         }
@@ -836,6 +848,124 @@ pub fn result_from_sim(tmpl: &TrackTemplate, tuning: &Tuning, args: &Args, sim: 
     res
 }
 
+
+fn checkpoint_course_straights(probe: &Session, init: &SessionInit, radius: f64, gate_leg: f64) -> Option<Vec<openphotex_sim::mtm2::SitStraightInput>> {
+    use openphotex_sim::mtm2::CourseSegment;
+    let race = init.race.as_ref()?;
+    if race.checkpoints.len() < 2 { return None; }
+    // Sample the original course (x, z, tangent) to give each gate its true passage direction.
+    let mut samples: Vec<(f64, f64, f64, f64)> = Vec::new();
+    let mut add_sample = |x: f64, y: f64, z: f64, y2: f64, z2: f64, tx: f64, tz: f64| {
+        let _ = (y, y2, z2);
+        let l = hypot2(tx, tz);
+        if l > 1e-9 { samples.push((x, z, tx / l, tz / l)); }
+    };
+    for seg in &probe.world.course {
+        match seg {
+            CourseSegment::Straight(st) => {
+                let (x0, z0, x1, z1) = (st.start[0], st.start[2], st.end[0], st.end[2]);
+                let (tx, tz) = (x1 - x0, z1 - z0);
+                let l = hypot2(tx, tz);
+                if l < 1e-6 { continue; }
+                let n = ((l / 8.0).ceil() as usize).max(1);
+                for k in 0..=n {
+                    let f = k as f64 / n as f64;
+                    add_sample(x0 + tx * f, 0.0, z0 + tz * f, 0.0, 0.0, tx, tz);
+                }
+            }
+            CourseSegment::Arc(a) => {
+                let mut span = crate::wrap_angle_f64(a.exit_angle - a.entry_angle);
+                if span.abs() < 1e-6 { continue; }
+                let arc_len = a.radius * span.abs();
+                let n = ((arc_len / 8.0).ceil() as usize).max(2);
+                for k in 0..=n {
+                    let f = k as f64 / n as f64;
+                    let ang = a.entry_angle + span * f;
+                    let x = a.centre[0] + a.radius * ang.sin();
+                    let z = a.centre[2] + a.radius * ang.cos();
+                    // d/dang (sin, cos) = (cos, -sin), times sign of span.
+                    let (tx, tz) = (ang.cos() * span.signum(), -ang.sin() * span.signum());
+                    add_sample(x, 0.0, z, 0.0, 0.0, tx, tz);
+                }
+            }
+        }
+    }
+    if samples.is_empty() { return None; }
+    let start = init.trucks.first()?.start.pos;
+    let mut pts: Vec<[f64; 3]> = Vec::new();
+    pts.push([start[0], start[1], start[2]]);
+    let mut gate_vertices: Vec<bool> = vec![false];
+    for cp in &race.checkpoints {
+        let p = cp.gate.position;
+        let mut best = (usize::MAX, f64::INFINITY);
+        for (i, sm) in samples.iter().enumerate() {
+            let d = hypot2(sm.0 - p[0], sm.1 - p[2]);
+            if d < best.1 { best = (i, d); }
+        }
+        let (dx, dz) = if best.0 < samples.len() { (samples[best.0].2, samples[best.0].3) } else { (0.0, 1.0) };
+        // Orient the gate crossing along the original course direction the truck would travel there.
+        pts.push([p[0] - dx * gate_leg, p[1], p[2] - dz * gate_leg]);
+        gate_vertices.push(true);
+        pts.push([p[0] + dx * gate_leg, p[1], p[2] + dz * gate_leg]);
+        gate_vertices.push(true);
+    }
+    pts.push([start[0], start[1], start[2]]);
+    gate_vertices.push(false);
+    let m = pts.len();
+    let legs: Vec<(f64, f64, f64)> = (0..m - 1).map(|i| {
+        let (dx, dz) = (pts[i + 1][0] - pts[i][0], pts[i + 1][2] - pts[i][2]);
+        let len = hypot2(dx, dz);
+        if len > 1e-6 { (dx / len, dz / len, len) } else { (0.0, 0.0, 0.0) }
+    }).collect();
+    let mut t = vec![0.0f64; m];
+    for i in 0..m {
+        let (li, ri) = if i == 0 || i == m - 1 { (m - 2, 0) } else { (i - 1, i) };
+        let (l1, l2) = (legs[li].2, legs[ri].2);
+        if l1 < 1e-6 || l2 < 1e-6 { continue; }
+        let (ux, uz) = (legs[li].0, legs[li].1);
+        let (vx, vz) = (legs[ri].0, legs[ri].1);
+        let cross = (ux * vz - uz * vx).abs();
+        let dot = (ux * vx + uz * vz).clamp(-1.0, 1.0);
+        let turn = cross.atan2(dot).abs();
+        if turn < 0.02 { continue; }
+        let max_t = 0.42 * l1.min(l2);
+        let cap = if gate_vertices[i] { (gate_leg * 0.62).min(max_t) } else { max_t };
+        let want = radius * (turn * 0.5).tan();
+        t[i] = want.min(cap);
+    }
+    let mut out = Vec::new();
+    for i in 0..m - 1 {
+        let (ux, uz, len) = legs[i];
+        if len < 1e-6 { continue; }
+        let ts = t[i].min(0.42 * len);
+        let te = t[i + 1].min(0.42 * len);
+        let a = [pts[i][0] + ux * ts, pts[i][1], pts[i][2] + uz * ts];
+        let b = [pts[i + 1][0] - ux * te, pts[i + 1][1], pts[i + 1][2] - uz * te];
+        let l = hypot2(b[0] - a[0], b[2] - a[2]);
+        if l < 1.0 {
+            let mid = [(a[0] + b[0]) * 0.5, (a[1] + b[1]) * 0.5, (a[2] + b[2]) * 0.5];
+            out.push(openphotex_sim::mtm2::SitStraightInput {
+                start_ft: [mid[0] - ux * 0.5, mid[1], mid[2] - uz * 0.5],
+                end_ft: [mid[0] + ux * 0.5, mid[1], mid[2] + uz * 0.5],
+                ctype: 1, cspeed_type: 0, cdec_point: 30.0, cspeed: 0.0, speed_limit: 0.0, track_width_ft: 32.0,
+            });
+        } else {
+            out.push(openphotex_sim::mtm2::SitStraightInput {
+                start_ft: a, end_ft: b,
+                ctype: 1, cspeed_type: 0, cdec_point: 30.0, cspeed: 0.0, speed_limit: 0.0, track_width_ft: 32.0,
+            });
+        }
+    }
+    if out.is_empty() { None } else { Some(out) }
+}
+fn wrap_angle_f64(a: f64) -> f64 {
+    use std::f64::consts::PI;
+    let mut w = a % (2.0 * PI);
+    if w > PI { w -= 2.0 * PI; }
+    if w < -PI { w += 2.0 * PI; }
+    w
+}
+
 fn run_track(args: &Args, pod: &Path, level: &str, profiles: &Profiles) -> TrackResult {
     let pod_name = pod.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     let key = track_key(pod, level);
@@ -888,6 +1018,27 @@ fn run_track(args: &Args, pod: &Path, level: &str, profiles: &Profiles) -> Track
             }
         }
     }
+    if let Some(radius) = std::env::var("NN_CP_COURSE").ok().and_then(|v| v.parse::<f64>().ok()) {
+        if let Ok(probe) = Session::new(init.clone()) {
+            let leg = std::env::var("NN_CP_LEG").ok().and_then(|v| v.parse::<f64>().ok()).unwrap_or(100.0);
+            if let Some(st) = checkpoint_course_straights(&probe, &init, radius, leg) {
+                init.course = Some(st);
+            }
+        }
+    }
+    if let Some(radius) = std::env::var("NN_CP_PLAN").ok().and_then(|v| v.parse::<f64>().ok()) {
+        if let Ok(probe) = Session::new(init.clone()) {
+            if let Some(plan) = omc_sim::cp_route::plan_checkpoint_route(&probe) {
+                eprintln!("CPPLAN {} pts={} len={:.0}ft (course {:.0}ft)", tmpl.track, plan.points.len(), plan.length_ft, probe.world.course.iter().map(|s| match s { openphotex_sim::mtm2::CourseSegment::Straight(t) => ((t.end[0]-t.start[0]).powi(2)+(t.end[2]-t.start[2]).powi(2)).sqrt(), openphotex_sim::mtm2::CourseSegment::Arc(a) => a.radius*crate::wrap_angle_f64(a.exit_angle-a.entry_angle).abs() }).sum::<f64>());
+                if let Ok(outp) = std::env::var("NN_CP_PLAN_OUT") {
+                    let js = serde_json::json!({"track": tmpl.track, "points": plan.points, "gate_indices": plan.gate_indices, "length_ft": plan.length_ft});
+                    let _ = std::fs::write(outp, serde_json::to_string(&js).unwrap());
+                }
+                let st = omc_sim::cp_route::waypoints_to_straights(&plan.points, radius, 32.0);
+                init.course = Some(st);
+            }
+        }
+    }
     init.ai_neural = policy;
     if args.single && init.trucks.len() > 1 {
         init.trucks.truncate(1);
@@ -904,6 +1055,25 @@ fn run_track(args: &Args, pod: &Path, level: &str, profiles: &Profiles) -> Track
             _ => true,
         }).collect();
         init.ai_neural_mask = Some(mask);
+    }
+    if std::env::var_os("NN_CENTER_GRID").is_some() && init.trucks.len() > 1 {
+        if let Ok(probe) = omc_sim::session::Session::new(init.clone()) {
+            let base = init.trucks[0].start.pos;
+            let heading = init.trucks[0].start.heading.unwrap_or(0.0);
+            let (sh, ch) = heading.sin_cos();
+            let wf = probe.world.world_ft;
+            let base_ground = probe.world.ap_height(base[0].rem_euclid(wf), base[2].rem_euclid(wf));
+            let ride = (base[1] - base_ground).max(4.0);
+            for i in 0..init.trucks.len() {
+                let back = 26.0 * i as f64;
+                let x = base[0] - sh * back;
+                let z = base[2] - ch * back;
+                let h = probe.world.ap_height(x.rem_euclid(wf), z.rem_euclid(wf));
+                let st = &mut init.trucks[i].start;
+                st.pos = [x, h + ride, z];
+                st.heading = Some(heading);
+            }
+        }
     }
     let t_sim = std::time::Instant::now();
     let sim = simulate_perturbed(init, args.max_seconds, None, Perturb::for_track(args, &tmpl.track, 0));
@@ -1005,9 +1175,71 @@ fn open_session(args: &Args, pod: &Path, level: &str) -> Result<(Session, f64), 
         .unwrap_or_else(|| args.tune.clone());
     let mut init = tmpl.init;
     apply_tuning(&mut init, &tuning);
-    init.ai_neural = neural_policy_for(args, &tmpl.track);
-    if args.single && init.trucks.len() > 1 {
-        init.trucks.truncate(1);
+    let mut policy = neural_policy_for(args, &tmpl.track);
+    if let Some(pol) = policy.as_mut() {
+        if pol.has_setup_selector() || pol.has_pace_selector() || pol.has_line_selector() {
+            let mut probe_init = init.clone();
+            if args.single || args.n_trucks == 1 { probe_init.trucks.truncate(1); }
+            if args.n_trucks > 0 && probe_init.trucks.len() > args.n_trucks { probe_init.trucks.truncate(args.n_trucks); }
+            if let Ok(probe) = omc_sim::session::Session::new(probe_init) {
+                let feats = probe.neural_features(0);
+                if pol.has_setup_selector() && args.tire_cut.is_none() && args.suspension.is_none() && args.transfer.is_none() {
+                    if let Some((transfer, tire_cut, suspension)) = pol.setup_choice(&feats) {
+                        let setup: omc_sim::init::TruckSetupInit = serde_json::from_value(serde_json::json!({
+                            "transferSetting": transfer, "tireCut": tire_cut, "suspension": suspension
+                        })).expect("setup");
+                        for t in init.trucks.iter_mut() { t.setup = Some(setup.clone()); }
+                    }
+                }
+                if pol.has_pace_selector() {
+                    if let Some(b) = pol.pace_choice(&feats) { pol.pace_fixed = Some(b); }
+                }
+                if pol.has_line_selector() {
+                    if let Some(b) = pol.line_choice(&feats) { pol.line_fixed = Some(b); }
+                }
+            }
+        }
+    }
+    if let Some(radius) = std::env::var("NN_CP_COURSE").ok().and_then(|v| v.parse::<f64>().ok()) {
+        if let Ok(probe) = Session::new(init.clone()) {
+            let leg = std::env::var("NN_CP_LEG").ok().and_then(|v| v.parse::<f64>().ok()).unwrap_or(100.0);
+            if let Some(st) = checkpoint_course_straights(&probe, &init, radius, leg) { init.course = Some(st); }
+        }
+    }
+    if let Some(radius) = std::env::var("NN_CP_PLAN").ok().and_then(|v| v.parse::<f64>().ok()) {
+        if let Ok(probe) = Session::new(init.clone()) {
+            if let Some(plan) = omc_sim::cp_route::plan_checkpoint_route(&probe) {
+                let st = omc_sim::cp_route::waypoints_to_straights(&plan.points, radius, 32.0);
+                init.course = Some(st);
+            }
+        }
+    }
+    init.ai_neural = policy;
+    if args.single && init.trucks.len() > 1 { init.trucks.truncate(1); }
+    if args.n_trucks > 0 && init.trucks.len() > args.n_trucks { init.trucks.truncate(args.n_trucks); }
+    if let Some(mode) = args.nn_mask.as_deref() {
+        let n = init.trucks.len();
+        let mask: Vec<bool> = (0..n).map(|i| match mode { "player" => i == 0, "cpu" => i != 0, _ => true }).collect();
+        init.ai_neural_mask = Some(mask);
+    }
+    if std::env::var_os("NN_CENTER_GRID").is_some() && init.trucks.len() > 1 {
+        if let Ok(probe) = Session::new(init.clone()) {
+            let base = init.trucks[0].start.pos;
+            let heading = init.trucks[0].start.heading.unwrap_or(0.0);
+            let (sh, ch) = heading.sin_cos();
+            let wf = probe.world.world_ft;
+            let base_ground = probe.world.ap_height(base[0].rem_euclid(wf), base[2].rem_euclid(wf));
+            let ride = (base[1] - base_ground).max(4.0);
+            for i in 0..init.trucks.len() {
+                let back = 26.0 * i as f64;
+                let x = base[0] - sh * back;
+                let z = base[2] - ch * back;
+                let h = probe.world.ap_height(x.rem_euclid(wf), z.rem_euclid(wf));
+                let st = &mut init.trucks[i].start;
+                st.pos = [x, h + ride, z];
+                st.heading = Some(heading);
+            }
+        }
     }
     let s = Session::new(init).map_err(|e| format!("session: {e}"))?;
     let len = course_length_ft(&s.world.course);
@@ -1049,6 +1281,9 @@ fn trace_track(args: &Args) {
         let heading = omc_sim::cpu_pace::segment_heading(s.world.course.get(st.ap.segment), &st.pos);
         let herr = heading.map(|h| omc_sim::cpu_pace::wrap_pi(h - st.euler[2]) * 180.0 / std::f64::consts::PI).unwrap_or(0.0);
         let heli = st.heli_timer > 0.0 || t.in_flight();
+        if std::env::var_os("NN_DUMP").is_some() && view.started {
+            eprintln!("D {:.6} {:.6} {:.6} {:.6} {:.6} {:.6} {:.6} {:.6} {:.6} {:.6} {:.6}", view.clock, st.pos[0], st.pos[1], st.pos[2], st.bvel[0], st.bvel[1], st.bvel[2], st.euler[0], st.euler[1], st.euler[2], mph);
+        }
         if view.started && (vt.missed != prev_missed || heli != prev_heli || vt.checkpoint != prev_cp || st.ap.segment != prev_seg) {
             if vt.missed != prev_missed || heli != prev_heli || vt.checkpoint != prev_cp {
                 eprintln!(
@@ -1102,6 +1337,39 @@ fn export_track(args: &Args) {
         init.trucks.truncate(1);
     }
     let mut s = Session::new(init).map_err(|e| format!("session: {e}")).expect("session");
+    if let Ok(dir) = std::env::var("NN_HEIGHTS_DIR") {
+        let step = std::env::var("NN_HEIGHTS_STEP").ok().and_then(|v| v.parse::<f64>().ok()).unwrap_or(8.0);
+        let wf = s.world.world_ft;
+        let n = (wf / step).round() as usize;
+        let mut bytes = Vec::with_capacity(n * n * 4);
+        for iz in 0..n {
+            for ix in 0..n {
+                let h = s.world.ap_height(ix as f64 * step, iz as f64 * step) as f32;
+                bytes.extend_from_slice(&h.to_le_bytes());
+            }
+        }
+        let stem = tmpl.track.split('/').next().unwrap_or("track");
+        let _ = std::fs::create_dir_all(&dir);
+        std::fs::write(format!("{dir}/{stem}.bin"), &bytes).expect("write heights");
+        std::fs::write(format!("{dir}/{stem}.meta"), format!("{wf} {step} {n}")).expect("write meta");
+    }
+    if let Ok(spec) = std::env::var("NN_PROBE") {
+        let v: Vec<f64> = spec.split(',').filter_map(|x| x.trim().parse().ok()).collect();
+        if v.len() >= 2 {
+            let (cx, cz) = (v[0], v[1]);
+            let step = v.get(2).copied().unwrap_or(2.0);
+            let n = v.get(3).copied().unwrap_or(10.0) as i32;
+            for iz in -n..=n {
+                let mut row = String::new();
+                for ix in -n..=n {
+                    let x = cx + ix as f64 * step;
+                    let z = cz + iz as f64 * step;
+                    row.push_str(&format!("{:5.1} ", s.world.ground.height(x, z)));
+                }
+                eprintln!("H z={:7.1} {}", cz + iz as f64 * step, row);
+            }
+        }
+    }
     let mut input = StepInput::default();
     let mut traj = Vec::new();
     let mut events = Vec::new();
@@ -1142,6 +1410,17 @@ fn export_track(args: &Args) {
         }
         if view.clock >= args.max_seconds + 5.0 {
             break;
+        }
+    }
+    if let Ok(spec) = std::env::var("NN_PROBE_END") {
+        let v: Vec<f64> = spec.split(',').filter_map(|x| x.trim().parse().ok()).collect();
+        if v.len() >= 2 {
+            eprintln!("END PROBE boxes near ({}, {}) at t={:.1}:", v[0], v[1], next_t);
+            for (i, b) in s.level_boxes.iter().enumerate() {
+                if hypot2(b.pos[0] - v[0], b.pos[2] - v[1]) < 60.0 {
+                    eprintln!("  box {i} pos={:?} half={:?} vel={:?} mass={} dyn={} bt={} ghost={}", b.pos, b.half, b.vel, b.mass, b.dynamic, b.box_type, tmpl.init.boxes.get(i).map_or(false, |x| x.ghost));
+                }
+            }
         }
     }
     let course: Vec<serde_json::Value> = s
@@ -1189,8 +1468,15 @@ fn export_track(args: &Args) {
             })
         })
         .collect();
+    let walls: Vec<serde_json::Value> = tmpl.init.walls.iter().flatten().map(|w| {
+        serde_json::json!({"pos": w.pos, "size": w.size, "psi": w.psi, "tree": w.tree.is_some()})
+    }).collect();
+    let ramps: Vec<serde_json::Value> = tmpl.init.ramps.iter().filter_map(|r| {
+        let p = r.src.position_ft?;
+        Some(serde_json::json!({"pos": p, "size": r.src.size_ft, "theta": r.src.theta, "phi": r.src.phi, "psi": r.src.psi, "mass": r.src.mass}))
+    }).collect();
     let out = serde_json::json!({
-        "track": tmpl.track, "level": name, "course": course, "checkpoints": checkpoints, "boxes": boxes,
+        "track": tmpl.track, "level": name, "course": course, "checkpoints": checkpoints, "boxes": boxes, "ramps": ramps, "walls": walls,
         "trajectory": traj, "events": events, "trucks": s.trucks.len(), "truck": truck,
         "course_ft": tmpl.course_ft, "result": { "status": if traj.last().and_then(|p| p["finished"].as_bool()).unwrap_or(false) { "finished" } else { "timeout" } }
     });

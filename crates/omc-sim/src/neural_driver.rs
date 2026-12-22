@@ -87,24 +87,9 @@ pub struct NeuralPolicy {
     pub pace_latch: std::sync::Arc<std::sync::Mutex<Option<f64>>>,
     #[serde(skip)]
     pub pace_fixed: Option<f64>,
-    /// Safety layers for neural driving: the stock CPU stability/obstacle controller after the network, and simple
-    /// traffic following/steering around other trucks.
-    #[serde(default)]
-    pub use_control_layer: bool,
-    #[serde(default)]
-    pub traffic_assist: bool,
     /// Whether the main control network consumes the nearest-truck feature slots (only trained policies should).
     #[serde(default)]
     pub traffic_features: bool,
-    /// Launch spacing between neural trucks (seconds per truck index) to avoid start-grid pileups.
-    #[serde(default)]
-    pub launch_spacing_s: f64,
-    /// Target-speed multiplier when multiple trucks are present (1.0 = single-truck pace).
-    #[serde(default = "default_one")]
-    pub multi_speed_scale: f64,
-    /// Experimental: neural trucks ignore truck-truck collisions with each other.
-    #[serde(default)]
-    pub ghost_neural: bool,
     /// Optional gated mixture of global policies (zero-shot map-signature gate).
     #[serde(default)]
     pub ensemble: Vec<NeuralPolicy>,
@@ -130,7 +115,7 @@ impl Clone for NeuralPolicy {
             dims: self.dims.clone(), weights: self.weights.clone(), biases: self.biases.clone(),
             steer_slew: self.steer_slew, yaw_damp: self.yaw_damp, speed_gain: self.speed_gain,
             speed_scale: self.speed_scale, steer_scale: self.steer_scale, hint_arc_offset: self.hint_arc_offset,
-            use_control_layer: self.use_control_layer, traffic_assist: self.traffic_assist, traffic_features: self.traffic_features, launch_spacing_s: self.launch_spacing_s, multi_speed_scale: self.multi_speed_scale, ghost_neural: self.ghost_neural,
+            traffic_features: self.traffic_features,
             steer_hint_scale: self.steer_hint_scale, steer_hint_bias: self.steer_hint_bias,
             speed_hint_scale: self.speed_hint_scale, speed_hint_bias: self.speed_hint_bias,
             attn_weights: self.attn_weights.clone(), attn_bias: self.attn_bias,
@@ -176,7 +161,7 @@ impl NeuralPolicy {
                 biases.push(0.0);
             }
         }
-        NeuralPolicy { dims, weights, biases, steer_slew: default_steer_slew(), yaw_damp: 0.0, speed_gain: default_speed_gain(), speed_scale: 1.0, hint_arc_offset: 0.0, steer_scale: 1.0, use_control_layer: false, traffic_assist: false, traffic_features: false, launch_spacing_s: 0.0, multi_speed_scale: 1.0, ghost_neural: false, ensemble: Vec::new(), gate_indices: Vec::new(), gate_weights: Vec::new(), gate_biases: Vec::new(), gate_latch: std::sync::Arc::new(std::sync::Mutex::new(None)), steer_hint_scale: 1.0, steer_hint_bias: 0.0, speed_hint_scale: 1.0, speed_hint_bias: 0.0, attn_weights: Vec::new(), attn_bias: 0.0, setup_weights: Vec::new(), setup_biases: Vec::new(), setup_hidden_weights: Vec::new(), setup_hidden_biases: Vec::new(), pace_weights: Vec::new(), pace_biases: Vec::new(), pace_hidden_weights: Vec::new(), pace_hidden_biases: Vec::new(), pace_candidates: Vec::new(), line_weights: Vec::new(), line_biases: Vec::new(), line_hidden_weights: Vec::new(), line_hidden_biases: Vec::new(), line_candidates: Vec::new(), line_fixed: None, pace_latch: std::sync::Arc::new(std::sync::Mutex::new(None)), pace_fixed: None }
+        NeuralPolicy { dims, weights, biases, steer_slew: default_steer_slew(), yaw_damp: 0.0, speed_gain: default_speed_gain(), speed_scale: 1.0, hint_arc_offset: 0.0, steer_scale: 1.0, traffic_features: false, ensemble: Vec::new(), gate_indices: Vec::new(), gate_weights: Vec::new(), gate_biases: Vec::new(), gate_latch: std::sync::Arc::new(std::sync::Mutex::new(None)), steer_hint_scale: 1.0, steer_hint_bias: 0.0, speed_hint_scale: 1.0, speed_hint_bias: 0.0, attn_weights: Vec::new(), attn_bias: 0.0, setup_weights: Vec::new(), setup_biases: Vec::new(), setup_hidden_weights: Vec::new(), setup_hidden_biases: Vec::new(), pace_weights: Vec::new(), pace_biases: Vec::new(), pace_hidden_weights: Vec::new(), pace_hidden_biases: Vec::new(), pace_candidates: Vec::new(), line_weights: Vec::new(), line_biases: Vec::new(), line_hidden_weights: Vec::new(), line_hidden_biases: Vec::new(), line_candidates: Vec::new(), line_fixed: None, pace_latch: std::sync::Arc::new(std::sync::Mutex::new(None)), pace_fixed: None }
     }
 
     pub fn input_dim(&self) -> usize {

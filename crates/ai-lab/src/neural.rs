@@ -61,9 +61,11 @@ fn sample_loss_grad(policy: &NeuralPolicy, s: &NeuralSample, grad_w: &mut [f64],
     let layers = policy.dims.len() - 1;
     let (base_steer, base_speed) = NeuralPolicy::base_hints(&s.x);
     let steer = z[0].tanh();
-    let t_steer = s.y[0] - base_steer;
+    let ss = if policy.steer_scale.abs() > 1e-6 { policy.steer_scale } else { 1.0 };
+    let vs = if policy.speed_scale.abs() > 1e-6 { policy.speed_scale } else { 1.0 };
+    let t_steer = s.y[0] / ss - base_steer;
     let d_steer = steer - t_steer;
-    let d_speed = z[1] - (s.y[1] - base_speed);
+    let d_speed = z[1] - (s.y[1] / vs - base_speed);
     let loss = 0.5 * d_steer * d_steer + 0.5 * d_speed * d_speed;
     let mut delta = vec![d_steer * (1.0 - steer * steer), d_speed];
     for l in (0..layers).rev() {
@@ -168,8 +170,12 @@ fn sample_loss_grad_fast(
     let (raw_steer, raw_speed) = NeuralPolicy::base_hints(&sample.x);
     let base_steer = raw_steer * policy.steer_hint_scale + policy.steer_hint_bias;
     let base_speed = raw_speed * policy.speed_hint_scale + policy.speed_hint_bias;
-    let d_steer = steer - (sample.y[0] - base_steer);
-    let d_speed = z1 - (sample.y[1] - base_speed);
+    let ss = if policy.steer_scale.abs() > 1e-6 { policy.steer_scale } else { 1.0 };
+    let vs = if policy.speed_scale.abs() > 1e-6 { policy.speed_scale } else { 1.0 };
+    let t_steer = sample.y[0] / ss - base_steer;
+    let t_speed = sample.y[1] / vs - base_speed;
+    let d_steer = steer - t_steer;
+    let d_speed = z1 - t_speed;
     let loss = 0.5 * d_steer * d_steer + 0.5 * d_speed * d_speed;
     delta[0] = d_steer * (1.0 - steer * steer);
     delta[1] = d_speed;
@@ -233,6 +239,11 @@ fn train_mlp(policy: &mut NeuralPolicy, samples: &[NeuralSample], epochs: usize,
     let max_dim = policy.dims.iter().copied().max().unwrap_or(0);
     let last_w_start = nw - policy.dims[policy.dims.len() - 2] * policy.dims[policy.dims.len() - 1];
     let last_b_start = nb - policy.dims[policy.dims.len() - 1];
+    let train_cols: Option<(usize, usize)> = match (std::env::var("NN_TRAIN_COLS_LO"), std::env::var("NN_TRAIN_COLS_HI")) {
+        (Ok(a), Ok(b)) => Some((a.parse().unwrap_or(0), b.parse().unwrap_or(0))),
+        _ => None,
+    };
+    let first_layer_n = policy.dims[0] * policy.dims[1];
     let (mut mw, mut vw) = (vec![0.0; nw], vec![0.0; nw]);
     let (mut mb, mut vb) = (vec![0.0; nb], vec![0.0; nb]);
     let (mut maw, mut vaw) = (vec![0.0; 9], vec![0.0; 9]);
@@ -296,6 +307,11 @@ fn train_mlp(policy: &mut NeuralPolicy, samples: &[NeuralSample], epochs: usize,
             let b2t = 1.0 - b2.powi(step as i32);
             for i in 0..nw {
                 if freeze_hidden && i < last_w_start { continue; }
+                if let Some((lo, hi)) = train_cols {
+                    if i >= first_layer_n { continue; }
+                    let col = i % policy.dims[0];
+                    if col < lo || col >= hi { continue; }
+                }
                 let g = gw[i] * inv * clip + 1e-5 * policy.weights[i];
                 mw[i] = b1 * mw[i] + (1.0 - b1) * g;
                 vw[i] = b2 * vw[i] + (1.0 - b2) * g * g;
@@ -303,12 +319,13 @@ fn train_mlp(policy: &mut NeuralPolicy, samples: &[NeuralSample], epochs: usize,
             }
             for i in 0..nb {
                 if freeze_hidden && i < last_b_start { continue; }
+                if train_cols.is_some() { continue; }
                 let g = gb[i] * inv * clip;
                 mb[i] = b1 * mb[i] + (1.0 - b1) * g;
                 vb[i] = b2 * vb[i] + (1.0 - b2) * g * g;
                 policy.biases[i] -= lr * (mb[i] / b1t) / ((vb[i] / b2t).sqrt() + eps);
             }
-            if policy.attn_weights.len() == 9 {
+            if policy.attn_weights.len() == 9 && train_cols.is_none() {
                 for j in 0..9 {
                     let g = agw[j] * inv * clip;
                     maw[j] = b1 * maw[j] + (1.0 - b1) * g;
@@ -402,11 +419,9 @@ pub fn train(args: &Args) {
     let loaded_is_zero = loaded.as_ref().is_some_and(|p| p.weights.iter().all(|w| *w == 0.0));
     let mut policy = if let Some(p) = loaded.as_ref().filter(|_| !loaded_is_zero) {
         let mut p = p.clone();
-        // Training targets are in unscaled residual units; output scaling is applied at evaluation.
-        if !args.nn_freeze_hidden {
-            p.speed_scale = 1.0;
-            p.steer_scale = 1.0;
-        }
+        // Keep the loaded output scales: the loss below divides targets by these scales, so fine-tuning starts
+        // from exactly the loaded policy's behaviour.
+        let _ = &mut p;
         p
     } else {
         // Random initialization is essential: an all-zero network has zero hidden activations and no

@@ -19,6 +19,7 @@
 )]
 
 pub mod ai_speed;
+pub mod cp_route;
 pub mod box_pairs;
 pub mod course_ground;
 pub mod course_repair;
