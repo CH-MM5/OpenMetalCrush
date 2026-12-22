@@ -35,7 +35,7 @@ use omc_ui::bitmap::screens::loading::{self, Board};
 use omc_ui::bitmap::screens::results::take_results;
 use omc_ui::bitmap::ui::{Fonts, Input, Key, Skin, StageMap, Ui, UiState};
 use omc_ui::panels::{PanelAction, Screen as PanelScreen};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{channel, Receiver};
 use std::sync::Arc;
@@ -232,6 +232,9 @@ pub struct Game {
     phase: Phase,
     input: Input,
     modifiers: ModifiersState,
+    /// The keys physically held while the menus or loading board own the window: carried into the race's input
+    /// when it starts, so a throttle held through the transition is not lost.
+    held_keys: HashSet<String>,
     cursor: Option<[f32; 2]>,
     /// The window's mouse, window pixels: the menus' pointer but in the headset (where the lasers are, `vr_pane`).
     window_cursor: Option<[f32; 2]>,
@@ -369,6 +372,7 @@ impl Game {
             phase: Phase::Menus,
             input: Input::default(),
             modifiers: ModifiersState::default(),
+            held_keys: HashSet::new(),
             cursor: None,
             window_cursor: None,
             preview: Default::default(),
@@ -1509,6 +1513,8 @@ impl Game {
             self.exit_code = 1;
             return;
         }
+        let held: Vec<String> = self.held_keys.drain().collect();
+        app.hold_keys(&held);
         let slot = built.player_slot.unwrap_or(0);
         app.watch(slot, if request.demo || request.spectator { Some(4) } else { None });
         // A network race: its glue, its chat and its console (race.js `params.net`).
@@ -1972,6 +1978,16 @@ impl ApplicationHandler for Game {
         }
         // Anything but the frame itself wakes idle menus; a new size, or the window shown again, is drawn whatever the
         // menus show.
+        if let WindowEvent::KeyboardInput { event, .. } = &event {
+            if let PhysicalKey::Code(code) = event.physical_key {
+                let name = crate::app::key_code_name(code);
+                if event.state == ElementState::Pressed {
+                    self.held_keys.insert(name);
+                } else {
+                    self.held_keys.remove(&name);
+                }
+            }
+        }
         if !matches!(event, WindowEvent::RedrawRequested) {
             self.idle.wake(&mut self.pacer);
         }
@@ -2000,6 +2016,7 @@ impl ApplicationHandler for Game {
                 }
             }
             WindowEvent::ModifiersChanged(m) => self.modifiers = m.state(),
+            WindowEvent::Focused(false) => self.held_keys.clear(),
             WindowEvent::CursorMoved { position, .. } => {
                 if self.vr_mouse_held && self.renderer.as_ref().is_some_and(|r| r.xr_is_mock()) {
                     if let Some(prev) = self.window_cursor {
