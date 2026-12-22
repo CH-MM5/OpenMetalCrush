@@ -495,10 +495,11 @@ fn fs_main(in: VertexOut, @builtin(front_facing) front: bool) -> @location(0) ve
         rgb *= view.light.w * view.tint.rgb;
     }
 #ifdef BACKDROP
-    // OMC: a backdrop the sun does not light, darkened and tinted at Dusk and Night (`view.backdrop`), where the lit
-    // lamps leave the classic ground's brightness at 1 and the far scenery stood in daylight against the dark sky.
+    // A backdrop is unlit: tint and grey it by the weather as OpenMTM2 does (`setBackdropWeather`, `BACKDROP_WEATHER`),
+    // with Dusk and Night dark (`light_rig::backdrop_look`); otherwise an overcast or rainy sky left it in full daylight.
     if !lit {
-        rgb *= view.backdrop.rgb;
+        let grey = dot(rgb, vec3<f32>(0.2126, 0.7152, 0.0722));
+        rgb = mix(vec3<f32>(grey), rgb, view.backdrop.w) * view.backdrop.rgb;
     }
 #endif
     if lit {

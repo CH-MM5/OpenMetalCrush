@@ -572,7 +572,8 @@ struct ViewUniform {
     // Each bar's own box (start_lamps.rs `GantryFrame::bars`) and how many.
     gantry_bars: [[f32; 4]; crate::start_lamps::GANTRY_BARS * 2],
     gantry_bar_count: [f32; 4],
-    // OMC: the backdrop's shade where unlit in this weather, rgb (`light_rig::backdrop_shade`); w unused.
+    // OMC: the backdrop's weather tint in rgb and its share of its own colour in w (`light_rig::backdrop_look`,
+    // track-scene.js `BACKDROP_WEATHER`).
     backdrop: [f32; 4],
     // The track's own light tint (view.wgsl `tint`, `light_rig::tint_light`), rgb; w unused.
     tint: [f32; 4],
@@ -2558,8 +2559,8 @@ impl Renderer {
             gantry_bars: gantry.bars,
             gantry_bar_count: [gantry.bar_count as f32, 0.0, 0.0, 0.0],
             backdrop: {
-                let b = crate::light_rig::backdrop_shade(f.light.weather);
-                [b[0], b[1], b[2], 0.0]
+                let (tint, saturation) = crate::light_rig::backdrop_look(f.light.weather);
+                [tint[0], tint[1], tint[2], saturation]
             },
             tint: [light_tint[0], light_tint[1], light_tint[2], 0.0],
             rt: {

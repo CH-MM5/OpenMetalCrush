@@ -543,8 +543,8 @@ impl Renderer {
             gantry_bars: gantry.bars,
             gantry_bar_count: [gantry.bar_count as f32, 0.0, 0.0, 0.0],
             backdrop: {
-                let b = crate::light_rig::backdrop_shade(f.light.weather);
-                [b[0], b[1], b[2], 0.0]
+                let (tint, saturation) = crate::light_rig::backdrop_look(f.light.weather);
+                [tint[0], tint[1], tint[2], saturation]
             },
             tint: [light_tint[0], light_tint[1], light_tint[2], 0.0],
             // The headset traces no rays (renderer.rs `traces`).
