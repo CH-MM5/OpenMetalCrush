@@ -358,6 +358,7 @@ pub fn tune(args: &Args) {
             ai_speed: args.ai_speed,
             rules: args.rules.clone(),
             difficulty: args.difficulty,
+            weather: args.weather,
             max_seconds: args.max_seconds,
             laps: args.laps,
             tuning: args.tune.clone(),

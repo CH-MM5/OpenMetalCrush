@@ -90,6 +90,29 @@ pub struct NeuralPolicy {
     /// Whether the main control network consumes the nearest-truck feature slots (only trained policies should).
     #[serde(default)]
     pub traffic_features: bool,
+    /// Whether to compute the 64 neutral drivability/map features. Off for the current zero-weighted policy.
+    #[serde(default)]
+    pub drivability_features: bool,
+    /// Whether the 64-slot neutral feature block carries weather/context inputs (rain/snow flags and grip).
+    #[serde(default)]
+    pub weather_features: bool,
+    /// Learned linear weather speed multiplier over the 16 weather-context feature slots
+    /// (index 0 rain, index 8 snow; all zero means factor 1 and exact legacy behavior).
+    #[serde(default)]
+    pub weather_speed_weights: Vec<f64>,
+    /// Learned map-signature selector for rain/snow speed factor: 34 inputs -> tanh hidden -> candidates.
+    #[serde(default)]
+    pub weather_selector_candidates: Vec<f64>,
+    #[serde(default)]
+    pub weather_selector_hidden_weights: Vec<f64>,
+    #[serde(default)]
+    pub weather_selector_hidden_biases: Vec<f64>,
+    #[serde(default)]
+    pub weather_selector_weights: Vec<f64>,
+    #[serde(default)]
+    pub weather_selector_biases: Vec<f64>,
+    #[serde(skip)]
+    pub weather_selector_latch: std::sync::Arc<std::sync::Mutex<Option<f64>>>,
     /// Optional gated mixture of global policies (zero-shot map-signature gate).
     #[serde(default)]
     pub ensemble: Vec<NeuralPolicy>,
@@ -115,7 +138,14 @@ impl Clone for NeuralPolicy {
             dims: self.dims.clone(), weights: self.weights.clone(), biases: self.biases.clone(),
             steer_slew: self.steer_slew, yaw_damp: self.yaw_damp, speed_gain: self.speed_gain,
             speed_scale: self.speed_scale, steer_scale: self.steer_scale, hint_arc_offset: self.hint_arc_offset,
-            traffic_features: self.traffic_features,
+            traffic_features: self.traffic_features, drivability_features: self.drivability_features, weather_features: self.weather_features,
+            weather_speed_weights: self.weather_speed_weights.clone(),
+            weather_selector_candidates: self.weather_selector_candidates.clone(),
+            weather_selector_hidden_weights: self.weather_selector_hidden_weights.clone(),
+            weather_selector_hidden_biases: self.weather_selector_hidden_biases.clone(),
+            weather_selector_weights: self.weather_selector_weights.clone(),
+            weather_selector_biases: self.weather_selector_biases.clone(),
+            weather_selector_latch: std::sync::Arc::new(std::sync::Mutex::new(None)),
             steer_hint_scale: self.steer_hint_scale, steer_hint_bias: self.steer_hint_bias,
             speed_hint_scale: self.speed_hint_scale, speed_hint_bias: self.speed_hint_bias,
             attn_weights: self.attn_weights.clone(), attn_bias: self.attn_bias,
@@ -161,7 +191,7 @@ impl NeuralPolicy {
                 biases.push(0.0);
             }
         }
-        NeuralPolicy { dims, weights, biases, steer_slew: default_steer_slew(), yaw_damp: 0.0, speed_gain: default_speed_gain(), speed_scale: 1.0, hint_arc_offset: 0.0, steer_scale: 1.0, traffic_features: false, ensemble: Vec::new(), gate_indices: Vec::new(), gate_weights: Vec::new(), gate_biases: Vec::new(), gate_latch: std::sync::Arc::new(std::sync::Mutex::new(None)), steer_hint_scale: 1.0, steer_hint_bias: 0.0, speed_hint_scale: 1.0, speed_hint_bias: 0.0, attn_weights: Vec::new(), attn_bias: 0.0, setup_weights: Vec::new(), setup_biases: Vec::new(), setup_hidden_weights: Vec::new(), setup_hidden_biases: Vec::new(), pace_weights: Vec::new(), pace_biases: Vec::new(), pace_hidden_weights: Vec::new(), pace_hidden_biases: Vec::new(), pace_candidates: Vec::new(), line_weights: Vec::new(), line_biases: Vec::new(), line_hidden_weights: Vec::new(), line_hidden_biases: Vec::new(), line_candidates: Vec::new(), line_fixed: None, pace_latch: std::sync::Arc::new(std::sync::Mutex::new(None)), pace_fixed: None }
+        NeuralPolicy { dims, weights, biases, steer_slew: default_steer_slew(), yaw_damp: 0.0, speed_gain: default_speed_gain(), speed_scale: 1.0, hint_arc_offset: 0.0, steer_scale: 1.0, traffic_features: false, drivability_features: false, weather_features: false, weather_speed_weights: Vec::new(), weather_selector_candidates: Vec::new(), weather_selector_hidden_weights: Vec::new(), weather_selector_hidden_biases: Vec::new(), weather_selector_weights: Vec::new(), weather_selector_biases: Vec::new(), weather_selector_latch: std::sync::Arc::new(std::sync::Mutex::new(None)), ensemble: Vec::new(), gate_indices: Vec::new(), gate_weights: Vec::new(), gate_biases: Vec::new(), gate_latch: std::sync::Arc::new(std::sync::Mutex::new(None)), steer_hint_scale: 1.0, steer_hint_bias: 0.0, speed_hint_scale: 1.0, speed_hint_bias: 0.0, attn_weights: Vec::new(), attn_bias: 0.0, setup_weights: Vec::new(), setup_biases: Vec::new(), setup_hidden_weights: Vec::new(), setup_hidden_biases: Vec::new(), pace_weights: Vec::new(), pace_biases: Vec::new(), pace_hidden_weights: Vec::new(), pace_hidden_biases: Vec::new(), pace_candidates: Vec::new(), line_weights: Vec::new(), line_biases: Vec::new(), line_hidden_weights: Vec::new(), line_hidden_biases: Vec::new(), line_candidates: Vec::new(), line_fixed: None, pace_latch: std::sync::Arc::new(std::sync::Mutex::new(None)), pace_fixed: None }
     }
 
     pub fn input_dim(&self) -> usize {
@@ -371,8 +401,159 @@ impl NeuralPolicy {
 
     /// Forward pass. Returns raw output pre-activations: residual steering (tanh) and residual target speed (linear).
     pub fn forward(&self, input: &[f64]) -> [f64; NEURAL_OUTPUTS] {
-        if !self.valid() {
+        // Hot path: only verify the shapes here. Full finite-value validation happens once when a
+        // policy is loaded (`valid()`), not on every 60 Hz control tick.
+        if self.dims.len() < 2 || self.dims.last().copied() != Some(NEURAL_OUTPUTS) || self.dims.iter().any(|&d| d == 0) {
             return [0.0; NEURAL_OUTPUTS];
+        }
+        let (mut nw, mut nb) = (0usize, 0usize);
+        for pair in self.dims.windows(2) {
+            nw = nw.saturating_add(pair[0].saturating_mul(pair[1]));
+            nb = nb.saturating_add(pair[1]);
+        }
+        if self.weights.len() != nw || self.biases.len() != nb {
+            return [0.0; NEURAL_OUTPUTS];
+        }
+        let layers = self.dims.len() - 1;
+        let max_dim = self.dims.iter().copied().max().unwrap_or(0);
+        let attn = self.attn_weights.len() == 9 && input.len() >= 608;
+        let enc_len = if attn { input.len() - 64 * 9 + 9 } else { input.len() };
+        // Allocation-free, four-output-unrolled forward pass for the deployed small policies.
+        // Each output keeps exactly the same sequential summation order as the scalar loop below.
+        if enc_len == self.dims[0] && max_dim <= 512 {
+            const HALF: usize = 512;
+            let mut buf = [0.0f64; HALF * 2];
+            if attn {
+                const TOK_OFF: usize = 32;
+                const NTOK: usize = 64;
+                let mut toks = [[0.0f64; 9]; NTOK];
+                let mut scores = [0.0f64; NTOK];
+                let mut maxs = f64::NEG_INFINITY;
+                for k in 0..NTOK {
+                    let base = TOK_OFF + k * 9;
+                    let mut dot = self.attn_bias;
+                    for j in 0..9 {
+                        let v = input.get(base + j).copied().unwrap_or(0.0).clamp(-5.0, 5.0);
+                        toks[k][j] = v;
+                        dot += self.attn_weights[j] * v;
+                    }
+                    scores[k] = dot;
+                    maxs = maxs.max(dot);
+                }
+                let mut sum = 0.0;
+                for s in &mut scores { *s = (*s - maxs).exp(); sum += *s; }
+                let inv = 1.0 / sum.max(1e-12);
+                let mut pooled = [0.0f64; 9];
+                for k in 0..NTOK {
+                    let p = scores[k] * inv;
+                    for j in 0..9 { pooled[j] += p * toks[k][j]; }
+                }
+                let npre = TOK_OFF.min(self.dims[0]);
+                for i in 0..npre {
+                    buf[i] = input.get(i).copied().unwrap_or(0.0).clamp(-5.0, 5.0);
+                }
+                if self.dims[0] > TOK_OFF {
+                    let npost = (self.dims[0] - TOK_OFF).min(9);
+                    for j in 0..npost {
+                        buf[TOK_OFF + j] = pooled[j].clamp(-5.0, 5.0);
+                    }
+                    let tail = self.dims[0] - TOK_OFF - npost;
+                    for j in 0..tail {
+                        let v = input.get(TOK_OFF + NTOK * 9 + j).copied().unwrap_or(0.0);
+                        buf[TOK_OFF + npost + j] = v.clamp(-5.0, 5.0);
+                    }
+                }
+            } else {
+                for i in 0..self.dims[0] {
+                    buf[i] = input.get(i).copied().unwrap_or(0.0).clamp(-5.0, 5.0);
+                }
+            }
+            let mut wo = 0usize;
+            let mut bo = 0usize;
+            let mut cur_off = 0usize;
+            let mut nxt_off = HALF;
+            for l in 0..layers {
+                let inp = self.dims[l];
+                let out = self.dims[l + 1];
+                let last = l + 1 == layers;
+                let (left, right) = buf.split_at_mut(HALF);
+                let (src, dst) = if cur_off == 0 {
+                    (&left[..inp], &mut right[..out])
+                } else {
+                    (&right[..inp], &mut left[..out])
+                };
+                let mut o = 0usize;
+                while o + 8 <= out && inp > 0 {
+                    let r0 = wo + o * inp;
+                    let r1 = r0 + inp;
+                    let r2 = r1 + inp;
+                    let r3 = r2 + inp;
+                    let r4 = r3 + inp;
+                    let r5 = r4 + inp;
+                    let r6 = r5 + inp;
+                    let r7 = r6 + inp;
+                    let mut s0 = self.biases[bo + o];
+                    let mut s1 = self.biases[bo + o + 1];
+                    let mut s2 = self.biases[bo + o + 2];
+                    let mut s3 = self.biases[bo + o + 3];
+                    let mut s4 = self.biases[bo + o + 4];
+                    let mut s5 = self.biases[bo + o + 5];
+                    let mut s6 = self.biases[bo + o + 6];
+                    let mut s7 = self.biases[bo + o + 7];
+                    for i in 0..inp {
+                        let a = src[i];
+                        s0 += self.weights[r0 + i] * a;
+                        s1 += self.weights[r1 + i] * a;
+                        s2 += self.weights[r2 + i] * a;
+                        s3 += self.weights[r3 + i] * a;
+                        s4 += self.weights[r4 + i] * a;
+                        s5 += self.weights[r5 + i] * a;
+                        s6 += self.weights[r6 + i] * a;
+                        s7 += self.weights[r7 + i] * a;
+                    }
+                    let t = |v: f64| if last { v } else { v.tanh() };
+                    dst[o] = t(s0); dst[o + 1] = t(s1); dst[o + 2] = t(s2); dst[o + 3] = t(s3);
+                    dst[o + 4] = t(s4); dst[o + 5] = t(s5); dst[o + 6] = t(s6); dst[o + 7] = t(s7);
+                    o += 8;
+                }
+                while o + 4 <= out && inp > 0 {
+                    let r0 = wo + o * inp;
+                    let r1 = r0 + inp;
+                    let r2 = r1 + inp;
+                    let r3 = r2 + inp;
+                    let mut s0 = self.biases[bo + o];
+                    let mut s1 = self.biases[bo + o + 1];
+                    let mut s2 = self.biases[bo + o + 2];
+                    let mut s3 = self.biases[bo + o + 3];
+                    for i in 0..inp {
+                        let a = src[i];
+                        s0 += self.weights[r0 + i] * a;
+                        s1 += self.weights[r1 + i] * a;
+                        s2 += self.weights[r2 + i] * a;
+                        s3 += self.weights[r3 + i] * a;
+                    }
+                    dst[o] = if last { s0 } else { s0.tanh() };
+                    dst[o + 1] = if last { s1 } else { s1.tanh() };
+                    dst[o + 2] = if last { s2 } else { s2.tanh() };
+                    dst[o + 3] = if last { s3 } else { s3.tanh() };
+                    o += 4;
+                }
+                while o < out {
+                    let row = wo + o * inp;
+                    let mut sum = self.biases[bo + o];
+                    for i in 0..inp {
+                        sum += self.weights[row + i] * src[i];
+                    }
+                    dst[o] = if last { sum } else { sum.tanh() };
+                    o += 1;
+                }
+                wo += inp * out;
+                bo += out;
+                cur_off = nxt_off;
+                nxt_off = if nxt_off == 0 { HALF } else { 0 };
+            }
+            let last_off = cur_off;
+            return [buf[last_off], buf[last_off + 1]];
         }
         let enc = self.encode_input(input);
         let mut act = vec![0.0; self.dims[0]];
@@ -381,7 +562,6 @@ impl NeuralPolicy {
         }
         let mut wo = 0usize;
         let mut bo = 0usize;
-        let layers = self.dims.len() - 1;
         for l in 0..layers {
             let inp = self.dims[l];
             let out = self.dims[l + 1];
@@ -436,6 +616,38 @@ impl NeuralPolicy {
         }
     }
 
+    fn weather_selected_factor(&self, input: &[f64], rain: f64, snow: f64) -> Option<f64> {
+        if self.weather_selector_candidates.is_empty() || input.len() < 32 { return None; }
+        if let Ok(g) = self.weather_selector_latch.lock() {
+            if let Some(v) = *g { return Some(v); }
+        }
+        let h = self.weather_selector_hidden_biases.len();
+        let c = self.weather_selector_candidates.len();
+        if h == 0 || h > 64 || self.weather_selector_hidden_weights.len() != h * 34
+            || self.weather_selector_weights.len() != c * h || self.weather_selector_biases.len() != c {
+            return None;
+        }
+        let sig_off = input.len() - 32;
+        let mut hidden = [0.0f64; 64];
+        for j in 0..h {
+            let base = j * 34;
+            let mut z = self.weather_selector_hidden_biases[j];
+            for i in 0..32 { z += self.weather_selector_hidden_weights[base + i] * input[sig_off + i]; }
+            z += self.weather_selector_hidden_weights[base + 32] * rain;
+            z += self.weather_selector_hidden_weights[base + 33] * snow;
+            hidden[j] = z.tanh();
+        }
+        let mut best = (0usize, f64::NEG_INFINITY);
+        for k in 0..c {
+            let mut z = self.weather_selector_biases[k];
+            for j in 0..h { z += self.weather_selector_weights[k * h + j] * hidden[j]; }
+            if z > best.1 { best = (k, z); }
+        }
+        let v = self.weather_selector_candidates[best.0];
+        if let Ok(mut g) = self.weather_selector_latch.lock() { *g = Some(v); }
+        Some(v)
+    }
+
     /// Steering (radians) and target forward speed (ft/s) for the current feature vector.
     pub fn controls_for(&self, input: &[f64]) -> (f64, f64) {
         if !self.ensemble.is_empty() {
@@ -447,7 +659,22 @@ impl NeuralPolicy {
         let pace = self.pace_boost(input);
         let hv = base_speed * self.speed_hint_scale + self.speed_hint_bias + pace;
         let steer = ((hs + out[0].tanh()) * self.steer_scale * NEURAL_STEER_LIMIT).clamp(-NEURAL_STEER_LIMIT, NEURAL_STEER_LIMIT);
-        let speed = ((hv + out[1]) * 150.0 * self.speed_scale).clamp(0.0, 187.5);
+        let mut speed_scale = self.speed_scale;
+        if self.weather_speed_weights.len() >= 16 {
+            let mut acc = 0.0;
+            for j in 0..16 {
+                acc += self.weather_speed_weights[j] * input.get(796 + j).copied().unwrap_or(0.0);
+            }
+            speed_scale *= (1.0 + acc).clamp(0.2, 2.0);
+        }
+        if !self.weather_selector_candidates.is_empty() {
+            let rain = input.get(796).copied().unwrap_or(0.0);
+            let snow = input.get(804).copied().unwrap_or(0.0);
+            if rain > 0.5 || snow > 0.5 {
+                if let Some(f) = self.weather_selected_factor(input, rain, snow) { speed_scale *= f; }
+            }
+        }
+        let speed = ((hv + out[1]) * 150.0 * speed_scale).clamp(0.0, 187.5);
         (steer, speed)
     }
 
@@ -494,6 +721,49 @@ mod tests {
         assert_eq!(p.line_choice(&x), Some(4.0));
         let (_, speed) = p.controls_for(&x);
         assert!((speed - (0.5 + 0.25) * 150.0).abs() < 1e-9, "got {speed}");
+    }
+
+    #[test]
+    fn fast_forward_matches_scalar_reference_bits() {
+        fn scalar_forward(p: &NeuralPolicy, input: &[f64]) -> [f64; 2] {
+            let enc = p.encode_input(input);
+            let mut act = vec![0.0; p.dims[0]];
+            for (i, dst) in act.iter_mut().enumerate() {
+                *dst = enc.get(i).copied().unwrap_or(0.0).clamp(-5.0, 5.0);
+            }
+            let mut wo = 0usize;
+            let mut bo = 0usize;
+            let layers = p.dims.len() - 1;
+            for l in 0..layers {
+                let inp = p.dims[l];
+                let out = p.dims[l + 1];
+                let mut next = vec![0.0; out];
+                for o in 0..out {
+                    let row = wo + o * inp;
+                    let mut sum = p.biases[bo + o];
+                    for i in 0..inp { sum += p.weights[row + i] * act[i]; }
+                    next[o] = if l + 1 == layers { sum } else { sum.tanh() };
+                }
+                wo += inp * out;
+                bo += out;
+                act = next;
+            }
+            [act[0], act[1]]
+        }
+        let mut plain = NeuralPolicy::new(vec![37, 8, 4, 2], 11);
+        plain.steer_slew = 0.0;
+        let input_plain: Vec<f64> = (0..37).map(|i| ((i * 7 % 23) as f64 - 11.0) / 4.0).collect();
+        let a = plain.forward(&input_plain);
+        let b = scalar_forward(&plain, &input_plain);
+        for k in 0..2 { assert_eq!(a[k].to_bits(), b[k].to_bits(), "plain output {k}"); }
+
+        let mut attn = NeuralPolicy::new(vec![325, 8, 4, 2], 13);
+        attn.attn_weights = (0..9).map(|j| (j as f64 - 4.0) * 0.03).collect();
+        attn.attn_bias = 0.07;
+        let input_attn: Vec<f64> = (0..892).map(|i| (((i * 13) % 41) as f64 - 20.0) / 10.0).collect();
+        let a = attn.forward(&input_attn);
+        let b = scalar_forward(&attn, &input_attn);
+        for k in 0..2 { assert_eq!(a[k].to_bits(), b[k].to_bits(), "attn output {k}"); }
     }
 
     #[test]

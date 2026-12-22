@@ -1,7 +1,7 @@
 //! Neural-network computer driver training: imitate the tuned OMC drivers from recorded state/control pairs, then
 //! let evolutionary or perturbation training refine the policy.
 
-use crate::{build_template, load_profiles, selected_jobs, simulate_collect, simulate_collect_policy, simulate, simulate_perturbed, apply_tuning, Args, NeuralSample, RunMeta, summarize, result_from_sim, now_stamp};
+use crate::{build_template, build_template_weather, load_profiles, selected_jobs, simulate_collect, simulate_collect_policy, simulate, simulate_perturbed, apply_tuning, Args, NeuralSample, RunMeta, summarize, result_from_sim, now_stamp};
 use omc_sim::neural_driver::{NeuralPolicy, NEURAL_OUTPUTS, NEURAL_STEER_LIMIT};
 use rayon::prelude::*;
 use std::path::PathBuf;
@@ -342,6 +342,40 @@ fn train_mlp(policy: &mut NeuralPolicy, samples: &[NeuralSample], epochs: usize,
     }
 }
 
+fn prepare_teacher_policy(lp: &NeuralPolicy, init: &mut omc_sim::init::SessionInit, single: bool, weather: i32) -> NeuralPolicy {
+    let mut local_lp = lp.clone();
+    // Training-only weather teachers: wet/frozen grip needs a gentler speed scale so the
+    // demonstrations stay on the road and give useful control labels.
+    if weather == 4 { local_lp.speed_scale *= 0.87; }
+    else if weather == 5 { local_lp.speed_scale *= 0.80; }
+    let mut probe_init = init.clone();
+    if single && probe_init.trucks.len() > 1 { probe_init.trucks.truncate(1); }
+    if let Ok(probe) = omc_sim::session::Session::new(probe_init) {
+        let feats = probe.neural_features(0);
+        if local_lp.has_setup_selector() {
+            if let Some((transfer, tire_cut, suspension)) = local_lp.setup_choice(&feats) {
+                if let Ok(setup) = serde_json::from_value::<omc_sim::init::TruckSetupInit>(serde_json::json!({
+                    "transferSetting": transfer, "tireCut": tire_cut, "suspension": suspension
+                })) {
+                    for t in init.trucks.iter_mut() { t.setup = Some(setup.clone()); }
+                }
+            }
+        }
+        if local_lp.has_pace_selector() {
+            let pace = if std::env::var_os("NN_TEACHER_PACE_ZERO").is_some() {
+                0.0
+            } else {
+                local_lp.pace_choice(&feats).unwrap_or(0.0)
+            };
+            local_lp.pace_fixed = Some(pace);
+        }
+        if local_lp.has_line_selector() {
+            local_lp.line_fixed = local_lp.line_choice(&feats);
+        }
+    }
+    local_lp
+}
+
 pub fn train(args: &Args) {
     if args.nn_per_track {
         train_per_track(args);
@@ -352,14 +386,16 @@ pub fn train(args: &Args) {
         std::fs::read_to_string(p).ok().and_then(|t| serde_json::from_str::<NeuralPolicy>(&t).ok())
     }).filter(|p| p.valid());
     let jobs = selected_jobs(args);
+    let weathers: Vec<i32> = if args.weathers.is_empty() { vec![args.weather] } else { args.weathers.clone() };
+    let wjobs: Vec<(PathBuf, String, String, i32)> = jobs.iter().flat_map(|(p, l, k)| weathers.iter().map(move |&w| (p.clone(), l.clone(), k.clone(), w))).collect();
     let workers = if args.workers > 0 { args.workers } else { std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4) };
     let pool = rayon::ThreadPoolBuilder::new().num_threads(workers).build().expect("thread pool");
     let started = std::time::Instant::now();
-    eprintln!("ai-lab train-nn: {} tracks, {} samples/track, every {} steps, {} workers", jobs.len(), args.nn_samples, args.nn_every, workers);
-    let collected: Vec<(String, bool, Vec<NeuralSample>)> = pool.install(|| jobs.par_iter().map(|(pod, level, key)| {
-        let tmpl = match build_template(args, pod, level) {
+    eprintln!("ai-lab train-nn: {} tracks x {} weathers, {} samples/track, every {} steps, {} workers", jobs.len(), weathers.len(), args.nn_samples, args.nn_every, workers);
+    let collected: Vec<(String, bool, Vec<NeuralSample>)> = pool.install(|| wjobs.par_iter().map(|(pod, level, key, weather)| {
+        let tmpl = match build_template_weather(args, pod, level, *weather) {
             Ok(t) => t,
-            Err(e) => { eprintln!("{key}: build error {e}"); return (key.clone(), false, Vec::new()); }
+            Err(e) => { eprintln!("{key} w{weather}: build error {e}"); return (key.clone(), false, Vec::new()); }
         };
         let tuning = profiles.profiles.get(key).cloned().unwrap_or_else(|| args.tune.clone());
         let mut init = tmpl.init.clone();
@@ -367,7 +403,7 @@ pub fn train(args: &Args) {
         if args.single && init.trucks.len() > 1 { init.trucks.truncate(1); }
         // Initial demonstration states are clean; `--perturb` enriches DAgger rounds with perturbed states.
         let res = if let Some(lp) = policy_teacher.as_ref() {
-            let local_lp = lp.clone();
+            let local_lp = prepare_teacher_policy(lp, &mut init, args.single, *weather);
             init.ai_neural = Some(local_lp.clone());
             simulate_collect_policy(init, args.max_seconds, args.nn_every, args.nn_samples, None, &local_lp)
         } else {
@@ -376,7 +412,7 @@ pub fn train(args: &Args) {
         match res {
             Ok((sim, samples)) => {
                 let ok = sim.stats.iter().any(|s| s.finished);
-                eprintln!("  {key:<38} samples {:5} finished {}/{}", samples.len(), sim.stats.iter().filter(|s| s.finished).count(), sim.n);
+                eprintln!("  {key:<38} w{weather} samples {:5} finished {}/{}", samples.len(), sim.stats.iter().filter(|s| s.finished).count(), sim.n);
                 (key.clone(), ok, samples)
             }
             Err(e) => { eprintln!("  {key}: {e}"); (key.clone(), false, Vec::new()) }
@@ -401,7 +437,7 @@ pub fn train(args: &Args) {
         let reps = if focus_terms.iter().any(|w| lk.contains(w)) { args.nn_focus_weight.max(1) } else { 1 };
         for _ in 0..reps { samples.extend(s.iter().cloned().map(&scale_sample)); }
     }
-    eprintln!("collected {} samples from {} tracks ({} with a finisher) in {:.1}s", samples.len(), jobs.len(), tracks_ok, started.elapsed().as_secs_f64());
+    eprintln!("collected {} samples from {} track-weather runs ({} with a finisher) in {:.1}s", samples.len(), wjobs.len(), tracks_ok, started.elapsed().as_secs_f64());
     if samples.is_empty() { eprintln!("no samples"); return; }
     let input_dim = samples[0].x.len();
     let mean_y = |k: usize| samples.iter().map(|s| s.y[k]).sum::<f64>() / samples.len() as f64;
@@ -436,15 +472,16 @@ pub fn train(args: &Args) {
     }
     // Without DAgger, train immediately. With DAgger, a loaded policy (or the zero-residual base when
     // `--nn` is an all-zero policy) drives first and gets teacher labels on the states it visits.
-    if args.nn_dagger_rounds == 0 {
+    let fit_weather_speed = std::env::var_os("NN_FIT_WEATHER_SPEED").is_some();
+    if args.nn_dagger_rounds == 0 && !fit_weather_speed {
         train_mlp(&mut policy, &samples, args.nn_epochs.max(1), args.nn_lr, args.seed ^ 0x51ed, true, args.nn_freeze_hidden);
     }
     let dagger_cap = args.nn_samples.min(900);
     let rounds = args.nn_dagger_rounds.max(1);
     for round in 0..args.nn_dagger_rounds {
         let student = if round == 0 && loaded_is_zero { loaded.clone().expect("checked") } else { policy.clone() };
-        let extra: Vec<Vec<NeuralSample>> = pool.install(|| jobs.par_iter().map(|(pod, level, key)| {
-            let tmpl = match build_template(args, pod, level) {
+        let extra: Vec<Vec<NeuralSample>> = pool.install(|| wjobs.par_iter().map(|(pod, level, key, weather)| {
+            let tmpl = match build_template_weather(args, pod, level, *weather) {
                 Ok(t) => t,
                 Err(_) => return Vec::new(),
             };
@@ -452,15 +489,42 @@ pub fn train(args: &Args) {
             let mut init = tmpl.init.clone();
             apply_tuning(&mut init, &tuning);
             if args.single && init.trucks.len() > 1 { init.trucks.truncate(1); }
-            init.ai_neural = Some(student.clone());
             let pert = crate::Perturb::for_track(args, key, round as u64 + 1);
+            // Match `run_track`/in-game setup: choose the student's setup and per-track pace boost
+            // from the initial map signature instead of letting the pace classifier latch later
+            // from a slightly moved truck state during DAgger collection.
+            let mut student_lp = student.clone();
+            {
+                let mut probe_init = init.clone();
+                if args.single && probe_init.trucks.len() > 1 { probe_init.trucks.truncate(1); }
+                if let Ok(probe) = omc_sim::session::Session::new(probe_init) {
+                    let feats = probe.neural_features(0);
+                    if student_lp.has_setup_selector() {
+                        if let Some((transfer, tire_cut, suspension)) = student_lp.setup_choice(&feats) {
+                            if let Ok(setup) = serde_json::from_value::<omc_sim::init::TruckSetupInit>(serde_json::json!({
+                                "transferSetting": transfer, "tireCut": tire_cut, "suspension": suspension
+                            })) {
+                                for t in init.trucks.iter_mut() { t.setup = Some(setup.clone()); }
+                            }
+                        }
+                    }
+                    if student_lp.has_pace_selector() {
+                        student_lp.pace_fixed = student_lp.pace_choice(&feats);
+                    }
+                    if student_lp.has_line_selector() {
+                        student_lp.line_fixed = student_lp.line_choice(&feats);
+                    }
+                }
+            }
             if let Some(lp) = policy_teacher.as_ref() {
-                let local_lp = lp.clone();
+                let local_lp = prepare_teacher_policy(lp, &mut init, args.single, *weather);
+                init.ai_neural = Some(student_lp);
                 match simulate_collect_policy(init, args.max_seconds, args.nn_every, dagger_cap, pert, &local_lp) {
                     Ok((_, s)) => s,
                     Err(_) => Vec::new(),
                 }
             } else {
+                init.ai_neural = Some(student_lp);
                 init.ai_neural_teacher = true;
                 match simulate_collect(init, args.max_seconds, args.nn_every, dagger_cap, pert) {
                     Ok((_, s)) => s,
@@ -469,7 +533,7 @@ pub fn train(args: &Args) {
             }
         }).collect());
         let mut new_samples: Vec<NeuralSample> = Vec::new();
-        for (key, s) in jobs.iter().map(|(_, _, k)| k).zip(extra.into_iter()) {
+        for (key, s) in wjobs.iter().map(|(_, _, k, _)| k).zip(extra.into_iter()) {
             let lk = key.to_lowercase();
             let reps = if focus_terms.iter().any(|w| lk.contains(w)) { args.nn_focus_weight.max(1) } else { 1 };
             for _ in 0..reps { new_samples.extend(s.iter().cloned().map(&scale_sample)); }
@@ -477,7 +541,38 @@ pub fn train(args: &Args) {
         eprintln!("dagger round {}/{}: +{} samples (total {})", round + 1, args.nn_dagger_rounds, new_samples.len(), samples.len() + new_samples.len());
         samples.extend(new_samples);
         let ep = (args.nn_epochs / rounds).max(6);
-        train_mlp(&mut policy, &samples, ep, args.nn_lr, args.seed ^ (0x9e37 + round as u64), true, args.nn_freeze_hidden);
+        if !fit_weather_speed {
+            train_mlp(&mut policy, &samples, ep, args.nn_lr, args.seed ^ (0x9e37 + round as u64), true, args.nn_freeze_hidden);
+        }
+    }
+    if fit_weather_speed {
+        let mut base_policy = policy.clone();
+        base_policy.weather_speed_weights.clear();
+        base_policy.pace_fixed = Some(0.0);
+        let (mut rf, mut sf) = (Vec::new(), Vec::new());
+        for sm in &samples {
+            let speed = base_policy.controls_for(&sm.x).1;
+            let target = sm.y[1] * 150.0;
+            if speed <= 20.0 || target <= 20.0 || speed >= 187.0 || target >= 187.0 { continue; }
+            let factor = (target / speed).clamp(0.2, 1.5);
+            let rain = sm.x.get(796).copied().unwrap_or(0.0);
+            let snow = sm.x.get(804).copied().unwrap_or(0.0);
+            if rain > 0.5 { rf.push(factor - 1.0); }
+            if snow > 0.5 { sf.push(factor - 1.0); }
+        }
+        let median = |v: &mut Vec<f64>| -> f64 {
+            if v.is_empty() { return 0.0; }
+            v.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+            v[v.len() / 2]
+        };
+        let wr = median(&mut rf);
+        let ws = median(&mut sf);
+        let (nr, ns) = (rf.len(), sf.len());
+        let mut w = vec![0.0; 16];
+        w[0] = wr;
+        w[8] = ws;
+        policy.weather_speed_weights = w;
+        eprintln!("fitted weather speed factors: rain {:.4} (n={}) snow {:.4} (n={})", 1.0 + wr, nr, 1.0 + ws, ns);
     }
     {
         let (mut es, mut ev) = (0.0, 0.0);
@@ -495,8 +590,8 @@ pub fn train(args: &Args) {
     eprintln!("wrote {} ({} dims, {} weights, {} biases)", out.display(), policy.dims.len(), policy.weights.len(), policy.biases.len());
 
     // Evaluate the new policy on the same tracks with a fresh run (single-truck if --single).
-    let results: Vec<_> = pool.install(|| jobs.par_iter().map(|(pod, level, key)| {
-        let tmpl = match build_template(args, pod, level) {
+    let results: Vec<_> = pool.install(|| wjobs.par_iter().map(|(pod, level, key, weather)| {
+        let tmpl = match build_template_weather(args, pod, level, *weather) {
             Ok(t) => t,
             Err(e) => return crate::TrackResult { track: key.clone(), status: "error".into(), error: Some(e), failure: "load error".into(), ..Default::default() },
         };
@@ -510,7 +605,7 @@ pub fn train(args: &Args) {
         let ms = t0.elapsed().as_secs_f64() * 1000.0;
         result_from_sim(&tmpl, &tuning, args, sim, ms)
     }).collect());
-    let meta = RunMeta { label: "neural".into(), ai_speed: args.ai_speed, rules: args.rules.clone(), difficulty: args.difficulty, max_seconds: args.max_seconds, laps: args.laps, tuning: args.tune.clone(), timestamp: now_stamp() };
+    let meta = RunMeta { label: "neural".into(), ai_speed: args.ai_speed, rules: args.rules.clone(), difficulty: args.difficulty, weather: args.weather, max_seconds: args.max_seconds, laps: args.laps, tuning: args.tune.clone(), timestamp: now_stamp() };
     let out_run = summarize(meta, results);
     if let Some(p) = args.out.parent() { let _ = std::fs::create_dir_all(p); }
     if let Some(p) = &args.nn_out {
@@ -518,7 +613,7 @@ pub fn train(args: &Args) {
     }
     let eval_path = args.out.with_file_name("neural_eval.json");
     std::fs::write(&eval_path, serde_json::to_string_pretty(&out_run).unwrap()).expect("write eval");
-    eprintln!("neural eval: {}/{} tracks ({}%)  mean {:.1} mph  all-trucks {:.1}%  ({})", out_run.finished, out_run.results.len(), out_run.completion_rate * 100.0, out_run.mean_mph, out_run.all_finished_avg * 100.0, eval_path.display());
+    eprintln!("neural eval: {}/{} tracks ({}%)  truck0 finish mean {:.1}s median {:.1}s wins {}  all-trucks {:.1}%  ({})", out_run.finished, out_run.results.len(), out_run.completion_rate * 100.0, out_run.mean_finish_s, out_run.median_finish_s, out_run.wins, out_run.all_finished_avg * 100.0, eval_path.display());
 }
 
 
@@ -528,10 +623,17 @@ fn score_run(sr: &crate::SimResult) -> f64 {
     let fin_frac = fin as f64 / n;
     let all = fin == sr.stats.len();
     let mean_prog = sr.progress.iter().sum::<f64>() / n;
-    let mean_mph = if fin > 0 { sr.stats.iter().filter(|t| t.finished).map(|t| t.avg_mph).sum::<f64>() / fin as f64 } else { 0.0 };
+    let finish_times: Vec<f64> = sr.stats.iter().filter(|t| t.finished && t.race_time > 0.0).map(|t| t.race_time).collect();
+    let mean_time = if !finish_times.is_empty() { finish_times.iter().sum::<f64>() / finish_times.len() as f64 } else { 600.0 };
+    let best_time = finish_times.iter().copied().fold(f64::INFINITY, f64::min);
+    let worst_time = finish_times.iter().copied().fold(0.0f64, f64::max);
     let bad: f64 = sr.stats.iter().map(|t| t.missed_events as f64 * 35.0 + t.heli_events as f64 * 70.0 + t.stuck_s * 0.8 + t.air_s * 0.03).sum();
-    if all { 2_000_000.0 + mean_mph * 100.0 - bad }
-    else { 500_000.0 * fin_frac + 200_000.0 * mean_prog + mean_mph * 100.0 - bad }
+    if all {
+        // Primary objective: finish time (lower better); also reward the best truck and penalize the worst.
+        2_000_000.0 + (600.0 - mean_time) * 100.0 + (600.0 - best_time) * 40.0 - (worst_time / 100.0) * 10.0 - bad
+    } else {
+        500_000.0 * fin_frac + 200_000.0 * mean_prog - mean_time * 100.0 - bad
+    }
 }
 
 fn eval_policy_score(args: &Args, tmpl: &crate::TrackTemplate, key: &str, tuning: &crate::Tuning, policy: &NeuralPolicy) -> f64 {
@@ -672,7 +774,7 @@ fn train_per_track(args: &Args) {
         let ms = t0.elapsed().as_secs_f64() * 1000.0;
         result_from_sim(&tmpl, &tuning, args, sim, ms)
     }).collect());
-    let meta = RunMeta { label: "neural-per-track".into(), ai_speed: args.ai_speed, rules: args.rules.clone(), difficulty: args.difficulty, max_seconds: args.max_seconds, laps: args.laps, tuning: args.tune.clone(), timestamp: now_stamp() };
+    let meta = RunMeta { label: "neural-per-track".into(), ai_speed: args.ai_speed, rules: args.rules.clone(), difficulty: args.difficulty, weather: args.weather, max_seconds: args.max_seconds, laps: args.laps, tuning: args.tune.clone(), timestamp: now_stamp() };
     let out_run = summarize(meta, results);
     let eval_path = args.out.with_extension("eval.json");
     if let Some(parent) = eval_path.parent() { let _ = std::fs::create_dir_all(parent); }

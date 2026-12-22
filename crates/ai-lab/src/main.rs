@@ -38,6 +38,8 @@ pub struct Args {
     pub workers: usize,
     pub rules: String,
     pub difficulty: i32,
+    pub weather: i32,
+    pub weathers: Vec<i32>,
     pub ai_speed: f64,
     pub single: bool,
     pub trials: usize,
@@ -87,6 +89,8 @@ impl Default for Args {
             workers: 0,
             rules: "omtm2".into(),
             difficulty: 2,
+            weather: 0,
+            weathers: Vec::new(),
             ai_speed: 100.0,
             single: false,
             trials: 60,
@@ -141,6 +145,8 @@ fn parse_args() -> Args {
             "--workers" => a.workers = val("--workers").parse().expect("workers"),
             "--rules" => a.rules = val("--rules"),
             "--difficulty" => a.difficulty = val("--difficulty").parse().expect("difficulty"),
+            "--weather" => a.weather = val("--weather").parse().expect("weather"),
+            "--weathers" => a.weathers = val("--weathers").split(',').filter_map(|x| x.trim().parse().ok()).collect(),
             "--ai-speed" => a.ai_speed = val("--ai-speed").parse().expect("ai speed"),
             "--trials" => a.trials = val("--trials").parse().expect("trials"),
             "--report" => a.report = Some(PathBuf::from(val("--report"))),
@@ -350,6 +356,8 @@ pub struct RunMeta {
     pub ai_speed: f64,
     pub rules: String,
     pub difficulty: i32,
+    #[serde(default)]
+    pub weather: i32,
     pub max_seconds: f64,
     pub laps: f64,
     pub tuning: Tuning,
@@ -376,6 +384,22 @@ pub struct RunFile {
     /// Mean finish speed over every finishing truck (not just truck 0).
     #[serde(default)]
     pub truck_mean_mph: f64,
+    /// Finish-time metrics (primary performance measure; avg_mph is nominal course_ft/time).
+    #[serde(default)]
+    pub mean_finish_s: f64,
+    #[serde(default)]
+    pub median_finish_s: f64,
+    #[serde(default)]
+    pub truck_mean_finish_s: f64,
+    #[serde(default)]
+    pub truck_median_finish_s: f64,
+    /// Tracks where truck 0 finished first (or tied for fastest finish).
+    #[serde(default)]
+    pub wins: usize,
+    #[serde(default)]
+    pub field_best_finish_s: f64,
+    #[serde(default)]
+    pub field_worst_finish_s: f64,
 }
 
 pub fn course_length_ft(course: &[openphotex_sim::mtm2::CourseSegment]) -> f64 {
@@ -422,12 +446,16 @@ pub struct TrackTemplate {
 }
 
 pub fn build_template(args: &Args, pod: &Path, level: &str) -> Result<TrackTemplate, String> {
+    build_template_weather(args, pod, level, args.weather)
+}
+
+pub fn build_template_weather(args: &Args, pod: &Path, level: &str, weather: i32) -> Result<TrackTemplate, String> {
     let t0 = std::time::Instant::now();
     let pod_name = pod.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     let (vfs, _) = mounted_with(&args.install, pod)?;
     let opts = BuildOptions { truck_files: vec![BIGFOOT.into()], ..Default::default() };
     let build = build_track(&vfs, level, &opts).map_err(|e| format!("build: {e}"))?;
-    let io = InitOptions { laps: args.laps, autopilot: true, ai_speed: args.ai_speed, ..Default::default() };
+    let io = InitOptions { laps: args.laps, weather, autopilot: true, ai_speed: args.ai_speed, ..Default::default() };
     let mut init = session_init(&build, &args.rules, args.difficulty, &io)?;
     if init.trucks.is_empty() {
         return Err("no start grid".into());
@@ -569,7 +597,9 @@ pub fn simulate_collect_policy(init: SessionInit, max_seconds: f64, every: u64, 
 
 fn simulate_inner(mut init: SessionInit, max_seconds: f64, stop_after: Option<f64>, mut collect: Option<Collector<'_>>, perturb: Option<Perturb>) -> Result<SimResult, String> {
     if let Some(p) = perturb { perturb_init(&mut init, p); }
+    let collecting = collect.is_some();
     let mut s = Session::new(init).map_err(|e| format!("session: {e}"))?;
+    if collecting { s.set_record_neural_features(true); }
     let mut prng = SmallRng(perturb.map_or(1, |p| p.seed ^ 0x5eed5eed));
     if let Some(p) = perturb {
         for t in s.trucks.iter_mut() {
@@ -593,22 +623,39 @@ fn simulate_inner(mut init: SessionInit, max_seconds: f64, stop_after: Option<f6
     let mut steps = 0u64;
     let mut sim_ms = 0.0;
     let mut clock = 0.0f64;
+    // Reservoir sampling keeps a uniform-in-time subset of labels across the full race when
+    // `max` is smaller than the number of candidate states (long tracks otherwise only labelled
+    // their opening seconds because collection stopped at the cap).
+    let mut collect_seen = 0u64;
+    let mut collect_rng = SmallRng(0x9e3779b97f4a7c15);
     loop {
         let mut pending: Vec<Option<Vec<f64>>> = Vec::new();
+        let mut pending_teacher: Vec<Option<Vec<f64>>> = Vec::new();
         if let Some(col) = collect.as_mut() {
-            if col.samples.len() < col.max {
-                if let Some(v) = s.race_view() {
-                    if v.started && (v.clock <= 0.5 || steps % col.every == 0) {
-                        pending.reserve(n);
-                        for i in 0..n {
-                            let vt = &v.trucks[i];
-                            let t = &s.trucks[i];
-                            if !vt.finished && !vt.out_of_race && t.autopilot && t.state.heli_timer <= 0.0 && !t.in_flight() {
-                                s.refresh_neural_obstacles(i);
-                                pending.push(Some(s.neural_features(i)));
+            if let Some(v) = s.race_view() {
+                if v.started && (v.clock <= 0.5 || steps % col.every == 0) {
+                    pending.reserve(n);
+                    pending_teacher.reserve(n);
+                    let teacher_line = if std::env::var_os("NN_LABEL_TEACHER_LINE").is_some() {
+                        col.label_policy.map(|lp| lp.line_fixed.unwrap_or(lp.hint_arc_offset))
+                    } else {
+                        None
+                    };
+                    for i in 0..n {
+                        let vt = &v.trucks[i];
+                        let t = &s.trucks[i];
+                        if !vt.finished && !vt.out_of_race && t.autopilot && t.state.heli_timer <= 0.0 && !t.in_flight() {
+                            s.refresh_neural_obstacles(i);
+                            let feats = if std::env::var_os("NN_COLLECT_NEUTRAL_FEATURES").is_some() {
+                                s.neural_features_neutral(i)
                             } else {
-                                pending.push(None);
-                            }
+                                s.neural_features(i)
+                            };
+                            pending.push(Some(feats));
+                            pending_teacher.push(teacher_line.map(|off| s.neural_features_with_line_offset(i, off)));
+                        } else {
+                            pending.push(None);
+                            pending_teacher.push(None);
                         }
                     }
                 }
@@ -621,11 +668,11 @@ fn simulate_inner(mut init: SessionInit, max_seconds: f64, stop_after: Option<f6
         if let Some(col) = collect.as_mut() {
             for (i, feats) in pending.into_iter().enumerate() {
                 let Some(x) = feats else { continue };
-                if col.samples.len() >= col.max { break; }
                 if s.trucks[i].state.heli_timer > 0.0 || s.trucks[i].in_flight() { continue; }
                 if col.teacher && !s.neural_teacher_labeled(i) { continue; }
                 let y = if let Some(lp) = col.label_policy {
-                    let src = s.last_neural_features(i).unwrap_or(&x);
+                    let src: &[f64] = pending_teacher.get(i).and_then(|v| v.as_deref())
+                        .unwrap_or_else(|| s.last_neural_features(i).unwrap_or(&x));
                     let (st, sp) = lp.controls_for(src);
                     let (_, yaw_damp, _) = lp.active_actuator(src);
                     let rate = src.get(3).copied().unwrap_or(0.0) * 4.0;
@@ -646,7 +693,16 @@ fn simulate_inner(mut init: SessionInit, max_seconds: f64, stop_after: Option<f6
                         y[1] = if y[1] > 0.01 { y[1].min(look_sp) } else { look_sp };
                     }
                 }
-                col.samples.push(NeuralSample { x, y });
+                let sample = NeuralSample { x, y };
+                collect_seen += 1;
+                if col.samples.len() < col.max {
+                    col.samples.push(sample);
+                } else if col.max > 0 {
+                    let j = (collect_rng.next() * collect_seen as f64) as usize;
+                    if j < col.max {
+                        col.samples[j] = sample;
+                    }
+                }
             }
         }
         let Some(view) = s.race_view() else { break };
@@ -1104,6 +1160,19 @@ pub fn summarize(meta: RunMeta, results: Vec<TrackResult>) -> RunFile {
     let total_trucks: usize = results.iter().map(|r| r.trucks).sum();
     let total_finished: usize = results.iter().map(|r| r.finished_count).sum();
     let truck_mph: Vec<f64> = results.iter().flat_map(|r| r.all.iter()).filter(|t| t.finished && t.avg_mph > 0.0).map(|t| t.avg_mph).collect();
+    let finish_t0: Vec<f64> = results.iter().filter(|r| r.status == "finished").map(|r| r.truck.race_time).filter(|x| *x > 0.0).collect();
+    let finish_all: Vec<f64> = results.iter().flat_map(|r| r.all.iter()).filter(|t| t.finished && t.race_time > 0.0).map(|t| t.race_time).collect();
+    let wins = results.iter().filter(|r| {
+        if r.status != "finished" || r.truck.race_time <= 0.0 { return false; }
+        let best = r.all.iter().filter(|t| t.finished && t.race_time > 0.0).map(|t| t.race_time).fold(f64::INFINITY, f64::min);
+        r.truck.race_time <= best + 1e-9
+    }).count();
+    let field_best: Vec<f64> = results.iter().filter_map(|r| {
+        r.all.iter().filter(|t| t.finished && t.race_time > 0.0).map(|t| t.race_time).fold(None::<f64>, |m, t| Some(m.map_or(t, |x| x.min(t))))
+    }).collect();
+    let field_worst: Vec<f64> = results.iter().filter_map(|r| {
+        r.all.iter().filter(|t| t.finished && t.race_time > 0.0).map(|t| t.race_time).fold(None::<f64>, |m, t| Some(m.map_or(t, |x| x.max(t))))
+    }).collect();
     RunFile {
         meta,
         completion_rate: if n > 0 { fin as f64 / n as f64 } else { 0.0 },
@@ -1115,6 +1184,13 @@ pub fn summarize(meta: RunMeta, results: Vec<TrackResult>) -> RunFile {
         all_trucks_finished,
         truck_completion_rate: if total_trucks > 0 { total_finished as f64 / total_trucks as f64 } else { 0.0 },
         truck_mean_mph: mean(&truck_mph),
+        mean_finish_s: mean(&finish_t0),
+        median_finish_s: median(&finish_t0),
+        truck_mean_finish_s: mean(&finish_all),
+        truck_median_finish_s: median(&finish_all),
+        wins,
+        field_best_finish_s: mean(&field_best),
+        field_worst_finish_s: mean(&field_worst),
     }
 }
 
@@ -1632,8 +1708,8 @@ fn main() {
                         let r = run_track(&args, pod, level, &profiles);
                         let k = done.fetch_add(1, Ordering::Relaxed) + 1;
                         eprintln!(
-                            "[{k}/{total}] {:<42} {:<8} {:>6.1} mph {:>7.1}s  {}",
-                            r.track, r.status, r.truck.avg_mph, r.truck.race_time,
+                            "[{k}/{total}] {:<42} {:<8} finish {:>7.2}s  (nominal {:>6.1} mph)  {}",
+                            r.track, r.status, r.truck.race_time, r.truck.avg_mph,
                             if r.failure.is_empty() { String::new() } else { r.failure.clone() }
                         );
                         r
@@ -1650,6 +1726,7 @@ fn main() {
                 ai_speed: args.ai_speed,
                 rules: args.rules.clone(),
                 difficulty: args.difficulty,
+                weather: args.weather,
                 max_seconds: args.max_seconds,
                 laps: args.laps,
                 tuning: args.tune.clone(),
@@ -1662,9 +1739,9 @@ fn main() {
             std::fs::write(&args.out, serde_json::to_string_pretty(&out).unwrap()).expect("write results");
             write_history(args.history.as_deref(), &out);
             eprintln!(
-                "completion {}/{} ({:.1}%)  mean {:.1} mph  median {:.1} mph  all-trucks {:.1}%  all-truck-tracks {}/{}  trucks {:.1}%  truck-mean {:.1} mph",
-                out.finished, out.results.len(), out.completion_rate * 100.0, out.mean_mph, out.median_mph, out.all_finished_avg * 100.0,
-                out.all_trucks_finished, out.results.len(), out.truck_completion_rate * 100.0, out.truck_mean_mph
+                "completion {}/{} ({:.1}%)  truck0 finish mean {:.1}s median {:.1}s  wins {}  all-trucks {:.1}%  all-truck-tracks {}/{}  trucks {:.1}%  truck finish mean {:.1}s median {:.1}s  (nominal speed {:.1} mph)",
+                out.finished, out.results.len(), out.completion_rate * 100.0, out.mean_finish_s, out.median_finish_s, out.wins, out.all_finished_avg * 100.0,
+                out.all_trucks_finished, out.results.len(), out.truck_completion_rate * 100.0, out.truck_mean_finish_s, out.truck_median_finish_s, out.mean_mph
             );
             if let Some(rep) = &args.report {
                 report::write_report(&out, rep, args.history.as_deref());

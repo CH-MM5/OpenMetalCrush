@@ -1350,6 +1350,140 @@ impl World {
     }
 }
 
+#[inline(always)]
+fn wrap_delta_fast(d: f64, wf: f64) -> f64 {
+    let half = wf * 0.5;
+    let x = d + half;
+    let w = if x >= 0.0 && x < wf {
+        x
+    } else if x < 0.0 && x > -wf {
+        x + wf
+    } else if x >= wf && x < 2.0 * wf {
+        x - wf
+    } else {
+        x % wf
+    };
+    let w = if w < 0.0 { w + wf } else { w };
+    w - half
+}
+
+#[derive(Clone, Copy, Default)]
+struct NeuralTokenStatic {
+    dist: f64,
+    heading: f64,
+    speed_n: f64,
+    curv_n: f64,
+    width_n: f64,
+    h: f64,
+    is_arc: f64,
+    bank_n: f64,
+}
+
+struct NeuralStaticSegment {
+    total: f64,
+    tokens: [NeuralTokenStatic; 64],
+    sig20: [f64; 20],
+}
+
+fn neural_static_segment(course: &[CourseSegment], w: &World, wf: f64, start_seg: usize) -> NeuralStaticSegment {
+    const COURSE_SAMPLES: usize = 64;
+    let ncourse = course.len();
+    let span = |seg: &CourseSegment| -> f64 {
+        match seg {
+            CourseSegment::Straight(st) => {
+                let (dx, dy, dz) = (st.end[0] - st.start[0], st.end[1] - st.start[1], st.end[2] - st.start[2]);
+                (dx * dx + dy * dy + dz * dz).sqrt().max(1e-3)
+            }
+            CourseSegment::Arc(a) => (a.radius * crate::cpu_pace::wrap_pi(a.exit_angle - a.entry_angle).abs()).max(1e-3),
+        }
+    };
+    let wrap_coord = |v: f64| -> f64 { v.rem_euclid(wf) };
+    let c = |v: f64, lim: f64| -> f64 { v.clamp(-lim, lim) };
+    let mut rel_lens = Vec::with_capacity(ncourse);
+    let mut total = 0.0;
+    for k in 0..ncourse {
+        let idx = (start_seg + k) % ncourse;
+        let len = span(&course[idx]);
+        rel_lens.push((idx, total, len));
+        total += len;
+    }
+    let mut tokens = [NeuralTokenStatic::default(); COURSE_SAMPLES];
+    let mut cursor = 0usize;
+    for k in 0..COURSE_SAMPLES {
+        let dist = total * (k as f64 / COURSE_SAMPLES as f64);
+        while cursor + 1 < rel_lens.len() && rel_lens[cursor].1 + rel_lens[cursor].2 <= dist { cursor += 1; }
+        let (idx, cum, len) = rel_lens[cursor];
+        let u = ((dist - cum) / len).clamp(0.0, 1.0);
+        let seg = &course[idx];
+        let (wx, wz, heading, speed, curv, width, bank, is_arc) = match seg {
+            CourseSegment::Straight(st) => {
+                let (dx, dy, dz) = (st.end[0] - st.start[0], st.end[1] - st.start[1], st.end[2] - st.start[2]);
+                (st.start[0] + dx * u, st.start[2] + dz * u, dx.atan2(dz), st.speed, 0.0, st.track_width, 0.0, 0.0)
+            }
+            CourseSegment::Arc(a) => {
+                let ang = a.entry_angle + crate::cpu_pace::wrap_pi(a.exit_angle - a.entry_angle) * u;
+                let sign = if crate::cpu_pace::wrap_pi(a.exit_angle - a.entry_angle) >= 0.0 { 1.0 } else { -1.0 };
+                let heading = ang + sign * std::f64::consts::FRAC_PI_2;
+                (a.centre[0] + ang.sin() * a.radius, a.centre[2] + ang.cos() * a.radius, heading, a.speed, sign / a.radius.max(1e-3), 16.0, a.bank, 1.0)
+            }
+        };
+        let h = w.ap_height(wrap_coord(wx), wrap_coord(wz));
+        tokens[k] = NeuralTokenStatic {
+            dist: c(dist / total.max(1e-3), 1.0),
+            heading,
+            speed_n: c(speed / 150.0, 2.0),
+            curv_n: c(curv * 50.0, 2.5),
+            width_n: c(width / 32.0, 2.0),
+            h,
+            is_arc,
+            bank_n: c(bank / 1.5, 1.5),
+        };
+    }
+    let (mut sw, mut ssp, mut ssp2, mut scub, mut swd, mut sb, mut sb2, mut sh, mut sh2) = (0.0f64,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0);
+    let (mut mxsp, mut mnsp, mut mxcu, mut mnwd, mut mxwd, mut mxb) = (f64::NEG_INFINITY,f64::INFINITY,0.0f64,1e9f64,-1e9f64,0.0f64);
+    let mut total_curve_len = 0.0;
+    for seg in course.iter() {
+        let len = span(seg);
+        let wt = len / total.max(1e-6);
+        let (speed, curv, width, bank, _is_arc, hx, hz) = match seg {
+            CourseSegment::Straight(st) => (st.speed, 0.0, st.track_width, 0.0, 0.0, (st.start[0]+st.end[0])*0.5, (st.start[2]+st.end[2])*0.5),
+            CourseSegment::Arc(a) => {
+                let sign = if crate::cpu_pace::wrap_pi(a.exit_angle - a.entry_angle) >= 0.0 { 1.0 } else { -1.0 };
+                let mid = a.entry_angle + 0.5 * crate::cpu_pace::wrap_pi(a.exit_angle - a.entry_angle);
+                (a.speed, sign / a.radius.max(1e-3), 16.0, a.bank, 1.0, a.centre[0] + mid.sin()*a.radius, a.centre[2] + mid.cos()*a.radius)
+            }
+        };
+        let spn = (speed / 150.0).clamp(-2.0, 2.0);
+        let cun = (curv * 50.0).clamp(-2.5, 2.5);
+        let wn = width / 32.0;
+        let bn = (bank / 1.5).clamp(-1.5, 1.5);
+        let hh = w.ap_height(wrap_coord(hx), wrap_coord(hz)) / 40.0;
+        sw += wt; ssp += spn * wt; ssp2 += spn * spn * wt; mxsp = mxsp.max(spn); mnsp = mnsp.min(spn);
+        scub += cun * wt; mxcu = mxcu.max(cun.abs());
+        swd += wn * wt; mnwd = mnwd.min(wn); mxwd = mxwd.max(wn);
+        sb += bn * wt; sb2 += bn * bn * wt; mxb = mxb.max(bn.abs());
+        sh += hh * wt; sh2 += hh * hh * wt;
+        total_curve_len += curv.abs() * len;
+    }
+    let mean_sp = ssp / sw.max(1e-9);
+    let std_sp = (ssp2 / sw.max(1e-9) - mean_sp * mean_sp).max(0.0).sqrt();
+    let mean_cu = scub / sw.max(1e-9);
+    let mean_w = swd / sw.max(1e-9);
+    let mean_h = sh / sw.max(1e-9);
+    let std_h = (sh2 / sw.max(1e-9) - mean_h * mean_h).max(0.0).sqrt();
+    let mean_b = sb / sw.max(1e-9);
+    let std_b = (sb2 / sw.max(1e-9) - mean_b * mean_b).max(0.0).sqrt();
+    let arc_w = course.iter().zip(course.iter().map(|s| span(s))).filter(|(sg,_)| matches!(sg, CourseSegment::Arc(_))).map(|(_,l)| l).sum::<f64>() / total.max(1e-6);
+    let sig20 = [
+        c(total / 10000.0, 5.0), c(ncourse as f64 / 120.0, 3.0),
+        c(mean_sp, 2.0), c(std_sp, 2.0), c(mxsp, 2.0), c(mnsp, 2.0),
+        c(mean_cu, 2.5), c(mxcu, 2.5), c(total_curve_len / 20.0, 3.0),
+        c(mean_w, 2.0), c(mnwd, 2.0), c(mxwd, 2.0),
+        0.0, c(std_h, 2.0), 0.0, 0.0,
+        c(arc_w, 1.0), c(mean_b, 1.5), c(std_b, 1.5), c(mxb, 1.5),
+    ];
+    NeuralStaticSegment { total, tokens, sig20 }
+}
 /// One race session.
 pub struct Session {
     pub world: World,
@@ -1366,6 +1500,10 @@ pub struct Session {
     teacher_controls: Vec<Option<[f64; 2]>>,
     /// Exact neural feature vector used by the policy in the last step of each truck (for policy-teacher labels).
     neural_last_features: Vec<Option<Vec<f64>>>,
+    /// Store `neural_last_features` only for training collection, not ordinary racing/evaluation.
+    neural_record_features: bool,
+    /// Static per-start-segment course token/signature cache (non-lifted courses).
+    neural_static: std::cell::RefCell<Vec<Option<Arc<NeuralStaticSegment>>>>,
     pub level_boxes: Vec<SimBox>,
     pub(crate) box_meta: Vec<BoxMeta>,
     /// Moving objects: their boxes and SIT velocities (MTM2_PHYSICS.md 14.18).
@@ -2488,6 +2626,8 @@ impl Session {
             ai_neural_teacher,
             teacher_controls: vec![None; trucks_n],
             neural_last_features: vec![None; trucks_n],
+            neural_record_features: false,
+            neural_static: std::cell::RefCell::new(Vec::new()),
             level_boxes,
             box_meta,
             evo_world: init.evo_world,
@@ -4449,6 +4589,20 @@ impl Session {
     /// ground-box height grid, an obstacle/box clearance grid, wheel grip/contact and the nearest trucks.
     /// The last two entries are nominal geometry hints used only as the residual baseline by the policy.
     pub fn neural_features(&self, i: usize) -> Vec<f64> {
+        self.neural_features_with_line(i, None)
+    }
+
+    /// Feature vector computed with the neutral (zero-offset) line for teacher/student distillation.
+    pub fn neural_features_neutral(&self, i: usize) -> Vec<f64> {
+        self.neural_features_with_line(i, Some(0.0))
+    }
+
+    /// Feature vector with an explicit line offset for teacher labels on the same state.
+    pub fn neural_features_with_line_offset(&self, i: usize, line_offset: f64) -> Vec<f64> {
+        self.neural_features_with_line(i, Some(line_offset))
+    }
+
+    fn neural_features_with_line(&self, i: usize, line_override: Option<f64>) -> Vec<f64> {
         const COURSE_SAMPLES: usize = 64;
         const COURSE_CHANNELS: usize = 9;
         const GRID_FWD: [f64; 7] = [20.0, 50.0, 100.0, 170.0, 260.0, 380.0, 520.0];
@@ -4464,8 +4618,10 @@ impl Session {
         let local = |dx: f64, dz: f64| -> (f64, f64) { (dx * sh + dz * ch, dx * ch - dz * sh) };
         let c = |v: f64, lim: f64| -> f64 { v.clamp(-lim, lim) };
         let clamped = |v: f64, scale: f64, lim: f64| -> f64 { (v / scale).clamp(-lim, lim) };
+        let wrap_coord = |v: f64| -> f64 { v.rem_euclid(wf) };
+        let wrap_d = |d: f64| -> f64 { wrap_delta_fast(d, wf) };
         // Ego: 20 values.
-        let ground_h = w.ap_height(px.rem_euclid(wf), pz.rem_euclid(wf));
+        let ground_h = w.ap_height(wrap_coord(px), wrap_coord(pz));
         let wheels = s.tires.iter().filter(|t| t.on_ground).count() as f64;
         let mph = hypot2(s.bvel[0], s.bvel[2]) / 100.0;
         let progress = self.race.as_ref().map_or(0.0, |r| {
@@ -4540,7 +4696,7 @@ impl Session {
                         u[2] = ang.cos();
                     }
                     let tg: [f64; 3] = if span > 0.0 { [u[2], 0.0, -u[0]] } else { [-u[2], 0.0, u[0]] };
-                    let arc_off = self.ai_neural.as_ref().map_or(0.0, |p| p.line_fixed.unwrap_or(p.hint_arc_offset));
+                    let arc_off = line_override.unwrap_or_else(|| self.ai_neural.as_ref().map_or(0.0, |p| p.line_fixed.unwrap_or(p.hint_arc_offset)));
                     let rr = if arc_off == 0.0 { a.radius } else { (a.radius - arc_off).max(10.0) };
                     let pp = [a.centre[0] + rr * u[0], a.centre[1] + rr * u[1], a.centre[2] + rr * u[2]];
                     ([pp[0] - tg[0] * 100.0, pp[1] - tg[1] * 100.0, pp[2] - tg[2] * 100.0],
@@ -4559,8 +4715,8 @@ impl Session {
                 CourseSegment::Arc(a) => {
                     let (rx, rz) = (px - a.centre[0], pz - a.centre[2]);
                     let th = rx.atan2(rz);
-                    let h_out = w.ap_height((a.centre[0] + th.sin() * (a.radius + 5.0)).rem_euclid(wf), (a.centre[2] + th.cos() * (a.radius + 5.0)).rem_euclid(wf));
-                    let h_in = w.ap_height((a.centre[0] + th.sin() * (a.radius - 5.0)).rem_euclid(wf), (a.centre[2] + th.cos() * (a.radius - 5.0)).rem_euclid(wf));
+                    let h_out = w.ap_height(wrap_coord(a.centre[0] + th.sin() * (a.radius + 5.0)), wrap_coord(a.centre[2] + th.cos() * (a.radius + 5.0)));
+                    let h_in = w.ap_height(wrap_coord(a.centre[0] + th.sin() * (a.radius - 5.0)), wrap_coord(a.centre[2] + th.cos() * (a.radius - 5.0)));
                     let b_here = ((h_out - h_in) * 0.1).atan();
                     let mut ratio = (b_here.sin() + b_here.cos() * k_grip) / (a.bank.sin() + a.bank.cos() * k_grip);
                     let wide = hypot2(rx, rz) - a.radius;
@@ -4571,7 +4727,7 @@ impl Session {
                     a.speed * g_.max(0.0).sqrt() * (mu_avg / k_grip).max(0.0).sqrt() * ratio.max(0.1).sqrt()
                 }
                 CourseSegment::Straight(st) => {
-                    let h_e = w.ap_height(ep[0].rem_euclid(wf), ep[2].rem_euclid(wf));
+                    let h_e = w.ap_height(wrap_coord(ep[0]), wrap_coord(ep[2]));
                     let (wx, wy, wz) = (ep[0] - px, h_e - py + 6.0, ep[2] - pz);
                     let wl = (wx * wx + wy * wy + wz * wz).sqrt();
                     let wy_u = if wl == 0.0 { 1.0 } else { wy / wl };
@@ -4617,7 +4773,34 @@ impl Session {
         // Whole course ahead: resample the entire lap uniformly by arc length into 64 tokens x 9 channels.
         let mut signature: Vec<f64> = Vec::with_capacity(32);
         let mut course_total = 0.0f64;
-        if ncourse > 0 {
+        if ncourse > 0 && !w.course_lifted {
+            const COURSE_SAMPLES: usize = 64;
+            let start_seg = s.ap.segment % ncourse;
+            let sc = {
+                let mut cache = self.neural_static.borrow_mut();
+                if cache.len() != ncourse { cache.clear(); cache.resize_with(ncourse, || None); }
+                if cache[start_seg].is_none() {
+                    cache[start_seg] = Some(Arc::new(neural_static_segment(&course, w, wf, start_seg)));
+                }
+                cache[start_seg].clone().unwrap()
+            };
+            course_total = sc.total;
+            for tok in sc.tokens.iter() {
+                let relh = crate::cpu_pace::wrap_pi(tok.heading - psi);
+                f.extend_from_slice(&[
+                    tok.dist,
+                    relh.sin(),
+                    relh.cos(),
+                    tok.speed_n,
+                    tok.curv_n,
+                    tok.width_n,
+                    c((tok.h - ground_h) / 40.0, 2.0),
+                    tok.is_arc,
+                    tok.bank_n,
+                ]);
+            }
+            signature.extend_from_slice(&sc.sig20);
+        } else if ncourse > 0 {
             let span = |seg: &CourseSegment| -> f64 {
                 match seg {
                     CourseSegment::Straight(st) => {
@@ -4662,7 +4845,7 @@ impl Session {
                         (a.centre[0] + ang.sin() * a.radius, a.centre[2] + ang.cos() * a.radius, heading, a.speed, sign / a.radius.max(1e-3), 16.0, a.bank, 1.0)
                     }
                 };
-                let h = w.ap_height(wx.rem_euclid(wf), wz.rem_euclid(wf));
+                let h = w.ap_height(wrap_coord(wx), wrap_coord(wz));
                 let relh = crate::cpu_pace::wrap_pi(heading - psi);
                 // Circular-invariant map signature accumulators over the whole lap.
                 let spn = (speed / 150.0).clamp(-2.0, 2.0);
@@ -4710,7 +4893,7 @@ impl Session {
                 let cun = (curv * 50.0).clamp(-2.5, 2.5);
                 let wn = width / 32.0;
                 let bn = (bank / 1.5).clamp(-1.5, 1.5);
-                let hh = w.ap_height(hx.rem_euclid(wf), hz.rem_euclid(wf)) / 40.0;
+                let hh = w.ap_height(wrap_coord(hx), wrap_coord(hz)) / 40.0;
                 sw += wt; ssp += spn * wt; ssp2 += spn * spn * wt; mxsp = mxsp.max(spn); mnsp = mnsp.min(spn);
                 scub += cun * wt; mxcu = mxcu.max(cun.abs());
                 swd += wn * wt; mnwd = mnwd.min(wn); mxwd = mxwd.max(wn);
@@ -4748,8 +4931,8 @@ impl Session {
                 let cur = rt.checkpoint.min(n_cp - 1);
                 for k in 0..2usize {
                     let cp = &race.checkpoints[(cur + k) % n_cp];
-                    let dx = w.wrap_delta(cp.gate.pos[0] - px);
-                    let dz = w.wrap_delta(cp.gate.pos[2] - pz);
+                    let dx = wrap_d(cp.gate.pos[0] - px);
+                    let dz = wrap_d(cp.gate.pos[2] - pz);
                     let (lf, lr) = local(dx, dz);
                     let dist = hypot2(dx, dz);
                     let rel_psi = crate::cpu_pace::wrap_pi(cp.psi - psi);
@@ -4776,8 +4959,8 @@ impl Session {
         let (mut th_sum, mut th_sum2, mut th_min, mut th_max) = (0.0f64, 0.0f64, f64::INFINITY, f64::NEG_INFINITY);
         for &df in &GRID_FWD {
             for &dr in &GRID_LAT {
-                let wx = (px + sh * df + ch * dr).rem_euclid(wf);
-                let wz = (pz + ch * df - sh * dr).rem_euclid(wf);
+                let wx = wrap_coord(px + sh * df + ch * dr);
+                let wz = wrap_coord(pz + ch * df - sh * dr);
                 let h = w.ap_height(wx, wz);
                 let hn = ((h - py) / 40.0).clamp(-2.0, 2.0);
                 th_sum += hn; th_sum2 += hn * hn; th_min = th_min.min(hn); th_max = th_max.max(hn);
@@ -4795,8 +4978,8 @@ impl Session {
         for &bi in &sc.candidates {
             if self.box_meta[bi].ghost || self.box_meta[bi].mesh { continue; }
             let b = &self.level_boxes[bi];
-            let dx = w.wrap_delta(b.pos[0] - px);
-            let dz = w.wrap_delta(b.pos[2] - pz);
+            let dx = wrap_d(b.pos[0] - px);
+            let dz = wrap_d(b.pos[2] - pz);
             if dx.abs() > 600.0 + b.radius || dz.abs() > 600.0 + b.radius { continue; }
             circle_buf.clear();
             crate::obstacle_avoid::box_obstacles(b, &mut circle_buf, [px + dx - b.pos[0], pz + dz - b.pos[2]]);
@@ -4809,8 +4992,10 @@ impl Session {
                 let wz = pz + ch * df - sh * dr;
                 let mut best = 2.0f64;
                 for cir in &circles {
-                    let dx = w.wrap_delta(cir.pos[0] - wx);
-                    let dz = w.wrap_delta(cir.pos[2] - wz);
+                    let dx = wrap_d(cir.pos[0] - wx);
+                    let dz = wrap_d(cir.pos[2] - wz);
+                    let lim = cir.radius + 200.0;
+                    if dx * dx + dz * dz > lim * lim * (1.0 + 1e-12) + 1e-9 { continue; }
                     let d = hypot2(dx, dz) - cir.radius;
                     best = best.min((d.max(0.0) / 100.0).min(2.0));
                 }
@@ -4829,8 +5014,8 @@ impl Session {
         if use_traffic_features {
             for (j, o) in self.trucks.iter().enumerate() {
                 if j == i { continue; }
-                let dx = w.wrap_delta(o.state.pos[0] - px);
-                let dz = w.wrap_delta(o.state.pos[2] - pz);
+                let dx = wrap_d(o.state.pos[0] - px);
+                let dz = wrap_d(o.state.pos[2] - pz);
                 let (lf, lr) = local(dx, dz);
                 let dist = hypot2(lf, lr);
                 let rel_f = o.state.bvel[2] - s.bvel[2];
@@ -4867,19 +5052,24 @@ impl Session {
         // - 8 bearings relative to the truck x 3 ranges x (obstacle clearance, terrain height delta): 48 values.
         // - 2 upcoming checkpoints x 4 fractions along the straight gate corridor x (clearance, height delta): 16.
         // These are initially zero-weighted in the current policy and are inputs for retraining to discover legal cuts.
-        {
+        let compute_drivability = self.ai_neural.as_ref().is_none_or(|p| p.drivability_features)
+            || std::env::var_os("NN_DRIVABILITY_FEATURES").is_some();
+        let driv_start = f.len();
+        if !compute_drivability {
+            f.extend_from_slice(&[0.0; 64]);
+        } else {
             let obs_clearance = |wx: f64, wz: f64| -> f64 {
                 let mut best = 2.0f64;
                 for cir in &circles {
-                    let dx = w.wrap_delta(cir.pos[0] - wx);
-                    let dz = w.wrap_delta(cir.pos[2] - wz);
+                    let dx = wrap_d(cir.pos[0] - wx);
+                    let dz = wrap_d(cir.pos[2] - wz);
                     let d = hypot2(dx, dz) - cir.radius;
                     best = best.min((d.max(0.0) / 100.0).min(2.0));
                 }
                 best
             };
             let terrain_delta = |wx: f64, wz: f64| -> f64 {
-                let h = w.ap_height(wx.rem_euclid(wf), wz.rem_euclid(wf));
+                let h = w.ap_height(wrap_coord(wx), wrap_coord(wz));
                 c((h - ground_h) / 30.0, 2.0)
             };
             const SCAN_DEG: [f64; 8] = [0.0, 45.0, 90.0, 135.0, 180.0, 225.0, 270.0, 315.0];
@@ -4902,8 +5092,8 @@ impl Session {
                     let cur = rt.checkpoint.min(n_cp - 1);
                     for k in 0..2usize {
                         let cp = &race.checkpoints[(cur + k) % n_cp];
-                        let dx = w.wrap_delta(cp.gate.pos[0] - px);
-                        let dz = w.wrap_delta(cp.gate.pos[2] - pz);
+                        let dx = wrap_d(cp.gate.pos[0] - px);
+                        let dz = wrap_d(cp.gate.pos[2] - pz);
                         for &frac in &[0.2f64, 0.4, 0.6, 0.8] {
                             let wx = px + dx * frac;
                             let wz = pz + dz * frac;
@@ -4917,6 +5107,28 @@ impl Session {
             while corridor_written < 2 {
                 f.extend_from_slice(&[0.0; 8]);
                 corridor_written += 1;
+            }
+        }
+        let compute_weather = self.ai_neural.as_ref().is_some_and(|p| p.weather_features)
+            || std::env::var_os("NN_WEATHER_FEATURES").is_some();
+        if compute_weather {
+            // Weather-context inputs (all zero in clear/other uncoupled weathers so those
+            // trajectories stay bit-exact): rain/snow interactions with grip and local state.
+            let wthr = w.ground.weather();
+            let mu_avg = s.tires.iter().map(|t| t.mu).sum::<f64>() / 4.0;
+            let mu_n = c(mu_avg / 1.75, 2.0);
+            let now_n = c(hypot2(s.bvel[0], s.bvel[2]) / 100.0, 3.0);
+            let rain = if wthr == 4 { 1.0 } else { 0.0 };
+            let snow = if wthr == 5 { 1.0 } else { 0.0 };
+            let signals = [
+                1.0, mu_n, speed_hint, steer_hint, now_n,
+                c(f.get(29).copied().unwrap_or(0.0), 1.5),
+                c(f.get(31).copied().unwrap_or(0.0), 1.5),
+                c(f.get(30).copied().unwrap_or(0.0), 1.5),
+            ];
+            for (j, sig) in signals.iter().enumerate() {
+                f[driv_start + j] = rain * *sig;
+                f[driv_start + 8 + j] = snow * *sig;
             }
         }
         // Append the rest of the circular-invariant map signature after the expert input slice.
@@ -4948,6 +5160,11 @@ impl Session {
         let mut obs = std::mem::take(&mut self.trucks[i].obstacles);
         obstacles_for(&env, &self.trucks[i], false, &mut obs, &mut sc);
         self.trucks[i].obstacles = obs;
+    }
+
+    /// Enable/disable keeping a copy of each truck's last neural feature vector (training only).
+    pub fn set_record_neural_features(&mut self, on: bool) {
+        self.neural_record_features = on;
     }
 
     /// Exact feature vector passed to the neural policy for truck `i` this step.
@@ -5146,7 +5363,9 @@ impl Session {
         obstacles_for(&env, &self.trucks[i], false, &mut obs, &mut sc.obstacles);
         self.trucks[i].obstacles = obs;
         let feats = self.neural_features(i);
-        if let Some(slot) = self.neural_last_features.get_mut(i) { *slot = Some(feats.clone()); }
+        if self.neural_record_features {
+            if let Some(slot) = self.neural_last_features.get_mut(i) { *slot = Some(feats.clone()); }
+        }
         let Some(policy) = self.ai_neural.as_ref() else { return };
         let (mut steer_raw, mut target_speed) = policy.controls_for(&feats);
         let (steer_slew, yaw_damp, speed_gain) = policy.active_actuator(&feats);
@@ -8305,6 +8524,27 @@ impl Session {
         let figures = t.cpr_figures?;
         let ctx = CprDriveContext { car: &figures, dt, mu: cpr::cpr_mu, others: &others, player, dry_run: player };
         t.cpr_driver.as_mut()?.step(&mut t.state, draft, &ctx)
+    }
+}
+
+#[cfg(test)]
+mod neural_perf_tests {
+    use super::*;
+
+    #[test]
+    fn fast_wrap_delta_matches_original_bits() {
+        let mut s = 0x1234_5678_9abc_def1u64;
+        for &wf in &[8192.0f64, 4096.0, 512.0, 1234.5] {
+            for k in 0..20000 {
+                s ^= s << 13; s ^= s >> 7; s ^= s << 17;
+                let u = (s >> 11) as f64 / (1u64 << 53) as f64;
+                let d = (u * 4.0 - 2.0) * wf + (k as f64) * 0.001;
+                assert_eq!(wrap_delta_fast(d, wf).to_bits(), wrap_delta(d, wf).to_bits(), "wf={wf} d={d}");
+            }
+            for &d in &[-wf / 2.0, 0.0, -0.0, wf / 2.0, wf, -wf, 2.0 * wf] {
+                assert_eq!(wrap_delta_fast(d, wf).to_bits(), wrap_delta(d, wf).to_bits(), "boundary wf={wf} d={d}");
+            }
+        }
     }
 }
 
