@@ -5027,13 +5027,17 @@ impl Session {
         if use_traffic_features {
             for k in 0..3usize {
                 if let Some((dist, lf, lr, rel_f, rel_r)) = others.get(k).copied() {
-                    f.extend_from_slice(&[
-                        clamped(lf, 200.0, 3.0),
-                        clamped(lr, 200.0, 3.0),
-                        c(rel_f / 50.0, 3.0),
-                        c(rel_r / 50.0, 3.0),
-                        c(dist / 300.0, 2.0),
-                    ]);
+                    if dist <= 110.0 {
+                        f.extend_from_slice(&[
+                            clamped(lf, 110.0, 3.0),
+                            clamped(lr, 110.0, 3.0),
+                            c(rel_f / 50.0, 3.0),
+                            c(rel_r / 50.0, 3.0),
+                            c(dist / 110.0, 2.0),
+                        ]);
+                    } else {
+                        f.extend_from_slice(&[0.0; 5]);
+                    }
                 } else {
                     f.extend_from_slice(&[0.0; 5]);
                 }

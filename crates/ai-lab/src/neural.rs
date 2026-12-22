@@ -342,6 +342,124 @@ fn train_mlp(policy: &mut NeuralPolicy, samples: &[NeuralSample], epochs: usize,
     }
 }
 
+struct TrafficItem {
+    feat: [f64; 15],
+    out0: f64,
+    out1: f64,
+    hs: f64,
+    hv: f64,
+    y0: f64,
+    y1: f64,
+}
+
+fn fit_traffic_branch(policy: &mut NeuralPolicy, samples: &[NeuralSample], epochs: usize, lr: f64) {
+    let mut base = policy.clone();
+    base.traffic_branch_hidden_weights.clear();
+    base.traffic_branch_hidden_biases.clear();
+    base.traffic_branch_out_weights.clear();
+    base.traffic_branch_out_biases.clear();
+    let mut items: Vec<TrafficItem> = Vec::new();
+    for sm in samples {
+        if sm.x.len() < 892 { continue; }
+        let mut any = false;
+        let mut feat = [0.0f64; 15];
+        for i in 0..15 {
+            let v = sm.x[775 + i];
+            feat[i] = v;
+            if v != 0.0 { any = true; }
+        }
+        if !any { continue; }
+        let out = base.forward(&sm.x);
+        let (bs, bv) = NeuralPolicy::base_hints(&sm.x);
+        let hs = bs * base.steer_hint_scale + base.steer_hint_bias;
+        let hv = bv * base.speed_hint_scale + base.speed_hint_bias;
+        items.push(TrafficItem { feat, out0: out[0], out1: out[1], hs, hv, y0: sm.y[0], y1: sm.y[1] });
+        if items.len() >= 45000 { break; }
+    }
+    if items.is_empty() { eprintln!("traffic branch: no traffic-feature samples"); return; }
+    let h = 32usize;
+    let mut rng = 0x9e3779b97f4a7c15u64;
+    let mut next = || { rng ^= rng << 13; rng ^= rng >> 7; rng ^= rng << 17; (rng >> 11) as f64 / (1u64 << 53) as f64 };
+    let mut hw: Vec<f64> = (0..h*15).map(|_| (next()*2.0-1.0)*0.15).collect();
+    let mut hb: Vec<f64> = (0..h).map(|_| (next()*2.0-1.0)*0.05).collect();
+    let mut ow: Vec<f64> = (0..2*h).map(|_| (next()*2.0-1.0)*0.02).collect();
+    let mut ob: Vec<f64> = vec![0.0; 2];
+    let nw = hw.len()+hb.len()+ow.len()+ob.len();
+    let offsets = [0usize, h*15, h*15+h, h*15+h+2*h, nw];
+    let mut adam_m = vec![0.0f64; nw];
+    let mut adam_v = vec![0.0f64; nw];
+    let (b1, b2, eps): (f64,f64,f64) = (0.9, 0.999, 1e-8);
+    let steer_scale = if base.steer_scale.abs() > 1e-6 { base.steer_scale } else { 1.0 };
+    let speed_scale = if base.speed_scale.abs() > 1e-6 { base.speed_scale } else { 1.0 };
+    let mut step = 0usize;
+    let inv = 1.0 / items.len() as f64;
+    for ep in 0..epochs {
+        let mut g = vec![0.0f64; nw];
+        let mut loss = 0.0;
+        for it in &items {
+            let mut hidden = [0.0f64; 32];
+            for j in 0..h {
+                let base_i = j*15;
+                let mut z = hb[j];
+                for i in 0..15 { z += hw[base_i+i]*it.feat[i]; }
+                hidden[j] = z.tanh();
+            }
+            let mut ds = ob[0];
+            let mut dv = ob[1];
+            for j in 0..h {
+                ds += ow[j]*hidden[j];
+                dv += ow[h+j]*hidden[j];
+            }
+            let z0 = it.out0 + ds;
+            let t0 = z0.tanh();
+            let pred0 = (it.hs + t0) * steer_scale;
+            let pred1 = (it.hv + it.out1 + dv) * speed_scale;
+            let e0 = pred0 - it.y0;
+            let e1 = pred1 - it.y1;
+            loss += 0.5 * (e0*e0 + e1*e1);
+            let gds = e0 * steer_scale * (1.0 - t0*t0);
+            let gdv = e1 * speed_scale;
+            g[offsets[3]] += gds;
+            g[offsets[3]+1] += gdv;
+            let mut dh = [0.0f64; 32];
+            for j in 0..h {
+                let hj = hidden[j];
+                g[offsets[2]+j] += gds * hj;
+                g[offsets[2]+h+j] += gdv * hj;
+                let dj = (gds*ow[j] + gdv*ow[h+j]) * (1.0 - hj*hj);
+                dh[j] = dj;
+                g[offsets[1]+j] += dj;
+            }
+            for j in 0..h {
+                let dj = dh[j];
+                let base_i = j*15;
+                for i in 0..15 { g[offsets[0]+base_i+i] += dj * it.feat[i]; }
+            }
+        }
+        step += 1;
+        let b1t = 1.0 - b1.powi(step as i32);
+        let b2t = 1.0 - b2.powi(step as i32);
+        for k in 0..nw {
+            let gk = g[k] * inv;
+            adam_m[k] = b1*adam_m[k] + (1.0-b1)*gk;
+            adam_v[k] = b2*adam_v[k] + (1.0-b2)*gk*gk;
+            let upd = lr * (adam_m[k]/b1t) / ((adam_v[k]/b2t).sqrt() + eps);
+            if k < offsets[1] { hw[k] -= upd; }
+            else if k < offsets[2] { hb[k-offsets[1]] -= upd; }
+            else if k < offsets[3] { ow[k-offsets[2]] -= upd; }
+            else { ob[k-offsets[3]] -= upd; }
+        }
+        if ep % 5 == 0 || ep == epochs-1 {
+            eprintln!("traffic epoch {}/{}: loss {:.5}", ep+1, epochs, loss*inv);
+        }
+    }
+    policy.traffic_branch_hidden_weights = hw;
+    policy.traffic_branch_hidden_biases = hb;
+    policy.traffic_branch_out_weights = ow;
+    policy.traffic_branch_out_biases = ob;
+    eprintln!("traffic branch fitted on {} samples, {} hidden units", items.len(), h);
+}
+
 fn prepare_teacher_policy(lp: &NeuralPolicy, init: &mut omc_sim::init::SessionInit, single: bool, weather: i32) -> NeuralPolicy {
     let mut local_lp = lp.clone();
     // Training-only weather teachers: wet/frozen grip needs a gentler speed scale so the
@@ -385,6 +503,8 @@ pub fn train(args: &Args) {
     let policy_teacher: Option<NeuralPolicy> = args.nn_policy_teacher.as_ref().and_then(|p| {
         std::fs::read_to_string(p).ok().and_then(|t| serde_json::from_str::<NeuralPolicy>(&t).ok())
     }).filter(|p| p.valid());
+    let fit_traffic = std::env::var_os("NN_FIT_TRAFFIC_BRANCH").is_some();
+    let initial_student = if fit_traffic { crate::neural_policy(args) } else { None };
     let jobs = selected_jobs(args);
     let weathers: Vec<i32> = if args.weathers.is_empty() { vec![args.weather] } else { args.weathers.clone() };
     let wjobs: Vec<(PathBuf, String, String, i32)> = jobs.iter().flat_map(|(p, l, k)| weathers.iter().map(move |&w| (p.clone(), l.clone(), k.clone(), w))).collect();
@@ -406,6 +526,10 @@ pub fn train(args: &Args) {
             let local_lp = prepare_teacher_policy(lp, &mut init, args.single, *weather);
             init.ai_neural = Some(local_lp.clone());
             simulate_collect_policy(init, args.max_seconds, args.nn_every, args.nn_samples, None, &local_lp)
+        } else if let Some(st) = initial_student.as_ref() {
+            init.ai_neural = Some(st.clone());
+            init.ai_neural_teacher = true;
+            simulate_collect(init, args.max_seconds, args.nn_every, args.nn_samples, None)
         } else {
             simulate_collect(init, args.max_seconds, args.nn_every, args.nn_samples, None)
         };
@@ -473,7 +597,7 @@ pub fn train(args: &Args) {
     // Without DAgger, train immediately. With DAgger, a loaded policy (or the zero-residual base when
     // `--nn` is an all-zero policy) drives first and gets teacher labels on the states it visits.
     let fit_weather_speed = std::env::var_os("NN_FIT_WEATHER_SPEED").is_some();
-    if args.nn_dagger_rounds == 0 && !fit_weather_speed {
+    if args.nn_dagger_rounds == 0 && !fit_weather_speed && !fit_traffic {
         train_mlp(&mut policy, &samples, args.nn_epochs.max(1), args.nn_lr, args.seed ^ 0x51ed, true, args.nn_freeze_hidden);
     }
     let dagger_cap = args.nn_samples.min(900);
@@ -541,7 +665,7 @@ pub fn train(args: &Args) {
         eprintln!("dagger round {}/{}: +{} samples (total {})", round + 1, args.nn_dagger_rounds, new_samples.len(), samples.len() + new_samples.len());
         samples.extend(new_samples);
         let ep = (args.nn_epochs / rounds).max(6);
-        if !fit_weather_speed {
+        if !fit_weather_speed && !fit_traffic {
             train_mlp(&mut policy, &samples, ep, args.nn_lr, args.seed ^ (0x9e37 + round as u64), true, args.nn_freeze_hidden);
         }
     }
@@ -574,6 +698,9 @@ pub fn train(args: &Args) {
         policy.weather_speed_weights = w;
         eprintln!("fitted weather speed factors: rain {:.4} (n={}) snow {:.4} (n={})", 1.0 + wr, nr, 1.0 + ws, ns);
     }
+    if fit_traffic {
+        fit_traffic_branch(&mut policy, &samples, 40, 0.01);
+    }
     {
         let (mut es, mut ev) = (0.0, 0.0);
         let ncheck = samples.len().min(2000);
@@ -588,6 +715,9 @@ pub fn train(args: &Args) {
     if let Some(parent) = out.parent() { let _ = std::fs::create_dir_all(parent); }
     std::fs::write(&out, serde_json::to_string_pretty(&policy).unwrap()).expect("write neural policy");
     eprintln!("wrote {} ({} dims, {} weights, {} biases)", out.display(), policy.dims.len(), policy.weights.len(), policy.biases.len());
+    if fit_traffic {
+        return;
+    }
 
     // Evaluate the new policy on the same tracks with a fresh run (single-truck if --single).
     let results: Vec<_> = pool.install(|| wjobs.par_iter().map(|(pod, level, key, weather)| {

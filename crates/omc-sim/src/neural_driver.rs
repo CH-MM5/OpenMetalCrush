@@ -113,6 +113,17 @@ pub struct NeuralPolicy {
     pub weather_selector_biases: Vec<f64>,
     #[serde(skip)]
     pub weather_selector_latch: std::sync::Arc<std::sync::Mutex<Option<f64>>>,
+    /// Dedicated traffic-awareness branch over the 15 existing nearest-truck features:
+    /// 15 -> H tanh hidden -> 2 linear corrections added to steering/speed pre-activations.
+    /// Skipped entirely when all traffic features are zero (single-truck races).
+    #[serde(default)]
+    pub traffic_branch_hidden_weights: Vec<f64>,
+    #[serde(default)]
+    pub traffic_branch_hidden_biases: Vec<f64>,
+    #[serde(default)]
+    pub traffic_branch_out_weights: Vec<f64>,
+    #[serde(default)]
+    pub traffic_branch_out_biases: Vec<f64>,
     /// Optional gated mixture of global policies (zero-shot map-signature gate).
     #[serde(default)]
     pub ensemble: Vec<NeuralPolicy>,
@@ -146,6 +157,10 @@ impl Clone for NeuralPolicy {
             weather_selector_weights: self.weather_selector_weights.clone(),
             weather_selector_biases: self.weather_selector_biases.clone(),
             weather_selector_latch: std::sync::Arc::new(std::sync::Mutex::new(None)),
+            traffic_branch_hidden_weights: self.traffic_branch_hidden_weights.clone(),
+            traffic_branch_hidden_biases: self.traffic_branch_hidden_biases.clone(),
+            traffic_branch_out_weights: self.traffic_branch_out_weights.clone(),
+            traffic_branch_out_biases: self.traffic_branch_out_biases.clone(),
             steer_hint_scale: self.steer_hint_scale, steer_hint_bias: self.steer_hint_bias,
             speed_hint_scale: self.speed_hint_scale, speed_hint_bias: self.speed_hint_bias,
             attn_weights: self.attn_weights.clone(), attn_bias: self.attn_bias,
@@ -191,7 +206,7 @@ impl NeuralPolicy {
                 biases.push(0.0);
             }
         }
-        NeuralPolicy { dims, weights, biases, steer_slew: default_steer_slew(), yaw_damp: 0.0, speed_gain: default_speed_gain(), speed_scale: 1.0, hint_arc_offset: 0.0, steer_scale: 1.0, traffic_features: false, drivability_features: false, weather_features: false, weather_speed_weights: Vec::new(), weather_selector_candidates: Vec::new(), weather_selector_hidden_weights: Vec::new(), weather_selector_hidden_biases: Vec::new(), weather_selector_weights: Vec::new(), weather_selector_biases: Vec::new(), weather_selector_latch: std::sync::Arc::new(std::sync::Mutex::new(None)), ensemble: Vec::new(), gate_indices: Vec::new(), gate_weights: Vec::new(), gate_biases: Vec::new(), gate_latch: std::sync::Arc::new(std::sync::Mutex::new(None)), steer_hint_scale: 1.0, steer_hint_bias: 0.0, speed_hint_scale: 1.0, speed_hint_bias: 0.0, attn_weights: Vec::new(), attn_bias: 0.0, setup_weights: Vec::new(), setup_biases: Vec::new(), setup_hidden_weights: Vec::new(), setup_hidden_biases: Vec::new(), pace_weights: Vec::new(), pace_biases: Vec::new(), pace_hidden_weights: Vec::new(), pace_hidden_biases: Vec::new(), pace_candidates: Vec::new(), line_weights: Vec::new(), line_biases: Vec::new(), line_hidden_weights: Vec::new(), line_hidden_biases: Vec::new(), line_candidates: Vec::new(), line_fixed: None, pace_latch: std::sync::Arc::new(std::sync::Mutex::new(None)), pace_fixed: None }
+        NeuralPolicy { dims, weights, biases, steer_slew: default_steer_slew(), yaw_damp: 0.0, speed_gain: default_speed_gain(), speed_scale: 1.0, hint_arc_offset: 0.0, steer_scale: 1.0, traffic_features: false, drivability_features: false, weather_features: false, weather_speed_weights: Vec::new(), weather_selector_candidates: Vec::new(), weather_selector_hidden_weights: Vec::new(), weather_selector_hidden_biases: Vec::new(), weather_selector_weights: Vec::new(), weather_selector_biases: Vec::new(), weather_selector_latch: std::sync::Arc::new(std::sync::Mutex::new(None)), traffic_branch_hidden_weights: Vec::new(), traffic_branch_hidden_biases: Vec::new(), traffic_branch_out_weights: Vec::new(), traffic_branch_out_biases: Vec::new(), ensemble: Vec::new(), gate_indices: Vec::new(), gate_weights: Vec::new(), gate_biases: Vec::new(), gate_latch: std::sync::Arc::new(std::sync::Mutex::new(None)), steer_hint_scale: 1.0, steer_hint_bias: 0.0, speed_hint_scale: 1.0, speed_hint_bias: 0.0, attn_weights: Vec::new(), attn_bias: 0.0, setup_weights: Vec::new(), setup_biases: Vec::new(), setup_hidden_weights: Vec::new(), setup_hidden_biases: Vec::new(), pace_weights: Vec::new(), pace_biases: Vec::new(), pace_hidden_weights: Vec::new(), pace_hidden_biases: Vec::new(), pace_candidates: Vec::new(), line_weights: Vec::new(), line_biases: Vec::new(), line_hidden_weights: Vec::new(), line_hidden_biases: Vec::new(), line_candidates: Vec::new(), line_fixed: None, pace_latch: std::sync::Arc::new(std::sync::Mutex::new(None)), pace_fixed: None }
     }
 
     pub fn input_dim(&self) -> usize {
@@ -654,11 +669,43 @@ impl NeuralPolicy {
             return self.ensemble[self.choose_expert(input)].controls_for(input);
         }
         let out = self.forward(input);
+        let mut steer_pre = out[0];
+        let mut speed_pre = out[1];
+        let h = self.traffic_branch_hidden_biases.len();
+        if h > 0 && h <= 64
+            && self.traffic_branch_hidden_weights.len() == h * 15
+            && self.traffic_branch_out_weights.len() == 2 * h
+            && self.traffic_branch_out_biases.len() == 2
+            && input.len() >= 790
+        {
+            let mut has_traffic = false;
+            for i in 0..15 { if input[775 + i] != 0.0 { has_traffic = true; break; } }
+            if has_traffic {
+                let mut hidden = [0.0f64; 64];
+                for j in 0..h {
+                    let base = j * 15;
+                    let mut z = self.traffic_branch_hidden_biases[j];
+                    for i in 0..15 { z += self.traffic_branch_hidden_weights[base + i] * input[775 + i]; }
+                    hidden[j] = z.tanh();
+                }
+                let o0 = self.traffic_branch_out_biases[0];
+                let o1 = self.traffic_branch_out_biases[1];
+                let mut ds = o0;
+                let mut dv = o1;
+                for j in 0..h {
+                    let hv = hidden[j];
+                    ds += self.traffic_branch_out_weights[j] * hv;
+                    dv += self.traffic_branch_out_weights[h + j] * hv;
+                }
+                steer_pre += ds;
+                speed_pre += dv;
+            }
+        }
         let (base_steer, base_speed) = Self::base_hints(input);
         let hs = base_steer * self.steer_hint_scale + self.steer_hint_bias;
         let pace = self.pace_boost(input);
         let hv = base_speed * self.speed_hint_scale + self.speed_hint_bias + pace;
-        let steer = ((hs + out[0].tanh()) * self.steer_scale * NEURAL_STEER_LIMIT).clamp(-NEURAL_STEER_LIMIT, NEURAL_STEER_LIMIT);
+        let steer = ((hs + steer_pre.tanh()) * self.steer_scale * NEURAL_STEER_LIMIT).clamp(-NEURAL_STEER_LIMIT, NEURAL_STEER_LIMIT);
         let mut speed_scale = self.speed_scale;
         if self.weather_speed_weights.len() >= 16 {
             let mut acc = 0.0;
@@ -674,7 +721,7 @@ impl NeuralPolicy {
                 if let Some(f) = self.weather_selected_factor(input, rain, snow) { speed_scale *= f; }
             }
         }
-        let speed = ((hv + out[1]) * 150.0 * speed_scale).clamp(0.0, 187.5);
+        let speed = ((hv + speed_pre) * 150.0 * speed_scale).clamp(0.0, 187.5);
         (steer, speed)
     }
 
