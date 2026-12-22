@@ -4620,11 +4620,12 @@ impl Session {
         let ground_h = w.ap_height(wrap_coord(px), wrap_coord(pz));
         let wheels = s.tires.iter().filter(|t| t.on_ground).count() as f64;
         let mph = hypot2(s.bvel[0], s.bvel[2]) / 100.0;
+        // Per-lap progress: keep each lap in the 0..1 range the neural policy was trained on instead of
+        // feeding lap-index-dependent values on multi-lap races.
         let progress = self.race.as_ref().map_or(0.0, |r| {
             let rt = &r.trucks[i];
-            let n_cp = r.checkpoints.len().max(1) as f64;
-            let laps = r.laps.max(1) as f64;
-            (rt.passed as f64 / (n_cp * laps)).clamp(0.0, 1.0)
+            let n_cp = r.checkpoints.len().max(1);
+            ((rt.passed % n_cp) as f64 / n_cp as f64).clamp(0.0, 1.0)
         });
         let clock = self.race.as_ref().map_or(0.0, |r| r.clock);
         f.extend_from_slice(&[
