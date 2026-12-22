@@ -1495,7 +1495,10 @@ impl Renderer {
             }
             let (surface, adapter) = found.or(software).ok_or(RenderError::NoAdapter(why))?;
             // The pass times, and the indirect draws' first instance that Skip hidden scenery's bundles take (occlusion.rs).
-            let mut features = adapter.features() & (wgpu::Features::TIMESTAMP_QUERY | wgpu::Features::INDIRECT_FIRST_INSTANCE);
+            let mut features = adapter.features()
+                & (wgpu::Features::TIMESTAMP_QUERY
+                    | wgpu::Features::INDIRECT_FIRST_INSTANCE
+                    | wgpu::Features::TEXTURE_ADAPTER_SPECIFIC_FORMAT_FEATURES);
             // The saved shader cache, where the backend has one (pipeline_cache.rs).
             let cached = options.pipeline_cache.filter(|_| crate::pipeline_cache::supported(&adapter));
             if cached.is_some() {
@@ -1552,7 +1555,10 @@ impl Renderer {
                 }
             }
             let (surface, adapter) = found.or(software).ok_or(RenderError::NoAdapter(why))?;
-            let mut features = adapter.features() & (wgpu::Features::TIMESTAMP_QUERY | wgpu::Features::INDIRECT_FIRST_INSTANCE);
+            let mut features = adapter.features()
+                & (wgpu::Features::TIMESTAMP_QUERY
+                    | wgpu::Features::INDIRECT_FIRST_INSTANCE
+                    | wgpu::Features::TEXTURE_ADAPTER_SPECIFIC_FORMAT_FEATURES);
             let cached = options.pipeline_cache.filter(|_| crate::pipeline_cache::supported(&adapter));
             if cached.is_some() {
                 features |= wgpu::Features::PIPELINE_CACHE;
