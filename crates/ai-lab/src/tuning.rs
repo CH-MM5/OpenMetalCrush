@@ -3,8 +3,8 @@
 //! around the best genome, guided by where the truck lost time or needed rescue.
 
 use crate::{
-    build_template, load_profiles, result_from_sim, selected_jobs, simulate, summarize, write_history, Args, Profiles, RunMeta,
-    SimResult, TrackResult, TrackTemplate, Tuning,
+    build_template, fnv, load_profiles, result_from_sim, selected_jobs, simulate, simulate_perturbed, summarize, write_history, Args,
+    Perturb, Profiles, RunMeta, SimResult, TrackResult, TrackTemplate, Tuning,
 };
 use rayon::prelude::*;
 use std::path::PathBuf;
@@ -172,17 +172,26 @@ fn mutant(rng: &mut Rng, base: &Tuning, segments: usize, seg_time: &[f64], seg_b
     t
 }
 
-fn fitness(sr: &SimResult, target: usize, max_seconds: f64) -> f64 {
-    let t = &sr.stats[target];
-    if t.finished {
-        let others = sr.stats.iter().filter(|x| x.finished).count() as f64 / sr.n as f64;
-        return 1_000_000.0 + t.avg_mph.max(0.0) * 100.0 + others * 3000.0;
+fn fitness(sr: &SimResult, _target: usize, max_seconds: f64) -> f64 {
+    let n = sr.n.max(1) as f64;
+    let finished = sr.stats.iter().filter(|t| t.finished).count();
+    let fin_frac = finished as f64 / n;
+    let all_fin = finished == sr.stats.len() && sr.stats.iter().all(|t| t.finished);
+    let mean_prog = sr.progress.iter().sum::<f64>() / n;
+    let mean_final = sr.final_progress.iter().sum::<f64>() / n;
+    let fin_mph: Vec<f64> = sr.stats.iter().filter(|t| t.finished).map(|t| t.avg_mph.max(0.0)).collect();
+    let mean_mph = if fin_mph.is_empty() { 0.0 } else { fin_mph.iter().sum::<f64>() / fin_mph.len() as f64 };
+    let min_mph = fin_mph.iter().copied().reduce(f64::min).unwrap_or(0.0);
+    let field_time = sr.stats.iter().filter(|t| t.finished && t.race_time > 0.0).map(|t| t.race_time).fold(0.0_f64, f64::max);
+    let bad: f64 = sr.stats.iter().map(|t| {
+        t.missed_events as f64 * 35.0 + t.heli_events as f64 * 70.0 + t.stuck_s * 0.8 + t.air_s * 0.03
+    }).sum();
+    if all_fin {
+        2_000_000.0 + mean_mph * 100.0 + min_mph * 50.0 + mean_prog * 1000.0 - bad - field_time.min(max_seconds) * 0.02
+    } else {
+        // Completion of every truck dominates; partial field progress ranks the rest.
+        500_000.0 * fin_frac + 200_000.0 * mean_prog + 100_000.0 * mean_final + mean_mph * 100.0 + min_mph.min(30.0) * 30.0 - bad
     }
-    let prog = sr.progress.get(target).copied().unwrap_or(0.0);
-    let fin = sr.final_progress.get(target).copied().unwrap_or(0.0);
-    let bad = t.missed_events as f64 * 50.0 + t.heli_events as f64 * 90.0 + t.stuck_s * 1.0 + t.air_s * 0.05;
-    let speed_hint = t.top_mph.max(0.0) * 0.3;
-    prog * 10000.0 + fin * 1500.0 + speed_hint - bad - sr.clock.min(max_seconds) * 0.02
 }
 
 struct Candidate {
@@ -195,13 +204,15 @@ fn evaluate_batch(tmpl: &TrackTemplate, args: &Args, cands: &[Tuning], max_secon
     let target = 0usize;
     cands
         .par_iter()
-        .map(|tune| {
+        .enumerate()
+        .map(|(ci, tune)| {
             let mut init = tmpl.init.clone();
             crate::apply_tuning(&mut init, tune);
             if args.single && init.trucks.len() > 1 {
                 init.trucks.truncate(1);
             }
-            let res = simulate(init, max_seconds, stop_after).unwrap_or_else(|_| SimResult {
+            let perturb = Perturb::for_track(args, &tmpl.track, ci as u64 + 1);
+            let res = simulate_perturbed(init, max_seconds, stop_after, perturb).unwrap_or_else(|_| SimResult {
                 stats: vec![crate::TruckRun::default()],
                 course_ft: tmpl.course_ft,
                 steps: 0,
@@ -220,20 +231,11 @@ fn evaluate_batch(tmpl: &TrackTemplate, args: &Args, cands: &[Tuning], max_secon
 }
 
 fn describe(c: &Candidate) -> String {
-    let t = c.res.stats.first();
-    match t {
-        Some(t) if t.finished => format!("FINISHED {:.1} mph in {:.1}s (fit {:.0})", t.avg_mph, t.race_time, c.fitness),
-        Some(t) => format!(
-            "progress {:.0}% best-cp {} miss {} heli {} stuck {:.0}s (fit {:.0})",
-            c.res.progress.first().copied().unwrap_or(0.0) * 100.0,
-            t.final_checkpoint,
-            t.missed_events,
-            t.heli_events,
-            t.stuck_s,
-            c.fitness
-        ),
-        None => format!("no run (fit {:.0})", c.fitness),
-    }
+    let fin = c.res.stats.iter().filter(|t| t.finished).count();
+    let n = c.res.stats.len().max(1);
+    let mph = if fin > 0 { c.res.stats.iter().filter(|t| t.finished).map(|t| t.avg_mph).sum::<f64>() / fin as f64 } else { 0.0 };
+    let prog = c.res.progress.iter().sum::<f64>() / n as f64;
+    format!("{}/{} finished mean {:.1} mph progress {:.0}% (fit {:.0})", fin, n, mph, prog * 100.0, c.fitness)
 }
 
 pub fn tune(args: &Args) {
@@ -335,7 +337,7 @@ pub fn tune(args: &Args) {
                                 init.trucks.truncate(1);
                             }
                             let t0 = std::time::Instant::now();
-                            let sim = simulate(init, args.max_seconds, None);
+                            let sim = simulate_perturbed(init, args.max_seconds, None, Perturb::for_track(args, &key, 0));
                             let ms = t0.elapsed().as_secs_f64() * 1000.0;
                             result_from_sim(&t, &tuning, args, sim, ms)
                         }

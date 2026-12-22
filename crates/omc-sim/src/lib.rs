@@ -42,6 +42,7 @@ pub mod init;
 pub mod loading_bar;
 pub mod miss_hold;
 pub mod mesh_ground;
+pub mod neural_driver;
 pub mod obstacle_avoid;
 pub mod racer_recovery;
 pub mod rumble_ai;

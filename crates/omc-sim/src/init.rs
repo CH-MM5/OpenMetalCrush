@@ -638,6 +638,16 @@ pub struct SessionInit {
     /// ai-lab tuning over the computer drivers (None: the game's own figures).
     #[serde(default)]
     pub ai_tuning: Option<crate::cpu_pace::AiTuning>,
+    /// ai-lab neural-network computer driver (None: the game's own drivers).
+    #[serde(default)]
+    pub ai_neural: Option<crate::neural_driver::NeuralPolicy>,
+    /// Per-truck neural driver mask; None or a missing entry means enabled. Trucks disabled here use
+    /// the normal game/ai-tuning driver.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ai_neural_mask: Option<Vec<bool>>,
+    /// During neural DAgger collection, also compute the standard OMC teacher controls at each state.
+    #[serde(default)]
+    pub ai_neural_teacher: bool,
     #[serde(default)]
     pub trucks: Vec<TruckInit>,
     #[serde(default)]

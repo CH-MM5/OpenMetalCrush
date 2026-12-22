@@ -19,6 +19,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+mod neural;
 mod report;
 mod tuning;
 
@@ -52,6 +53,25 @@ pub struct Args {
     pub tire_cut: Option<i32>,
     pub suspension: Option<i32>,
     pub transfer: Option<i32>,
+    pub nn: Option<PathBuf>,
+    pub nn_out: Option<PathBuf>,
+    pub nn_epochs: usize,
+    pub nn_hidden: Vec<usize>,
+    pub nn_every: u64,
+    pub nn_samples: usize,
+    pub nn_dagger_rounds: usize,
+    pub perturb: f64,
+    pub nn_per_track: bool,
+    pub nn_candidates: usize,
+    pub nn_focus: Option<String>,
+    pub nn_focus_weight: usize,
+    pub nn_speed_target_scale: f64,
+    pub nn_policy_teacher: Option<PathBuf>,
+    pub nn_lr: f64,
+    pub nn_freeze_hidden: bool,
+    pub nn_attn: bool,
+    pub n_trucks: usize,
+    pub nn_mask: Option<String>,
 }
 
 impl Default for Args {
@@ -82,6 +102,25 @@ impl Default for Args {
             tire_cut: None,
             suspension: None,
             transfer: None,
+            nn: None,
+            nn_out: None,
+            nn_epochs: 12,
+            nn_hidden: vec![64, 48],
+            nn_every: 6,
+            nn_samples: 5000,
+            nn_dagger_rounds: 2,
+            perturb: 0.0,
+            nn_per_track: false,
+            nn_candidates: 3,
+            nn_focus: None,
+            nn_focus_weight: 5,
+            nn_speed_target_scale: 1.0,
+            nn_policy_teacher: None,
+            nn_lr: 0.003,
+            nn_freeze_hidden: false,
+            nn_attn: false,
+            n_trucks: 0,
+            nn_mask: None,
         }
     }
 }
@@ -127,6 +166,25 @@ fn parse_args() -> Args {
             "--tire-cut" => a.tire_cut = Some(val("--tire-cut").parse().expect("tire cut")),
             "--suspension" => a.suspension = Some(val("--suspension").parse().expect("suspension")),
             "--transfer" => a.transfer = Some(val("--transfer").parse().expect("transfer")),
+            "--nn" => a.nn = Some(PathBuf::from(val("--nn"))),
+            "--nn-out" => a.nn_out = Some(PathBuf::from(val("--nn-out"))),
+            "--nn-epochs" => a.nn_epochs = val("--nn-epochs").parse().expect("nn epochs"),
+            "--nn-hidden" => a.nn_hidden = val("--nn-hidden").split(',').filter_map(|x| x.trim().parse().ok()).collect(),
+            "--nn-every" => a.nn_every = val("--nn-every").parse().expect("nn every"),
+            "--nn-samples" => a.nn_samples = val("--nn-samples").parse().expect("nn samples"),
+            "--nn-dagger-rounds" => a.nn_dagger_rounds = val("--nn-dagger-rounds").parse().expect("nn dagger rounds"),
+            "--perturb" => a.perturb = val("--perturb").parse().expect("perturb scale"),
+            "--nn-per-track" => a.nn_per_track = true,
+            "--nn-candidates" => a.nn_candidates = val("--nn-candidates").parse().expect("nn candidates"),
+            "--nn-focus" => a.nn_focus = Some(val("--nn-focus")),
+            "--nn-focus-weight" => a.nn_focus_weight = val("--nn-focus-weight").parse().expect("nn focus weight"),
+            "--nn-speed-target-scale" => a.nn_speed_target_scale = val("--nn-speed-target-scale").parse().expect("nn speed target scale"),
+            "--nn-policy-teacher" => a.nn_policy_teacher = Some(PathBuf::from(val("--nn-policy-teacher"))),
+            "--nn-lr" => a.nn_lr = val("--nn-lr").parse().expect("nn lr"),
+            "--nn-freeze-hidden" => a.nn_freeze_hidden = true,
+            "--nn-attn" => a.nn_attn = true,
+            "--trucks" => a.n_trucks = val("--trucks").parse().expect("trucks"),
+            "--nn-mask" => a.nn_mask = Some(val("--nn-mask")),
             "--single" => a.single = true,
             other => panic!("unknown option {other}"),
         }
@@ -139,6 +197,31 @@ pub type Tuning = omc_sim::cpu_pace::AiTuning;
 /// Put a tuning into a session init.
 pub fn apply_tuning(init: &mut SessionInit, t: &Tuning) {
     init.ai_tuning = Some(t.clone());
+}
+
+/// Load a neural driver policy JSON, if `--nn` names one.
+pub fn neural_policy(args: &Args) -> Option<omc_sim::neural_driver::NeuralPolicy> {
+    let path = args.nn.as_ref()?;
+    let text = std::fs::read_to_string(path).ok()?;
+    let p: omc_sim::neural_driver::NeuralPolicy = serde_json::from_str(&text).ok()?;
+    p.valid().then_some(p)
+}
+
+/// Load the neural policy for a track: either a single policy file or a per-track map under `policies`.
+pub fn neural_policy_for(args: &Args, key: &str) -> Option<omc_sim::neural_driver::NeuralPolicy> {
+    let path = args.nn.as_ref()?;
+    let text = std::fs::read_to_string(path).ok()?;
+    let value: serde_json::Value = serde_json::from_str(&text).ok()?;
+    if let Some(map) = value.get("policies").and_then(|v| v.as_object()) {
+        let p = map.get(key).or_else(|| {
+            let base = key.rsplit('/').next().unwrap_or(key);
+            map.iter().find(|(k, _)| k.rsplit('/').next().is_some_and(|b| b.eq_ignore_ascii_case(base))).map(|(_, v)| v)
+        })?;
+        let pol: omc_sim::neural_driver::NeuralPolicy = serde_json::from_value(p.clone()).ok()?;
+        return pol.valid().then_some(pol);
+    }
+    let p: omc_sim::neural_driver::NeuralPolicy = serde_json::from_value(value).ok()?;
+    p.valid().then_some(p)
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, Default)]
@@ -284,6 +367,15 @@ pub struct RunFile {
     pub finished: usize,
     #[serde(default)]
     pub all_finished_avg: f64,
+    /// Tracks where every truck in the field finished.
+    #[serde(default)]
+    pub all_trucks_finished: usize,
+    /// Total trucks finished divided by total trucks started, across all tracks.
+    #[serde(default)]
+    pub truck_completion_rate: f64,
+    /// Mean finish speed over every finishing truck (not just truck 0).
+    #[serde(default)]
+    pub truck_mean_mph: f64,
 }
 
 pub fn course_length_ft(course: &[openphotex_sim::mtm2::CourseSegment]) -> f64 {
@@ -384,9 +476,106 @@ pub struct SimResult {
     pub seg_bad: Vec<f64>,
 }
 
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+pub struct NeuralSample {
+    pub x: Vec<f64>,
+    /// Normalized target controls: steer / 0.45, target speed / 150 ft/s.
+    pub y: [f64; 2],
+}
+
+impl NeuralSample {
+    pub fn features(&self) -> &[f64] { &self.x }
+}
+
+struct Collector<'a> {
+    samples: &'a mut Vec<NeuralSample>,
+    every: u64,
+    max: usize,
+    teacher: bool,
+    label_policy: Option<&'a omc_sim::neural_driver::NeuralPolicy>,
+}
+
+/// Deterministic small RNG for perturbation runs.
+#[derive(Clone, Copy)]
+pub struct SmallRng(pub u64);
+impl SmallRng {
+    pub fn next(&mut self) -> f64 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        (self.0 >> 11) as f64 / (1u64 << 53) as f64
+    }
+    pub fn range(&mut self, lo: f64, hi: f64) -> f64 { lo + (hi - lo) * self.next() }
+}
+
+pub fn fnv(s: &str) -> u64 {
+    let mut h = 1469598103934665603u64;
+    for b in s.as_bytes() { h ^= *b as u64; h = h.wrapping_mul(1099511628211); }
+    h
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct Perturb {
+    pub scale: f64,
+    pub seed: u64,
+    pub every: u64,
+}
+
+impl Perturb {
+    pub fn for_track(args: &Args, key: &str, extra: u64) -> Option<Perturb> {
+        (args.perturb > 0.0).then(|| Perturb {
+            scale: args.perturb,
+            seed: (args.seed ^ fnv(key) ^ extra.wrapping_mul(0x9e3779b97f4a7c15)).max(1),
+            every: 300,
+        })
+    }
+}
+
+fn perturb_init(init: &mut SessionInit, p: Perturb) {
+    let mut rng = SmallRng(p.seed ^ 0xa5a5a5a5);
+    for t in init.trucks.iter_mut() {
+        let h = t.start.heading.unwrap_or(0.0);
+        let lateral = rng.range(-1.0, 1.0) * 3.0 * p.scale;
+        let forward = rng.range(-1.0, 1.0) * 3.0 * p.scale;
+        t.start.pos[0] += h.sin() * forward + h.cos() * lateral;
+        t.start.pos[2] += h.cos() * forward - h.sin() * lateral;
+        t.start.heading = Some(h + rng.range(-1.0, 1.0) * 0.10 * p.scale);
+    }
+}
+
 /// Run one built session to finish or timeout, collecting per-truck telemetry.
 pub fn simulate(init: SessionInit, max_seconds: f64, stop_after: Option<f64>) -> Result<SimResult, String> {
+    simulate_inner(init, max_seconds, stop_after, None, None)
+}
+
+pub fn simulate_perturbed(init: SessionInit, max_seconds: f64, stop_after: Option<f64>, perturb: Option<Perturb>) -> Result<SimResult, String> {
+    simulate_inner(init, max_seconds, stop_after, None, perturb)
+}
+
+/// Run a session with the standard drivers while recording (features, controls) pairs for neural imitation.
+pub fn simulate_collect(init: SessionInit, max_seconds: f64, every: u64, max: usize, perturb: Option<Perturb>) -> Result<(SimResult, Vec<NeuralSample>), String> {
+    let teacher = init.ai_neural_teacher;
+    let mut samples = Vec::new();
+    let res = simulate_inner(init, max_seconds, None, Some(Collector { samples: &mut samples, every: every.max(1), max, teacher, label_policy: None }), perturb)?;
+    Ok((res, samples))
+}
+
+/// Collect (state, label-policy action) pairs while the session's own policy drives (or the label policy drives).
+pub fn simulate_collect_policy(init: SessionInit, max_seconds: f64, every: u64, max: usize, perturb: Option<Perturb>, label_policy: &omc_sim::neural_driver::NeuralPolicy) -> Result<(SimResult, Vec<NeuralSample>), String> {
+    let mut samples = Vec::new();
+    let res = simulate_inner(init, max_seconds, None, Some(Collector { samples: &mut samples, every: every.max(1), max, teacher: false, label_policy: Some(label_policy) }), perturb)?;
+    Ok((res, samples))
+}
+
+fn simulate_inner(mut init: SessionInit, max_seconds: f64, stop_after: Option<f64>, mut collect: Option<Collector<'_>>, perturb: Option<Perturb>) -> Result<SimResult, String> {
+    if let Some(p) = perturb { perturb_init(&mut init, p); }
     let mut s = Session::new(init).map_err(|e| format!("session: {e}"))?;
+    let mut prng = SmallRng(perturb.map_or(1, |p| p.seed ^ 0x5eed5eed));
+    if let Some(p) = perturb {
+        for t in s.trucks.iter_mut() {
+            t.state.bvel[2] += prng.range(-1.0, 1.0) * 12.0 * p.scale;
+        }
+    }
     let n = s.trucks.len();
     let course_ft = course_length_ft(&s.world.course);
     let nseg = s.world.course.len();
@@ -405,10 +594,49 @@ pub fn simulate(init: SessionInit, max_seconds: f64, stop_after: Option<f64>) ->
     let mut sim_ms = 0.0;
     let mut clock = 0.0f64;
     loop {
+        let mut pending: Vec<Option<Vec<f64>>> = Vec::new();
+        if let Some(col) = collect.as_mut() {
+            if col.samples.len() < col.max {
+                if let Some(v) = s.race_view() {
+                    if v.started && (v.clock <= 0.5 || steps % col.every == 0) {
+                        pending.reserve(n);
+                        for i in 0..n {
+                            let vt = &v.trucks[i];
+                            let t = &s.trucks[i];
+                            if !vt.finished && !vt.out_of_race && t.autopilot && t.state.heli_timer <= 0.0 && !t.in_flight() {
+                                s.refresh_neural_obstacles(i);
+                                pending.push(Some(s.neural_features(i)));
+                            } else {
+                                pending.push(None);
+                            }
+                        }
+                    }
+                }
+            }
+        }
         let t0 = std::time::Instant::now();
         s.step(&mut input);
         sim_ms += t0.elapsed().as_secs_f64() * 1000.0;
         steps += 1;
+        if let Some(col) = collect.as_mut() {
+            for (i, feats) in pending.into_iter().enumerate() {
+                let Some(x) = feats else { continue };
+                if col.samples.len() >= col.max { break; }
+                if s.trucks[i].state.heli_timer > 0.0 || s.trucks[i].in_flight() { continue; }
+                if col.teacher && !s.neural_teacher_labeled(i) { continue; }
+                let y = if let Some(lp) = col.label_policy {
+                    let src = s.last_neural_features(i).unwrap_or(&x);
+                    let (st, sp) = lp.controls_for(src);
+                    let (_, yaw_damp, _) = lp.active_actuator(src);
+                    let rate = src.get(3).copied().unwrap_or(0.0) * 4.0;
+                    let st_eff = (st - yaw_damp * rate).clamp(-omc_sim::neural_driver::NEURAL_STEER_LIMIT, omc_sim::neural_driver::NEURAL_STEER_LIMIT);
+                    [(st_eff / omc_sim::neural_driver::NEURAL_STEER_LIMIT).clamp(-1.5, 1.5), (sp / 150.0).clamp(0.0, 1.25)]
+                } else {
+                    s.neural_training_target(i)
+                };
+                col.samples.push(NeuralSample { x, y });
+            }
+        }
         let Some(view) = s.race_view() else { break };
         clock = view.clock;
         if view.started {
@@ -472,6 +700,15 @@ pub fn simulate(init: SessionInit, max_seconds: f64, stop_after: Option<f64>) ->
                 }
                 if i == 0 && t.state.ap.segment < nseg {
                     seg_time[t.state.ap.segment] += dt;
+                }
+            }
+        }
+        if let Some(p) = perturb {
+            if view.started && steps % p.every == 0 {
+                for (i, t) in s.trucks.iter_mut().enumerate() {
+                    if view.trucks.get(i).is_some_and(|v| v.finished || v.out_of_race) { continue; }
+                    t.state.bvel[0] += prng.range(-1.0, 1.0) * 5.0 * p.scale;
+                    t.state.rates[2] += prng.range(-1.0, 1.0) * 0.18 * p.scale;
                 }
             }
         }
@@ -619,11 +856,57 @@ fn run_track(args: &Args, pod: &Path, level: &str, profiles: &Profiles) -> Track
     let tuning = profiles.profiles.get(&tmpl.track).cloned().unwrap_or_else(|| args.tune.clone());
     let mut init = tmpl.init.clone();
     apply_tuning(&mut init, &tuning);
+    let mut policy = neural_policy_for(args, &tmpl.track);
+    if let Some(pol) = policy.as_mut() {
+        if pol.has_setup_selector() || pol.has_pace_selector() || pol.has_line_selector() {
+            let mut probe_init = init.clone();
+            if args.single && probe_init.trucks.len() > 1 { probe_init.trucks.truncate(1); }
+            if let Ok(probe) = omc_sim::session::Session::new(probe_init) {
+                let feats = probe.neural_features(0);
+                let dbg = std::env::var_os("NN_DEBUG_PROBE").is_some();
+                if pol.has_setup_selector() && args.tire_cut.is_none() && args.suspension.is_none() && args.transfer.is_none() {
+                    if let Some((transfer, tire_cut, suspension)) = pol.setup_choice(&feats) {
+                        if dbg { eprintln!("NNPROBE {} setup {} {} {}", key, transfer, tire_cut, suspension); }
+                        let setup: omc_sim::init::TruckSetupInit = serde_json::from_value(serde_json::json!({
+                            "transferSetting": transfer, "tireCut": tire_cut, "suspension": suspension
+                        })).expect("setup");
+                        for t in init.trucks.iter_mut() { t.setup = Some(setup.clone()); }
+                    }
+                }
+                if pol.has_pace_selector() {
+                    if let Some(b) = pol.pace_choice(&feats) {
+                        if dbg { eprintln!("NNPROBE {} pace {}", key, b); }
+                        pol.pace_fixed = Some(b);
+                    }
+                }
+                if pol.has_line_selector() {
+                    if let Some(b) = pol.line_choice(&feats) {
+                        if dbg { eprintln!("NNPROBE {} line {}", key, b); }
+                        pol.line_fixed = Some(b);
+                    }
+                }
+            }
+        }
+    }
+    init.ai_neural = policy;
     if args.single && init.trucks.len() > 1 {
         init.trucks.truncate(1);
     }
+    if args.n_trucks > 0 && init.trucks.len() > args.n_trucks {
+        init.trucks.truncate(args.n_trucks);
+    }
+    if let Some(mode) = args.nn_mask.as_deref() {
+        let n = init.trucks.len();
+        let mask: Vec<bool> = (0..n).map(|i| match mode {
+            "player" => i == 0,
+            "cpu" => i != 0,
+            "both" => true,
+            _ => true,
+        }).collect();
+        init.ai_neural_mask = Some(mask);
+    }
     let t_sim = std::time::Instant::now();
-    let sim = simulate(init, args.max_seconds, None);
+    let sim = simulate_perturbed(init, args.max_seconds, None, Perturb::for_track(args, &tmpl.track, 0));
     let wall_ms = t_sim.elapsed().as_secs_f64() * 1000.0;
     result_from_sim(&tmpl, &tuning, args, sim, wall_ms)
 }
@@ -647,6 +930,10 @@ pub fn summarize(meta: RunMeta, results: Vec<TrackResult>) -> RunFile {
     let n = results.len();
     let fin = results.iter().filter(|r| r.status == "finished").count();
     let all_frac = mean(&results.iter().map(|r| if r.trucks > 0 { r.finished_count as f64 / r.trucks as f64 } else { 0.0 }).collect::<Vec<_>>());
+    let all_trucks_finished = results.iter().filter(|r| r.trucks > 0 && r.finished_count == r.trucks).count();
+    let total_trucks: usize = results.iter().map(|r| r.trucks).sum();
+    let total_finished: usize = results.iter().map(|r| r.finished_count).sum();
+    let truck_mph: Vec<f64> = results.iter().flat_map(|r| r.all.iter()).filter(|t| t.finished && t.avg_mph > 0.0).map(|t| t.avg_mph).collect();
     RunFile {
         meta,
         completion_rate: if n > 0 { fin as f64 / n as f64 } else { 0.0 },
@@ -655,6 +942,9 @@ pub fn summarize(meta: RunMeta, results: Vec<TrackResult>) -> RunFile {
         finished: fin,
         results,
         all_finished_avg: all_frac,
+        all_trucks_finished,
+        truck_completion_rate: if total_trucks > 0 { total_finished as f64 / total_trucks as f64 } else { 0.0 },
+        truck_mean_mph: mean(&truck_mph),
     }
 }
 
@@ -715,6 +1005,7 @@ fn open_session(args: &Args, pod: &Path, level: &str) -> Result<(Session, f64), 
         .unwrap_or_else(|| args.tune.clone());
     let mut init = tmpl.init;
     apply_tuning(&mut init, &tuning);
+    init.ai_neural = neural_policy_for(args, &tmpl.track);
     if args.single && init.trucks.len() > 1 {
         init.trucks.truncate(1);
     }
@@ -806,6 +1097,7 @@ fn export_track(args: &Args) {
         .unwrap_or_else(|| args.tune.clone());
     let mut init = tmpl.init.clone();
     apply_tuning(&mut init, &tuning);
+    init.ai_neural = neural_policy_for(args, &tmpl.track);
     if args.single && init.trucks.len() > 1 {
         init.trucks.truncate(1);
     }
@@ -1023,6 +1315,22 @@ fn main() {
                 }
             }
         }
+        "signatures" => {
+            let jobs = selected_jobs(&args);
+            let mut out = serde_json::Map::new();
+            for (pod, level, key) in jobs {
+                if let Ok(tmpl) = build_template(&args, &pod, &level) {
+                    let mut init = tmpl.init.clone();
+                    if args.single && init.trucks.len() > 1 { init.trucks.truncate(1); }
+                    if let Ok(s) = omc_sim::session::Session::new(init) {
+                        let feats = s.neural_features(0);
+                        let sig = if feats.len() >= 32 { feats[feats.len()-32..].to_vec() } else { vec![0.0; 32] };
+                        out.insert(key.clone(), serde_json::json!(sig));
+                    }
+                }
+            }
+            println!("{}", serde_json::to_string(&out).unwrap());
+        }
         "run" => {
             let profiles = args.profiles.as_ref().map(|p| load_profiles(p)).unwrap_or_default();
             let jobs = selected_jobs(&args);
@@ -1068,8 +1376,9 @@ fn main() {
             std::fs::write(&args.out, serde_json::to_string_pretty(&out).unwrap()).expect("write results");
             write_history(args.history.as_deref(), &out);
             eprintln!(
-                "completion {}/{} ({:.1}%)  mean {:.1} mph  median {:.1} mph  all-trucks {:.1}%",
-                out.finished, out.results.len(), out.completion_rate * 100.0, out.mean_mph, out.median_mph, out.all_finished_avg * 100.0
+                "completion {}/{} ({:.1}%)  mean {:.1} mph  median {:.1} mph  all-trucks {:.1}%  all-truck-tracks {}/{}  trucks {:.1}%  truck-mean {:.1} mph",
+                out.finished, out.results.len(), out.completion_rate * 100.0, out.mean_mph, out.median_mph, out.all_finished_avg * 100.0,
+                out.all_trucks_finished, out.results.len(), out.truck_completion_rate * 100.0, out.truck_mean_mph
             );
             if let Some(rep) = &args.report {
                 report::write_report(&out, rep, args.history.as_deref());
@@ -1084,6 +1393,7 @@ fn main() {
             eprintln!("report: {}", rep.display());
         }
         "tune" => tuning::tune(&args),
+        "train-nn" => neural::train(&args),
         other => panic!("unknown command {other}"),
     }
 }

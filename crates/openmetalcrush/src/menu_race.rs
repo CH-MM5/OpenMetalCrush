@@ -244,6 +244,10 @@ pub fn build_with(
     init.truck_scale = Some(truck_scale);
     // Options, Advanced, Computer trucks: the embedded ai-lab tuned computer-driver profiles (OpenMTM2 physics only).
     crate::ai_tuning::apply(&mut init, &sit, settings.ai_tuning, physics);
+    // OMC neural autopilot (Options or `--nn-policy`/`--nn-trucks`): offline races only (a network race stays deterministic).
+    if req.net.is_none() && crate::nn_autopilot::enabled(settings.nn_autopilot) {
+        crate::nn_autopilot::apply_to_init(&mut init, player_slot, settings.nn_autopilot);
+    }
     let render_index = |file: &str| build.render.trucks.iter().position(|t| t.file.eq_ignore_ascii_case(&omc_assets::truck::truck_key(file)));
     let fallback_index = render_index(&fallback).unwrap_or(0);
     let slot_models: Vec<usize> = by_slot.iter().take(init.trucks.len()).map(|e| render_index(&e.file).unwrap_or(fallback_index)).collect();

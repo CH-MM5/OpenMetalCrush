@@ -297,6 +297,10 @@ pub fn track_race(vfs: &PodSet, mut t: TrackRace, mut times: LoadTimes) -> Resul
             init.ai_tuning = Some(profile);
         }
     }
+    // OMC neural autopilot (Options or `--nn-policy`/`--nn-trucks`): never on a replay or a fly-by.
+    if t.effects && replay_file.is_none() && crate::nn_autopilot::enabled(t.normals.nn_autopilot) {
+        crate::nn_autopilot::apply_to_init(&mut init, Some(0), t.normals.nn_autopilot);
+    }
     let straights: Vec<Straight> = init.course.as_ref().map(|c| c.iter().map(|s| Straight { start_ft: s.start_ft, end_ft: s.end_ft }).collect()).unwrap_or_default();
     let line_straights = crate::track_scene::line_straights(init.course.as_deref());
     let checkpoints = init.race.as_ref().map(|r| r.checkpoints.len()).unwrap_or(0);

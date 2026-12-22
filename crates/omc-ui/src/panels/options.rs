@@ -1544,6 +1544,12 @@ impl OptionsPanel {
             &mut s.ai_tuning,
             Some(&t.s("OpenMTM2 physics only: use the embedded ai-lab tuned profiles for the track (learned per-segment target speed, slide control and obstacle avoidance). On by default; off uses the port's untuned computer drivers. From the next race")),
         );
+        toggle(
+            ui,
+            &next_race(t, "Neural autopilot", ir),
+            &mut s.nn_autopilot,
+            Some(&t.s("Drive the computer trucks with the embedded single neural-network autopilot (attention over the whole map plus neural setup, pace and racing-line heads). Off leaves the computer trucks on the stock/tuned drivers. From the next race")),
+        );
         let counts: Vec<(u32, String)> = (0..=7).map(|n| (n, n.to_string())).collect();
         if choose(ui, "opt-opponents", &next_race(t, "Computer opponents", ir), &mut s.default_opponents, &counts, Some(&t.s("How many computer trucks race by default; the Races screen picks which")))
         {

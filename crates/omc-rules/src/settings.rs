@@ -243,6 +243,8 @@ pub struct Cp4Normals {
     pub terrain_strength: f64,
     pub water_always: bool,
     pub water_strength: f64,
+    /// OMC neural-network autopilot, carried to `load::TrackRace` with the build's settings.
+    pub nn_autopilot: bool,
 }
 
 pub fn cp4_normals_of(s: &Settings) -> Cp4Normals {
@@ -253,6 +255,7 @@ pub fn cp4_normals_of(s: &Settings) -> Cp4Normals {
         terrain_strength: percent(s.cp4_terrain_normal_strength),
         water_always: s.cp4_water_normal_always,
         water_strength: percent(s.cp4_water_normal_strength),
+        nn_autopilot: s.nn_autopilot,
     }
 }
 
@@ -552,6 +555,8 @@ pub struct Settings {
     pub ai_behaviour: AiBehaviour,
     /// OMC only (ai-lab): use the embedded track-tuned computer-driver profiles under the OpenMTM2 physics. On by default.
     pub ai_tuning: bool,
+    /// OMC neural-network autopilot: drive the computer trucks with the embedded single neural policy (checkbox).
+    pub nn_autopilot: bool,
     pub checkpoint_heli: bool,
     pub heli_response: HeliResponse,
     /// The Camera key's views: an id of `cameras::CAMERA_SYSTEMS`.
@@ -846,6 +851,7 @@ impl Default for Settings {
             bindings: BTreeMap::new(),
             ai_behaviour: AiBehaviour::Omtm2,
             ai_tuning: true,
+            nn_autopilot: false,
             checkpoint_heli: false,
             heli_response: HeliResponse::Fast,
             camera_system: "omtm2".into(),
