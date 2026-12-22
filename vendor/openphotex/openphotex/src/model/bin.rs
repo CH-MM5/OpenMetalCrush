@@ -97,6 +97,11 @@ pub mod mrglmat2 {
     pub const NORMALMAP: u32 = 0x0001;
 }
 
+/// Texture coordinates: a face's u and v are 16.16 texels in a 256-texel square, whatever the texture's own size, so
+/// one texture across is 2^24, and the square repeats (a coordinate outside it wraps). `BIN_UV_SCALE`; docs/BIN.md,
+/// "Texture coordinates".
+pub const BIN_UV_SCALE: f64 = 0x1000000 as f64;
+
 /// Geometry divisors: editor units per vertex = (raw >> 1) * 65536 / (magnify * divisor). `BIN_GEOMETRY_DIVISOR`.
 ///
 /// The TV-family engines size a model as world = raw * 65536 / magnify on the full int32 (FuryEdit.exe 0x4053b0,
@@ -206,7 +211,7 @@ pub struct BinFace {
     pub magic: i32,
     /// Zero-based vertex indices.
     pub vertex_indices: Vec<i32>,
-    /// Raw texture coordinates, over 0xFF0000; zeros for an unmapped face.
+    /// Raw texture coordinates, 16.16 texels: over `BIN_UV_SCALE`, unbounded (the texture wraps); zeros for an unmapped face.
     pub u: Vec<i32>,
     pub v: Vec<i32>,
     /// Whether the file stored the indices one-based (and they were corrected).

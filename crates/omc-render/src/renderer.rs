@@ -30,7 +30,7 @@ use crate::shadows::{self, Caster, CasterUniform, Cascades, ShadowUniform, CASCA
 use crate::timing::{GpuTimer, GpuTimes};
 use crate::truck::{truck_matrices, TruckPose};
 use bytemuck::{Pod, Zeroable};
-use glam::{Mat4, Quat, Vec3};
+use glam::{DMat4, DVec3, Mat4, Quat, Vec3};
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Instant;
@@ -581,6 +581,11 @@ struct ViewUniform {
     lamps_air: [f32; 4],
     // PBR material layers (view.wgsl `pbr`, docs/PBR_MATERIALS.md): wetness, night factor, env strength, relief scale.
     pbr: [f32; 4],
+    // Desktop cockpit only: precise camera-relative world transforms and clip matrices.
+    // A cab's vertices never need to travel through the large track coordinates for rasterization.
+    cab_relative: [[f32; 16]; 5],
+    cab_clip: [[f32; 16]; 5],
+    cab_enabled: [f32; 4],
 }
 
 /// GPU layout of one PBR material in `pbr_materials` storage buffer (`world.wgsl` `PbrMatGpu`).
@@ -2550,6 +2555,9 @@ impl Renderer {
                 self.track.as_ref().and_then(|t| t.light_scene).is_some_and(|l| l.indoor),
                 self.visuals.pbr_relief_percent,
             ),
+            cab_relative: [[0.0; 16]; 5],
+            cab_clip: [[0.0; 16]; 5],
+            cab_enabled: [0.0; 4],
         };
 
         // The weather this frame (weather-volume.js `fog`, `update`; precipitation.js `update`; sun-flare.js
@@ -2894,12 +2902,24 @@ impl Renderer {
             // The 3D cockpit (render/cockpit3d.js `pose`, `update`): the cab and the lamps hang from the body as they
             // are, each moving part stands at its pivot turned about its axis; it takes no sun shadow and casts none.
             if let Some((cd, lc, Some(body))) = f.race.cockpit.and_then(|cd| Some((cd, t.cockpits.get(cd.cockpit)?, bodies.get(cd.truck).copied().flatten()))) {
-                fn add<'d>(m: Mat4, draws: &'d [Draw], inst: &mut Vec<Instance>) -> (u32, &'d [Draw]) {
+                // Subtract the camera from the chassis in f64 before any conversion to GPU floats.
+                // Compose the camera's rotation and projection with each local part on the CPU.
+                // Keep the original world matrix for lighting and secondary views.
+                let (relative, rotation) = cockpit_camera_matrices(&f.trucks[cd.truck].pose, c);
+                let mut current_clips = [Mat4::IDENTITY; 5];
+                u.cab_enabled[0] = 1.0;
+                let mut place = |local: Mat4, part: usize, inst: &mut Vec<Instance>| {
+                    let rel = relative * local.as_dmat4();
+                    let mv = rotation * rel;
+                    let drawn = (drawn_proj.as_dmat4() * mv).as_mat4();
+                    current_clips[part] = (proj.as_dmat4() * mv).as_mat4();
+                    u.cab_relative[part] = rel.as_mat4().to_cols_array();
+                    u.cab_clip[part] = drawn.to_cols_array();
                     let slot = inst.len() as u32;
-                    inst.push(Instance { model: m.to_cols_array(), info: [2, 0, 0, 0] });
-                    (slot, draws)
-                }
-                let mut placed: Vec<(u32, &[Draw])> = vec![add(body, if cd.instruments_on { &lc.lit_cab } else { &lc.cab }, &mut inst)];
+                    inst.push(Instance { model: (body * local).to_cols_array(), info: [2, 0, 0, part as u32 + 1] });
+                    slot
+                };
+                let mut placed: Vec<(u32, &[Draw])> = vec![(place(Mat4::IDENTITY, 0, &mut inst), if cd.instruments_on { &lc.lit_cab } else { &lc.cab })];
                 // Cockpit instances have no truck grime. Its unused y word carries the selected PRN123 row (1..6).
                 inst[placed[0].0 as usize].info[1] = cd.gear_lamp.filter(|&k| k < 6).map_or(0, |k| k as u32 + 1);
                 for (k, part) in lc.parts.iter().enumerate() {
@@ -2907,7 +2927,8 @@ impl Renderer {
                         let (axis, angle) = cd.turns[k];
                         let turn = Quat::from_axis_angle(Vec3::from(axis).normalize_or(Vec3::Y), angle);
                         let draws = if cd.instruments_on { lc.lit_needles.get(k).and_then(|m| m.as_ref()).unwrap_or(draws) } else { draws };
-                        placed.push(add(body * Mat4::from_rotation_translation(turn, *pivot), draws, &mut inst));
+                        let local = Mat4::from_rotation_translation(turn, *pivot);
+                        placed.push((place(local, k + 1, &mut inst), draws));
                     }
                 }
                 // The stock plate is recoloured in its own material. Custom cockpits can still draw a separate lamp.
@@ -2916,21 +2937,21 @@ impl Renderer {
                     placed.push((cab_slot, lamp));
                 }
                 if cd.shift_light {
-                    placed.push(add(body, &lc.shift_light, &mut inst));
+                    placed.push((place(Mat4::IDENTITY, 0, &mut inst), &lc.shift_light));
                 }
                 for (slot, draws) in placed {
                     cockpit_draws.extend(draws.iter().map(|dr| (dr, slot)));
                 }
                 if let Some(mp) = self.motion.as_mut().filter(|_| track_motion) {
-                    let cslot = mp.push_instance(crate::motion::cockpit_part_key(0), body);
+                    let cslot = mp.push_clip_instance(crate::motion::cockpit_part_key(0),
+                        Mat4::from_cols_array(&u.cab_clip[0]), current_clips[0]);
                     for dr in lc.cab.iter().filter(|dr| !dr.key.blended) {
                         motion_draws.push(crate::motion::MotionDraw { index_start: dr.first_index, index_count: dr.index_count, base_vertex: dr.base_vertex, instance: cslot });
                     }
                     for (k, part) in lc.parts.iter().enumerate() {
-                        if let Some((draws, pivot)) = part {
-                            let (axis, angle) = cd.turns[k];
-                            let turn = Quat::from_axis_angle(Vec3::from(axis).normalize_or(Vec3::Y), angle);
-                            let pslot = mp.push_instance(crate::motion::cockpit_part_key(1 + k as u32), body * Mat4::from_rotation_translation(turn, *pivot));
+                        if let Some((draws, _)) = part {
+                            let pslot = mp.push_clip_instance(crate::motion::cockpit_part_key(1 + k as u32),
+                                Mat4::from_cols_array(&u.cab_clip[k + 1]), current_clips[k + 1]);
                             for dr in draws.iter().filter(|dr| !dr.key.blended) {
                                 motion_draws.push(crate::motion::MotionDraw { index_start: dr.first_index, index_count: dr.index_count, base_vertex: dr.base_vertex, instance: pslot });
                             }
@@ -3400,6 +3421,8 @@ impl Renderer {
                 sun_light: [u.sun_light[0], u.sun_light[1], u.sun_light[2], 0.0],
                 // Its beams are aimed at the race camera's eye: they do not stop at its depth.
                 lamps_air: [0.0, u.lamps_air[1], u.lamps_air[2], u.lamps_air[3]],
+                // These views have a different eye. Use the original world transform here.
+                cab_enabled: [0.0; 4],
                 ..u
             };
             self.queue.write_buffer(&self.view_buffer, 0, bytemuck::bytes_of(&mu));
@@ -3514,6 +3537,8 @@ impl Renderer {
                 sun_light: [u.sun_light[0], u.sun_light[1], u.sun_light[2], 0.0],
                 // Its beams are aimed at the race camera's eye: they do not stop at its depth.
                 lamps_air: [0.0, u.lamps_air[1], u.lamps_air[2], u.lamps_air[3]],
+                // These views have a different eye. Use the original world transform here.
+                cab_enabled: [0.0; 4],
                 ..u
             };
             // "Realistic water" breaks up and blurs what it mirrors: the mirrored world is drawn without the sun's
@@ -4431,6 +4456,28 @@ fn truck_reach(t: &TruckModel) -> f32 {
     mesh_reach(&t.body).max(wheels).max(axles)
 }
 
+/// For the desktop cockpit, camera-relative body and view rotation in double precision.
+fn cockpit_camera_matrices(pose: &TruckPose, camera: &CameraInput) -> (DMat4, DMat4) {
+    let m = &pose.matrix;
+    let p = std::array::from_fn::<_, 3, _>(|i| pose.pos[i] - camera.position[i]);
+    let relative = DMat4::from_cols_array_2d(&[
+        [m[0], m[3], -m[6], 0.0],
+        [m[1], m[4], -m[7], 0.0],
+        [-m[2], -m[5], m[8], 0.0],
+        [p[0], p[1], -p[2], 1.0],
+    ]);
+    let f = to_scene(camera.forward).normalize_or(DVec3::NEG_Z);
+    let side = f.cross(to_scene(camera.up)).normalize_or(DVec3::X);
+    let up = side.cross(f);
+    let rotation = DMat4::from_cols_array_2d(&[
+        [side.x, up.x, -f.x, 0.0],
+        [side.y, up.y, -f.y, 0.0],
+        [side.z, up.z, -f.z, 0.0],
+        [0.0, 0.0, 0.0, 1.0],
+    ]);
+    (relative, rotation)
+}
+
 /// A right-handed view looking along `dir` (three.js's camera: -z forward in view space).
 pub(crate) fn look_to_rh(eye: Vec3, dir: Vec3, up: Vec3) -> Mat4 {
     let f = dir.normalize();
@@ -4793,14 +4840,14 @@ fn build_pipelines(d: &wgpu::Device, shaders: &mut Shaders, key: SetKey, traces:
                 ty: wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Storage { read_only: true }, has_dynamic_offset: false, min_binding_size: None },
                 count: None,
             },
-            // The sun's shadow cascades and their compared sampler.
+            // The sun's shadow cascades and their compared sampler (in the vertex stage too: the dust's light).
             wgpu::BindGroupLayoutEntry {
                 binding: 2,
-                visibility: wgpu::ShaderStages::FRAGMENT,
+                visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
                 ty: wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Depth, view_dimension: wgpu::TextureViewDimension::D2Array, multisampled: false },
                 count: None,
             },
-            wgpu::BindGroupLayoutEntry { binding: 3, visibility: wgpu::ShaderStages::FRAGMENT, ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Comparison), count: None },
+            wgpu::BindGroupLayoutEntry { binding: 3, visibility: wgpu::ShaderStages::VERTEX_FRAGMENT, ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Comparison), count: None },
         ]
         .into_iter()
         // The fog as a volume (atmosphere.rs): its state, noises, floor and the fog along every way.

@@ -24,6 +24,17 @@
 - **Window controls** now match the original close button and activate on release. Drag off a button before
   releasing to cancel. The new artwork is included with the game.
 
+### Race look
+
+- **The 2D cockpit in weather** (`hud_art`, user report): in every weather but Clear the cockpit's dark parts (the roof,
+  the wheel, the dash) no longer turn see-through. Only the art's own cut-out colour is cut; a colour the weather's
+  light table darkens to black stays solid.
+- **Dust takes the scene's light** (Natural light, an OpenMetalCrush addition): the game's dust puffs dim in a shadow and
+  take the sun's colour at dusk, by the sky's and the sun's light and the sun's shadow cascades read at each puff
+  (`classic_effects.wgsl` `puff_light`); in the open they stay as bright as before. "Rich particles" puffs are kept from
+  the sun where the scene shades them (`particles.wgsl` `puff_sunlit`). With ray-traced sun shadows alone (no
+  cascades) the dust is not shadowed.
+
 ## v0.8.0
 
 - The main menu’s **Web Page** button now opens [mtm2.com](https://mtm2.com/) in your default browser, matching OpenMTM2.
@@ -49,6 +60,9 @@
   texel coordinate in a 256-texel square whatever the picture's size, so one texture is 2^24, not 0xFF0000. The art
   sampler already repeated, but at 255 texels a face whole squares away slid k/255 of a texture: kf2416's Masters of
   Metal trucks and Half-Life Black Mesa SUV now draw as in Community Patch 4.
+- **OpenPhotex 3697de8**: `BIN_UV_SCALE` is OpenPhotex's own now and `model.rs` imports it; CPR's `.CMD` cars take
+  the same 256-texel square (`CMD_UV_SCALE`, was 0xFF0000). The relief test's SUMMIT1 row follows OpenMTM2 again (two
+  cells a ground box holds are left undrawn since v0.7.5's `terrainCellsInBoxes`).
 - **Small fixes from the tester (2026-12-15):** the Winner's Circle's Hall of Fame note no longer lies over the buttons
   (the modern table is shortened to make room); the watermark is 30% smaller, so it clears the tachometer; the gear strip
   is 20% smaller with its gears 20% closer; the timing board's times are set from the left edge of an all-zero time

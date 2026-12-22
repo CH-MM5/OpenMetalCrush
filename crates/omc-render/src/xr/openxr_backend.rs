@@ -11,6 +11,7 @@ use omc_rules::vr::controls::{XrHand, XrHands};
 use omc_rules::vr::pose::{tracking_dir_to_seat, tracking_to_seat_metres, Calibration};
 use openxr as xr;
 use std::ffi::CString;
+#[cfg(target_os = "linux")]
 use std::path::Path;
 use std::time::Instant;
 

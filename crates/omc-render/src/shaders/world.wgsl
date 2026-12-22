@@ -319,6 +319,14 @@ fn vs_main(v: VertexIn, @builtin(instance_index) ii: u32) -> VertexOut {
     out.normal = normalize((inst.model * vec4<f32>(normal, 0.0)).xyz + vec3<f32>(0.0, 1e-6, 0.0));
     out.inst_flags = inst.info.x;
     out.grime_at = local;
+    // The cockpit never carries truck grime. Reuse its local-position varying for precise
+    // relative world coordinates (normal derivatives and eye vectors) without another varying.
+    if (inst.info.x & 2u) != 0u && inst.info.w >= 1u && inst.info.w <= 5u && view.cab_enabled.x > 0.5 {
+        let part = inst.info.w - 1u;
+        out.clip = view.cab_clip[part] * vec4<f32>(local, 1.0);
+        out.depth = out.clip.w;
+        out.grime_at = (view.cab_relative[part] * vec4<f32>(local, 1.0)).xyz;
+    }
     out.grime_n = normal;
     out.grime = inst.info.yw;
 #ifdef CP3
@@ -349,13 +357,18 @@ fn fs_main(in: VertexOut, @builtin(front_facing) front: bool) -> @location(0) ve
     // The texture cycle (track-scene.js `cycleTexture`, 15 frames a second): its frames in consecutive layers.
     let frames = max((in.flags >> 21u) & 31u, 1u);
     let layer = (in.flags & 0xffu) + u32(view.light.y) % frames;
+    // Subpixel differences of large world coordinates lose significant bits. For the cockpit use
+    // the small eye-relative positions supplied by the vertex stage; their derivatives are world-oriented.
+    let stable_cab = (in.inst_flags & 2u) != 0u && in.grime.y >= 1u && in.grime.y <= 5u && view.cab_enabled.x > 0.5;
+    let shade_at = select(in.world, in.grime_at, stable_cab);
+    let to_eye = select(view.eye.xyz - in.world, -in.grime_at, stable_cab);
     // The faceted normal, before any branch (derivatives need uniform control flow).
-    let flat_n = normalize(cross(dpdx(in.world), dpdy(in.world)));
+    let flat_n = normalize(cross(dpdx(shade_at), dpdy(shade_at)));
 #ifdef CP3
     // The normal map's frame and its texel and the occlusion's, here in uniform control flow (renderer.rs `cp3_words`:
     // the layers in the part's own array, their bytes stored so the array's sRGB reading gives them back).
-    let cp3_q0 = dpdx(in.world);
-    let cp3_q1 = dpdy(in.world);
+    let cp3_q0 = dpdx(shade_at);
+    let cp3_q1 = dpdy(shade_at);
     let cp3_st0 = dpdx(in.uv);
     let cp3_st1 = dpdy(in.uv);
     let cp3_nt = textureSampleBias(art, art_sampler, in.uv, in.ext.x & 0xffu, view.eye.w);
@@ -363,8 +376,8 @@ fn fs_main(in: VertexOut, @builtin(front_facing) front: bool) -> @location(0) ve
 #endif
 #ifdef PBR
     // Screen derivatives and PBR sidecar maps sampled in uniform control flow before any discard or branch.
-    let pbr_q0 = dpdx(in.world);
-    let pbr_q1 = dpdy(in.world);
+    let pbr_q0 = dpdx(shade_at);
+    let pbr_q1 = dpdy(shade_at);
     let pbr_st0 = dpdx(in.uv);
     let pbr_st1 = dpdy(in.uv);
     let pbr_mat = pbr_materials[in.ext.x];
@@ -495,7 +508,7 @@ fn fs_main(in: VertexOut, @builtin(front_facing) front: bool) -> @location(0) ve
         // crest seen edge on the vertex normals lean away from the eye on faces that still face it, and turning them by
         // the eye lit those faces from below, a dark line along every hilltop. The faceted normal is the face's own
         // (`flatShading`), turned to the eye.
-        if select(dot(n, view.eye.xyz - in.world) < 0.0, !front, smooth_n) {
+        if select(dot(n, to_eye) < 0.0, !front, smooth_n) {
             n = -n;
         }
 #ifdef CP3
@@ -545,7 +558,7 @@ fn fs_main(in: VertexOut, @builtin(front_facing) front: bool) -> @location(0) ve
 #endif
         let albedo = rgb;
 #ifdef PBR
-        let view_dir = normalize(view.eye.xyz - in.world);
+        let view_dir = normalize(to_eye);
         let raw_ao = select(1.0, pbr_orm.r, pbr_has_orm);
         let ao = mix(1.0, raw_ao, pbr_mat.params1.y) * occlusion;
         let rough_val = mix(select(pbr_mat.params0.x, pbr_orm.g, pbr_has_orm), 0.90, grime_film);
@@ -613,7 +626,7 @@ fn fs_main(in: VertexOut, @builtin(front_facing) front: bool) -> @location(0) ve
         if spec != 0u {
             // Black, Community Patch 3's shine (`CP3_SHINE`), three.js's default 0x111111 in linear light.
             let f0 = select(select(0.0, 0.6 / CP3_PI / 1.35, spec == 2u), 0.0056, spec == 3u);
-            let v = normalize(view.eye.xyz - in.world);
+            let v = normalize(to_eye);
             let h = normalize(view.sun.xyz + v);
             let dvh = clamp(dot(v, h), 0.0, 1.0);
             let fr = exp2((-5.55473 * dvh - 6.98316) * dvh);
@@ -648,7 +661,7 @@ fn fs_main(in: VertexOut, @builtin(front_facing) front: bool) -> @location(0) ve
         var fres = 1.0;
         if fk > 0.0 {
             let fb = f32((in.ext.y >> 8u) & 255u) / 255.0;
-            let ndv = clamp(dot(n, normalize(view.eye.xyz - in.world)), 0.0, 1.0);
+            let ndv = clamp(dot(n, normalize(to_eye)), 0.0, 1.0);
             fres = clamp((fb + (1.0 - fb) * pow(1.0 - ndv, 5.0)) * fk, 0.0, 1.0);
             if (in.ext.y >> 31u) != 0u {
                 c.a = clamp(in.color.a + (1.0 - in.color.a) * fres, 0.0, 1.0);
@@ -656,7 +669,7 @@ fn fs_main(in: VertexOut, @builtin(front_facing) front: bool) -> @location(0) ve
         }
         let reflectivity = f32(in.ext.y & 255u) / 255.0;
         if reflectivity > 0.0 {
-            let r = reflect(normalize(in.world - view.eye.xyz), n);
+            let r = reflect(normalize(-to_eye), n);
 #ifdef REALISTIC_SKY
             // The realistic sky's round picture in the race's sky's place (real_sky.rs); below the horizon, the horizon.
             var env = textureSampleLevel(cp3_sky, cp3_sky_sampler, sky_round_uv(r, 0.0), 0, 0.0).rgb;

@@ -556,6 +556,10 @@ impl Renderer {
                 self.track.as_ref().and_then(|t| t.light_scene).is_some_and(|l| l.indoor),
                 self.visuals.pbr_relief_percent,
             ),
+            // Desktop-only precision path; each XR eye retains its own native world projection.
+            cab_relative: [[0.0; 16]; 5],
+            cab_clip: [[0.0; 16]; 5],
+            cab_enabled: [0.0; 4],
         };
 
         // Weather & ground updates once from the cyclops mid-eye (docs/VR.md "The ground's points, and the fog").

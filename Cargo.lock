@@ -2256,6 +2256,7 @@ dependencies = [
  "egui",
  "egui-wgpu",
  "glam",
+ "naga",
  "naga_oil",
  "omc-rules",
  "openphotex-sim",

@@ -85,6 +85,10 @@ struct View {
     // PBR material layers (pbr.wgsl, docs/PBR_MATERIALS.md): x weather wetness (0..1), y night factor (0..1) for
     // night-only emissives, z environment reflection strength, w surface relief strength scale.
     pbr: vec4<f32>,
+    // Desktop cockpit part transforms (cab and four animated parts); zero enable in secondary/XR views.
+    cab_relative: array<mat4x4<f32>, 5>,
+    cab_clip: array<mat4x4<f32>, 5>,
+    cab_enabled: vec4<f32>,
     // Further parts (Phase 5's ground, water, weather, particles) add their fields after these, and the same at the end
     // of renderer.rs `ViewUniform`.
 };
@@ -151,11 +155,13 @@ const RT_SHADOW_LIFT_FAR: f32 = 0.0006;
 // for the soft edge three.js's soft shadow has.
 const RT_SUN_REACH: f32 = 20000.0;
 const RT_SUN_SPREAD: f32 = 0.008;
-#else
+#endif
+
 // The cascade is the one whose band of view depth the point lies in (sun-shadows.js COMPARED_PARS); past the last,
 // none. Cascade 0 is read as three.js's soft shadow in four compared reads (game/shadow-cache.js `softShadowReads`),
-// the others in one. `card` is the ray-traced shadow's alone.
-fn sun_shadow_of(world: vec3<f32>, n: vec3<f32>, depth: f32, card: bool) -> f32 {
+// the others in one. Readable from a vertex shader too (the dust's light): 1 where no cascades are drawn, as with the
+// ray-traced sun alone.
+fn cascade_shadow(world: vec3<f32>, n: vec3<f32>, depth: f32) -> f32 {
     let strength = view.shadow.x;
     if strength <= 0.0 || depth < 0.0 || depth >= view.shadow_ends.w {
         return 1.0;
@@ -192,6 +198,12 @@ fn sun_shadow_of(world: vec3<f32>, n: vec3<f32>, depth: f32, card: bool) -> f32 
         s = shadow_read(uv, i, z);
     }
     return mix(1.0, s, strength);
+}
+
+#ifndef RT_SHADOWS
+// The sun's shadow by the cascades. `card` is the ray-traced shadow's alone.
+fn sun_shadow_of(world: vec3<f32>, n: vec3<f32>, depth: f32, card: bool) -> f32 {
+    return cascade_shadow(world, n, depth);
 }
 #endif
 

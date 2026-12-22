@@ -540,8 +540,8 @@ pub struct Settings {
     pub pad_rumble_strength: u32,
     pub pad_rumble_level: u8,
     pub pad_pedals: PadPedalsSetting,
-    /// Right-stick camera rotation (not camera buttons or chat).
-    pub pad_camera_rotation: bool,
+    /// Marks settings with independently bindable right-stick directions, including explicit unassignments.
+    pub pad_axis_bindings: bool,
     /// Key code overrides by action (`input::bindings`).
     pub bindings: BTreeMap<String, Vec<String>>,
     pub ai_behaviour: AiBehaviour,
@@ -603,6 +603,8 @@ pub struct Settings {
     /// Mouse wheel zoom is independent of mouse look.
     pub mouse_wheel_zoom: bool,
     pub mouse_wheel_zoom_reverse: bool,
+    /// Shift + wheel is a separate optical FOV control.
+    pub mouse_wheel_fov_zoom: bool,
     /// Shared keyboard/gamepad Look Back behavior for each camera group.
     pub momentary_cockpit_look_back: bool,
     pub momentary_external_look_back: bool,
@@ -643,6 +645,8 @@ pub struct Settings {
     pub ai_sfx_reduce: bool,
     pub camera_tilt: Map<String, Value>,
     pub z_mode_zoom: f64,
+    /// Independently adjustable race lens, using the original Z zoom units.
+    pub camera_fov_zoom: f64,
     pub camera_zoom: Map<String, Value>,
     /// Each view's turn round the truck (View Left, View Right), radians, kept for the next races (OMC; user
     /// 2026-12-07): `{ [view]: number }` as `camera_tilt`.
@@ -826,7 +830,7 @@ impl Default for Settings {
             pad_rumble_strength: 70,
             pad_rumble_level: 3,
             pad_pedals: PadPedalsSetting::Triggers,
-            pad_camera_rotation: true,
+            pad_axis_bindings: true,
             bindings: BTreeMap::new(),
             ai_behaviour: AiBehaviour::Omtm2,
             checkpoint_heli: false,
@@ -876,6 +880,7 @@ impl Default for Settings {
             free_look: true,
             mouse_wheel_zoom: true,
             mouse_wheel_zoom_reverse: false,
+            mouse_wheel_fov_zoom: true,
             momentary_cockpit_look_back: true,
             momentary_external_look_back: true,
             free_look_invert: false,
@@ -914,6 +919,7 @@ impl Default for Settings {
             ai_sfx_reduce: false,
             camera_tilt: Map::new(),
             z_mode_zoom: 65536.0,
+            camera_fov_zoom: 65536.0,
             camera_zoom: Map::new(),
             camera_turn: Map::new(),
             auto_stage: true,
@@ -1084,6 +1090,37 @@ pub fn migrate_map(stored: &mut Map<String, Value>) {
     if !at_least(stored, 17.0) {
         stored.insert("systemFont".into(), true.into());
     }
+    // The old checkbox controlled hard-coded axes separately from the saved button bindings.
+    // Keep those axes (and any explicitly assigned physical buttons) for existing enabled saves,
+    // or preserve the disabled behavior by explicitly unassigning the default axes.
+    let legacy_rotation = stored.remove("padCameraRotation").and_then(|v| v.as_bool()).unwrap_or(true);
+    if stored.get("padAxisBindings") != Some(&Value::Bool(true)) {
+        use crate::input::pad_bindings::pad;
+        let bindings = stored.entry("padBindings").or_insert_with(|| Value::Object(Map::new()));
+        if !bindings.is_object() { *bindings = Value::Object(Map::new()); }
+        let bindings = bindings.as_object_mut().expect("pad bindings map");
+        for (id, direction) in [
+            ("viewLeft", pad::RS_LEFT), ("viewRight", pad::RS_RIGHT),
+            ("cameraUp", pad::RS_UP), ("cameraDown", pad::RS_DOWN),
+        ] {
+            if let Some(buttons) = bindings.get_mut(id).and_then(Value::as_array_mut) {
+                if legacy_rotation && !buttons.iter().any(|v| v.as_u64() == Some(direction as u64)) {
+                    buttons.push(Value::from(direction));
+                }
+            } else if !legacy_rotation {
+                bindings.insert(id.into(), Value::Array(Vec::new()));
+            }
+        }
+        stored.insert("padAxisBindings".into(), true.into());
+    }
+    // Preserve the old visible lens if Z-mode cameras was enabled. A stale zoom
+    // value from a previously disabled Z-mode must not change an ordinary camera.
+    if !stored.contains_key("cameraFovZoom") {
+        let old = if stored.get("zModeCameras") == Some(&Value::Bool(true)) {
+            stored.get("zModeZoom").and_then(Value::as_f64).and_then(crate::z_zoom::kept_zoom)
+        } else { None };
+        stored.insert("cameraFovZoom".into(), old.unwrap_or(crate::z_zoom::ZOOM_ONE).into());
+    }
     stored.insert("version".into(), SETTINGS_VERSION.into());
     stored.remove("showHiddenTrucks");
     stored.remove("mtm1TerrainOverlap");
@@ -1098,6 +1135,16 @@ pub fn migrate_map(stored: &mut Map<String, Value>) {
     }
     stored.remove("films");
     stored.remove("copyFilms");
+    // Older saves can contain both AO spellings (the old field and an extra
+    // field carried forward by the settings writer). Serde treats an alias
+    // and its canonical key as duplicate fields, even if both values agree.
+    // Normalize before reading the typed settings, or the entire profile
+    // can fall back to defaults. Prefer a valid explicit current value.
+    if let Some(old) = stored.remove("rtAo") {
+        if !stored.get("rtAmbientOcclusion").is_some_and(Value::is_boolean) && old.is_boolean() {
+            stored.insert("rtAmbientOcclusion".into(), old);
+        }
+    }
     // OMC 0.8.0's Ray-traced vehicle lights (shadows from the trucks' light pools) are the lamps' shadows here
     // (docs/RAY_TRACING.md), which shadow every ground light. A save that has none takes them from it; the old key stays
     // in `extra`, untouched.
@@ -1161,6 +1208,13 @@ fn truthy(v: &Value) -> bool {
     }
 }
 
+/// Exclusive destination of a race mouse-wheel event (positive deltas zoom out).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum CameraWheelAction {
+    Distance(f64),
+    Fov(f64),
+}
+
 impl Settings {
     /// The wheel is independent of mouse rotation; positive deltas zoom out.
     pub fn camera_wheel_delta(&self, delta: f64) -> Option<f64> {
@@ -1168,6 +1222,19 @@ impl Settings {
             return None;
         }
         Some(if self.mouse_wheel_zoom_reverse { -delta } else { delta })
+    }
+
+    /// Shift routes the wheel exclusively to FOV, even with ordinary wheel
+    /// zoom disabled. If Shift+wheel is disabled, the wheel acts as usual.
+    /// The existing reverse-wheel preference applies to both actions.
+    pub fn camera_wheel_action(&self, delta: f64, shift: bool) -> Option<CameraWheelAction> {
+        if shift && self.mouse_wheel_fov_zoom {
+            if !delta.is_finite() || delta == 0.0 {
+                return None;
+            }
+            return Some(CameraWheelAction::Fov(if self.mouse_wheel_zoom_reverse { -delta } else { delta }));
+        }
+        self.camera_wheel_delta(delta).map(CameraWheelAction::Distance)
     }
 
     pub fn track_length(&self, file: &str, race_type: &str, track_default: u32) -> u32 {
@@ -1582,6 +1649,45 @@ mod tests {
     }
 
     #[test]
+    fn old_and_new_rt_ao_keys_do_not_reset_a_saved_profile() {
+        // A complete pre-camera-update configuration can retain both names,
+        // including unrelated custom sound, lighting, rendering and control values.
+        let mut original = Settings::default();
+        original.sound.music = 0.0;
+        original.sound.effects = 0.4;
+        original.graphics = GraphicsChoice::Custom;
+        original.rt_lamp_shadows = true;
+        original.menu_music = false;
+        original.bindings.insert("accelerate".into(), vec!["ArrowUp".into()]);
+        original.ambient_occlusion = true;
+        original.rt_ambient_occlusion = false;
+        let mut saved = original.to_value();
+        saved["rtAo"] = json!(true);
+        let restored = Settings::from_json(&saved.to_string());
+        assert_eq!(restored, original);
+        assert!(!restored.to_value().as_object().unwrap().contains_key("rtAo"));
+        assert_eq!(Settings::from_json(&restored.to_json()), restored);
+    }
+
+    #[test]
+    fn the_legacy_rt_ao_value_is_used_only_without_a_valid_current_value() {
+        for (v, expected) in [
+            (json!({"rtAo": true}), true),
+            (json!({"rtAo": false, "rtAmbientOcclusion": true}), true),
+            (json!({"rtAo": true, "rtAmbientOcclusion": false}), false),
+            (json!({"rtAo": true, "rtAmbientOcclusion": "invalid"}), true),
+            (json!({"rtAo": "invalid", "rtAmbientOcclusion": true}), true),
+        ] {
+            let mut v = v;
+            v["ambientOcclusion"] = json!(true);
+            let s = load(v);
+            assert!(s.ambient_occlusion);
+            assert_eq!(s.rt_ambient_occlusion, expected);
+            assert!(!s.to_value().as_object().unwrap().contains_key("rtAo"));
+        }
+    }
+
+    #[test]
     fn backdrops_stay_off_by_default_and_a_saved_choice_sticks() {
         assert!(!Settings::default().backdrops);
         let first = load(json!({ "version": 5, "backdrops": false, "look": "classic" }));
@@ -1685,19 +1791,75 @@ mod tests {
     fn camera_device_options_default_and_round_trip() {
         let old = load(json!({ "freeLook": false }));
         assert!(!old.free_look);
-        assert!(old.pad_camera_rotation && old.mouse_wheel_zoom);
+        assert!(old.pad_axis_bindings && old.mouse_wheel_zoom);
         assert!(!old.mouse_wheel_zoom_reverse);
         assert_eq!(old.camera_wheel_delta(100.0), Some(100.0));
         assert_eq!(old.camera_wheel_delta(-100.0), Some(-100.0));
-        let custom = Settings { pad_camera_rotation: false, mouse_wheel_zoom: false, mouse_wheel_zoom_reverse: true, ..Default::default() };
+        let custom = Settings { mouse_wheel_zoom: false, mouse_wheel_zoom_reverse: true, ..Default::default() };
         let read = Settings::from_json(&custom.to_json());
-        assert!(!read.pad_camera_rotation && !read.mouse_wheel_zoom);
+        assert!(read.pad_axis_bindings && !read.mouse_wheel_zoom);
         assert!(read.mouse_wheel_zoom_reverse);
         assert_eq!(read.camera_wheel_delta(100.0), None);
         let reversed = Settings { mouse_wheel_zoom: true, ..read };
         assert_eq!(reversed.camera_wheel_delta(100.0), Some(-100.0));
         assert_eq!(reversed.camera_wheel_delta(0.0), None);
         assert_eq!(reversed.camera_wheel_delta(f64::NAN), None);
+    }
+
+    #[test]
+    fn shifted_wheel_routes_to_fov_only_and_respects_independent_switches() {
+        use CameraWheelAction::*;
+        let mut s = load(json!({ "freeLook": false }));
+        assert!(s.mouse_wheel_fov_zoom);
+        assert_eq!(s.camera_wheel_action(-100.0, false), Some(Distance(-100.0)));
+        assert_eq!(s.camera_wheel_action(-100.0, true), Some(Fov(-100.0)));
+        assert_eq!(s.camera_wheel_action(100.0, true), Some(Fov(100.0)));
+        s.mouse_wheel_zoom = false;
+        assert_eq!(s.camera_wheel_action(-100.0, false), None);
+        assert_eq!(s.camera_wheel_action(-100.0, true), Some(Fov(-100.0)));
+        s.mouse_wheel_zoom_reverse = true;
+        assert_eq!(s.camera_wheel_action(100.0, true), Some(Fov(-100.0)));
+        assert_eq!(s.camera_wheel_action(0.0, true), None);
+        assert_eq!(s.camera_wheel_action(f64::INFINITY, true), None);
+        s.mouse_wheel_fov_zoom = false;
+        let s = Settings::from_json(&s.to_json());
+        assert!(!s.mouse_wheel_fov_zoom);
+        assert_eq!(s.camera_wheel_action(100.0, true), None);
+        let s = Settings { mouse_wheel_zoom: true, ..s };
+        assert_eq!(s.camera_wheel_action(100.0, true), Some(Distance(-100.0)));
+        assert_eq!(s.camera_wheel_action(100.0, false), Some(Distance(-100.0)));
+    }
+
+    #[test]
+    fn fov_zoom_migration_respects_previously_visible_lens_and_persists() {
+        let enabled = load(json!({"zModeCameras": true, "zModeZoom": 32768.0}));
+        assert_eq!(enabled.camera_fov_zoom, 32768.0);
+        let disabled = load(json!({"zModeCameras": false, "zModeZoom": 32768.0}));
+        assert_eq!(disabled.camera_fov_zoom, crate::z_zoom::ZOOM_ONE);
+        let custom = Settings { camera_fov_zoom: 81920.0, ..Default::default() };
+        assert_eq!(Settings::from_json(&custom.to_json()).camera_fov_zoom, 81920.0);
+    }
+
+    #[test]
+    fn legacy_stick_checkbox_migrates_to_individual_bindings() {
+        use crate::input::pad_bindings::{merge_pad_bindings, pad};
+        let enabled = load(json!({"padCameraRotation": true, "padBindings": {"cameraUp": [1], "viewLeft": []}}));
+        let b = merge_pad_bindings(Some(&enabled.pad_bindings));
+        assert_eq!(b.buttons("cameraUp"), [1, pad::RS_UP]);
+        assert_eq!(b.buttons("viewLeft"), [pad::RS_LEFT]);
+        assert_eq!(b.buttons("viewRight"), [pad::RS_RIGHT]);
+        let mut disabled = load(json!({"padCameraRotation": false, "padBindings": {"cameraUp": [1]}}));
+        let b = merge_pad_bindings(Some(&disabled.pad_bindings));
+        assert_eq!(b.buttons("cameraUp"), [1]);
+        assert!(b.buttons("viewLeft").is_empty());
+        assert!(b.buttons("cameraDown").is_empty());
+        assert_eq!(b.buttons("zoomIn"), [pad::RIGHT]);
+        disabled.pad_bindings.insert("viewLeft".into(), vec![pad::RS_LEFT]);
+        disabled.pad_bindings.insert("cameraUp".into(), vec![]);
+        let read = Settings::from_json(&disabled.to_json());
+        let b = merge_pad_bindings(Some(&read.pad_bindings));
+        assert_eq!(b.buttons("viewLeft"), [pad::RS_LEFT]);
+        assert!(b.buttons("cameraUp").is_empty());
     }
 
     #[test]

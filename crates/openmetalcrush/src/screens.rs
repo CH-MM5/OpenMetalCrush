@@ -46,26 +46,31 @@ use winit::event_loop::{ActiveEventLoop, ControlFlow};
 use winit::keyboard::{KeyCode, ModifiersState, PhysicalKey};
 use winit::window::{Window, WindowId};
 
+/// Image ids for the menus' art and fonts. The 2D layer caches textures by id alone, so ids must never be reused
+/// when the archives are mounted again after the POD manager closes.
+static NEXT_ART_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1000);
+
+fn next_art_id() -> u64 {
+    NEXT_ART_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+}
+
 /// The menus' art, read from the mounted archives once and kept (the `images` cache of OpenMTM2's `ui/frame.js`).
 struct ArtCache {
     vfs: PodSet,
     images: HashMap<String, Option<Image>>,
     texts: HashMap<String, Option<String>>,
-    next: u64,
 }
 
 impl ArtCache {
     fn new(vfs: PodSet) -> ArtCache {
-        ArtCache { vfs, images: HashMap::new(), texts: HashMap::new(), next: 1000 }
+        ArtCache { vfs, images: HashMap::new(), texts: HashMap::new() }
     }
 
     fn image(&mut self, key: String, load: impl FnOnce(&PodSet) -> Option<omc_assets::image::Image>) -> Option<Image> {
         if let Some(i) = self.images.get(&key) {
             return i.clone();
         }
-        let id = self.next;
-        self.next += 1;
-        let img = load(&self.vfs).map(|i| Image::new(id, i.width as u32, i.height as u32, i.rgba));
+        let img = load(&self.vfs).map(|i| Image::new(next_art_id(), i.width as u32, i.height as u32, i.rgba));
         self.images.insert(key, img.clone());
         img
     }
@@ -109,11 +114,11 @@ impl Art for ArtCache {
 }
 
 fn load_fonts(vfs: &PodSet) -> Fonts {
-    let font = |stem: &str, id: u64| {
-        ui_art::bitmap_font(vfs, stem).map(|f| Font::new(id, f.width, f.height, f.line_height, f.glyphs.iter().map(|(c, g)| (*c, Glyph { x: g.x, y: g.y, w: g.w, h: g.h })), &f.mask))
+    let font = |stem: &str| {
+        ui_art::bitmap_font(vfs, stem).map(|f| Font::new(next_art_id(), f.width, f.height, f.line_height, f.glyphs.iter().map(|(c, g)| (*c, Glyph { x: g.x, y: g.y, w: g.w, h: g.h })), &f.mask))
     };
     // The menus' text in the system's fonts, as OpenMTM2's page writes it (omc_ui::bitmap::ttf); the game's for the board.
-    Fonts { body: font("FNT1_480", 11), small: font("FNTO_480", 12), title: font("FNT2_480", 13), system: omc_ui::bitmap::ttf::SystemFonts::shared() }
+    Fonts { body: font("FNT1_480"), small: font("FNTO_480"), title: font("FNT2_480"), system: omc_ui::bitmap::ttf::SystemFonts::shared() }
 }
 
 /// The game folder `mount` reads (`game_folder`): `--install`, Options' folder, the executable's, or the development one.
@@ -1295,7 +1300,7 @@ impl Game {
             let mut random = move || xorshift(&mut seed);
             let _ = tx.send(menu_race::build_with(&vfs, &catalog, &settings, &name, &r, &mut random, overlap));
         });
-        let art = track.as_ref().and_then(|t| ui_art::loading_screen(self.vfs.as_ref()?, &t.race_type)).map(|i| Image::new(900, i.width as u32, i.height as u32, i.rgba));
+        let art = track.as_ref().and_then(|t| ui_art::loading_screen(self.vfs.as_ref()?, &t.race_type)).map(|i| Image::new(next_art_id(), i.width as u32, i.height as u32, i.rgba));
         let strings = panels.strings();
         let (race, skill) = race_and_skill(track.as_ref().map(|t| t.name.as_str()).unwrap_or(""), req.difficulty as i32, &|tag, args| strings.t(tag, args));
         // race.js `showRaceInfo`: each value worded with `t`, and the labels.
@@ -2146,6 +2151,18 @@ mod tests {
         idle.wake(&mut crate::app::FramePacer::default());
         assert!(!idle.idle(Instant::now()));
         assert!(idle.idle(Instant::now() + std::time::Duration::from_secs_f64(MENU_ACTIVE_S + 0.1)));
+    }
+
+    #[test]
+    fn remounted_art_gets_new_image_ids() {
+        let mut a = ArtCache::new(PodSet::new(Vec::new()));
+        let mut b = ArtCache::new(PodSet::new(Vec::new()));
+        let load = |_: &PodSet| Some(omc_assets::image::Image { width: 1, height: 1, rgba: vec![0; 4] });
+        let first = a.image("x".into(), load).unwrap();
+        let same = a.image("x".into(), load).unwrap();
+        let remounted = b.image("x".into(), load).unwrap();
+        assert_eq!(first.id, same.id);
+        assert_ne!(first.id, remounted.id);
     }
 
     #[test]

@@ -15,8 +15,8 @@ use omc_rules::about::{build_kind, resolve_skin};
 use omc_rules::cameras::{camera_display_name, short_view_choices, short_views, shortcut_views, CameraMode, CAMERA_SYSTEMS};
 use omc_rules::extension_settings::{clamp_number, extension_by_id, json_number, set_extension_setting, settings_for_extension, ExtKind, EXTENSIONS};
 use omc_rules::graphics::{apply_graphics, detect_graphics, GraphicsChoice, Hardware, GRAPHICS_HINT, GRAPHICS_PRESETS, RENDER_SCALES};
-use omc_rules::input::bindings::{code_label, merge_bindings, ActionGroup, Bindings, ACTIONS};
-use omc_rules::input::pad_bindings::{bind_pad_button, merge_pad_bindings, new_press, pad_actions, pad_button_label};
+use omc_rules::input::bindings::{code_label, conflict_for, edit_binding, is_fov_action, merge_bindings, ActionGroup, Bindings, ACTIONS};
+use omc_rules::input::pad_bindings::{edit_pad_binding, pad_conflict_for, is_bindable_pad_input, merge_pad_bindings, pad_actions, pad_button_label, supports_stick_directions};
 use omc_rules::options_lists::*;
 use omc_rules::race_setup::{cpu_names, ordinal, CPU_NAMES, CPU_NAME_MAX, START_PLACES};
 use omc_rules::settings::*;
@@ -90,8 +90,15 @@ enum Confirm {
     Import(Box<Settings>, String),
 }
 
-struct PadListen {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct BindingTarget {
     action: &'static str,
+    /// None adds an alternative, Some edits just that slot.
+    slot: Option<usize>,
+}
+
+struct PadListen {
+    target: BindingTarget,
     until: Instant,
     before: Vec<bool>,
 }
@@ -109,7 +116,7 @@ pub struct OptionsPanel {
     height_drag: Option<HeightDrag>,
     sub: HashMap<&'static str, usize>,
     only_extension: Option<String>,
-    listening: Option<&'static str>,
+    listening: Option<BindingTarget>,
     note: String,
     escape_at: Option<Instant>,
     pad: Option<PadListen>,
@@ -169,8 +176,8 @@ impl Default for OptionsPanel {
     }
 }
 
-const KEYS_NOTE: &str = "Pick an action, then press the key to use for it. Escape cancels.";
-const PAD_NOTE: &str = "The left stick steers and the triggers or the left stick work the pedals (Gamepad pedals). Pick an action, then press the gamepad button to use for it.";
+const KEYS_NOTE: &str = "Click a key to replace it, + to add another, or × to remove one. Escape cancels.";
+const PAD_NOTE: &str = "Click a button to replace it, + to add another, or × to remove one. Move the right stick to bind camera directions. Escape cancels.";
 
 impl OptionsPanel {
     pub fn new() -> OptionsPanel {
@@ -241,7 +248,12 @@ impl OptionsPanel {
 
     /// While a key is being bound every key goes to the panel: the app gives it here first, by its `KeyboardEvent.code`
     /// name. True when the panel took it.
+    #[cfg(test)]
     pub fn capture_key(&mut self, code: &str) -> bool {
+        self.capture_key_with_shift(code, false)
+    }
+
+    pub fn capture_key_with_shift(&mut self, code: &str, shift: bool) -> bool {
         if !self.open {
             return false;
         }
@@ -251,22 +263,33 @@ impl OptionsPanel {
             self.escape_at = Some(Instant::now());
             return true;
         }
-        let Some(action) = self.listening.take() else { return false };
+        let Some(target) = self.listening else { return false };
+        let action = target.action;
+        // A FOV binding accepts either a single key or Shift+key. Do not capture
+        // the modifier itself while the player is forming the combination.
+        if is_fov_action(action) && matches!(code, "ShiftLeft" | "ShiftRight") {
+            return true;
+        }
+        self.listening = None;
         if code == "Escape" {
             self.note = "Cancelled.".into();
             self.escape_at = Some(Instant::now());
             return true;
         }
+        let chord;
+        let code = if is_fov_action(action) && shift {
+            chord = format!("Shift+{code}");
+            chord.as_str()
+        } else { code };
         let mut bindings = merge_bindings(Some(&self.draft.bindings));
-        for (&other, keys) in &mut bindings.0 {
-            if other != action {
-                keys.retain(|c| c != code);
-            }
-        }
-        bindings.0.insert(action, vec![code.to_string()]);
-        self.draft.bindings = bindings.0.iter().map(|(k, v)| (k.to_string(), v.clone())).collect();
-        let label = ACTIONS.iter().find(|a| a.id == action).map(|a| a.label).unwrap_or(action);
-        self.note = format!("{label}: {}.", code_label(code));
+        let previous = conflict_for(&bindings, code, action);
+        edit_binding(&mut bindings.0, action, target.slot, code.to_string());
+        self.draft.bindings = bindings.0.into_iter().map(|(k, v)| (k.to_string(), v)).collect();
+        self.note = if let Some(other) = previous {
+            format!("Moved {} from {} to {}.", code_label(code), pad_action_label(other), pad_action_label(action))
+        } else {
+            format!("{}: {}.", pad_action_label(action), code_label(code))
+        };
         true
     }
 
@@ -836,15 +859,25 @@ impl OptionsPanel {
             ui.checkbox(&mut self.draft.free_look, t.s("Enable Mouse Camera Control"))
                 .on_hover_text(t.s("Mouse movement rotates the race camera; does not affect menu navigation or wheel zoom."));
             ui.checkbox(&mut self.draft.mouse_wheel_zoom, t.s("Enable Mouse Wheel Zoom"))
-                .on_hover_text(t.s("Use the mouse wheel for Camera Zoom In and Camera Zoom Out."));
+                .on_hover_text(t.s("Use the mouse wheel for normal camera zoom (distance in chase views)."));
+            ui.checkbox(&mut self.draft.mouse_wheel_fov_zoom, t.s("Enable Shift + Mouse Wheel FOV Zoom"))
+                .on_hover_text(t.s("Hold Shift and scroll to change field of view without moving the camera. Works independently of normal wheel zoom and Z-mode. If disabled, the wheel works normally while Shift is held."));
             let wheel = self.draft.mouse_wheel_zoom;
-            ui.add_enabled(wheel, egui::Checkbox::new(&mut self.draft.mouse_wheel_zoom_reverse, t.s("Reverse Mouse Wheel Zoom")));
+            let fov = self.draft.mouse_wheel_fov_zoom;
+            ui.add_enabled(wheel || fov, egui::Checkbox::new(&mut self.draft.mouse_wheel_zoom_reverse, t.s("Reverse Mouse Wheel Zoom")))
+                .on_hover_text(t.s("Reverse both distance zoom and Shift + wheel FOV zoom."));
             let reverse = self.draft.mouse_wheel_zoom_reverse;
-            row(ui, &t.s("Camera Zoom In"), None, |ui| {
+            row(ui, &t.s("Camera Distance In"), None, |ui| {
                 ui.label(t.s(if !wheel { "Disabled" } else if reverse { "Wheel down" } else { "Wheel up" }));
             });
-            row(ui, &t.s("Camera Zoom Out"), None, |ui| {
+            row(ui, &t.s("Camera Distance Out"), None, |ui| {
                 ui.label(t.s(if !wheel { "Disabled" } else if reverse { "Wheel up" } else { "Wheel down" }));
+            });
+            row(ui, &t.s("Camera FOV Zoom In"), None, |ui| {
+                ui.label(t.s(if !fov { "Disabled" } else if reverse { "Shift + Wheel down" } else { "Shift + Wheel up" }));
+            });
+            row(ui, &t.s("Camera FOV Zoom Out"), None, |ui| {
+                ui.label(t.s(if !fov { "Disabled" } else if reverse { "Shift + Wheel up" } else { "Shift + Wheel down" }));
             });
             return;
         }
@@ -865,12 +898,30 @@ impl OptionsPanel {
                     control_heading(ui, &t.s(action.group.label()));
                     group = Some(action.group);
                 }
-                let text = if self.listening == Some(action.id) { "...".to_string() } else if bindings.keys(action.id).is_empty() { t.s("Unassigned") } else { bindings.keys(action.id).iter().map(|c| code_label(c)).collect::<Vec<_>>().join(" / ") };
-                let hint = (action.id == "recenter").then(|| t.s("Reserved for future VR support; currently has no effect."));
-                let picked = row(ui, &t.s(action.label), hint.as_deref(), |ui| ui.selectable_label(self.listening == Some(action.id), text).clicked());
-                if picked {
-                    self.listening = Some(action.id);
-                    self.note = t.a("Press a key for \"<<1>>\"...", &[&t.s(action.label)]);
+                let keys = bindings.keys(action.id);
+                let labels: Vec<_> = keys.iter().map(|c| code_label(c)).collect();
+                let active = self.listening.filter(|l| l.action == action.id);
+                let hint = match action.id {
+                    "recenter" => Some(t.s("Reserved for future VR support; currently has no effect.")),
+                    "recenterCamera" => Some(t.s("Resets camera direction, distance and FOV zoom.")),
+                    "zoomIn" | "zoomOut" => Some(t.s("Moves the chase camera closer or farther; fixed-position views keep their existing lens zoom.")),
+                    "fovZoomIn" | "fovZoomOut" => Some(t.s("Changes the field of view without moving the camera. Assign a key or Shift + key; works without Z-mode.")),
+                    _ => None,
+                };
+                let edit = row(ui, &t.s(action.label), hint.as_deref(), |ui| binding_controls(ui, t, &labels, active));
+                match edit {
+                    Some(BindingClick::Remove(i)) => {
+                        let mut next = keys.to_vec();
+                        next.remove(i);
+                        self.draft.bindings.insert(action.id.to_string(), next);
+                        self.listening = None;
+                        self.note = t.a("Cleared: <<1>>.", &[&code_label(&keys[i])]);
+                    }
+                    Some(BindingClick::Capture(slot)) => {
+                        self.listening = Some(BindingTarget { action: action.id, slot });
+                        self.note = t.a(if is_fov_action(action.id) { "Press a key or Shift + key for \"<<1>>\"..." } else { "Press a key for \"<<1>>\"..." }, &[&t.s(action.label)]);
+                    }
+                    None => {}
                 }
             }
             ui.add_space(4.0);
@@ -888,37 +939,50 @@ impl OptionsPanel {
         row(ui, &t.s("Steering"), None, |ui| { ui.label(t.s("Left stick")); });
         muted(ui, &t.s(&self.pad_note));
         let pad = merge_pad_bindings(Some(&s.pad_bindings));
-        let listening = self.pad.as_ref().map(|p| p.action);
+        let listening = self.pad.as_ref().map(|p| p.target);
         let mut picked = None;
+        let mut cleared = None;
         let mut group = Some(ActionGroup::Driving);
         for id in pad_actions() {
             let action = ACTIONS.iter().find(|a| a.id == id).expect("pad action has a shared label");
             if group != Some(action.group) {
                 if group == Some(ActionGroup::Camera) {
                     look_back_options(ui, t, s);
-                    ui.checkbox(&mut s.pad_camera_rotation, t.s("Enable Right Stick Camera Control"))
-                        .on_hover_text(t.s("Disables both axes of the right stick for camera rotation only. Camera buttons, zoom and quick chat still work."));
                 }
                 control_heading(ui, &t.s(action.group.label()));
                 group = Some(action.group);
             }
             let label = action.label;
-            let text = if listening == Some(id) {
-                "...".to_string()
-            } else if pad.buttons(id).is_empty() {
-                t.s("None")
-            } else {
-                pad.buttons(id).iter().map(|b| t.s(&pad_button_label(*b))).collect::<Vec<_>>().join(" / ")
+            let labels: Vec<_> = pad.buttons(id).iter().map(|b| t.s(&pad_button_label(*b))).collect();
+            let active = listening.filter(|l| l.action == id);
+            let hint = match id {
+                "recenter" => Some(t.s("Reserved for future VR support; currently has no effect.")),
+                "recenterCamera" => Some(t.s("Resets camera direction, distance and FOV zoom.")),
+                "zoomIn" | "zoomOut" => Some(t.s("Moves the chase camera closer or farther; fixed-position views keep their existing lens zoom.")),
+                "fovZoomIn" | "fovZoomOut" => Some(t.s("Changes the field of view without moving the camera. Assign a button or right-stick direction; works without Z-mode.")),
+                _ => None,
             };
-            let hint = (id == "recenter").then(|| t.s("Reserved for future VR support; currently has no effect."));
-            if row(ui, &t.s(label), hint.as_deref(), |ui| ui.selectable_label(listening == Some(id), text).clicked()) {
-                picked = Some(id);
+            let edit = row(ui, &t.s(label), hint.as_deref(), |ui| binding_controls(ui, t, &labels, active));
+            match edit {
+                Some(BindingClick::Remove(i)) => cleared = Some((id, i)),
+                Some(BindingClick::Capture(slot)) => picked = Some(BindingTarget { action: id, slot }),
+                None => {}
             }
         }
-        if let Some(id) = picked {
-            // A button held when the wait starts (A, pressing this very button) must be let go first.
-            self.pad = Some(PadListen { action: id, until: Instant::now() + PAD_WAIT, before: host.pad_buttons() });
-            self.pad_note = t.a("Press a gamepad button for \"<<1>>\"...", &[&t.s(pad_action_label(id))]);
+        if let Some((id, i)) = cleared {
+            let mut next = pad.buttons(id).to_vec();
+            let removed = next.remove(i);
+            self.draft.pad_bindings.insert(id.to_string(), next);
+            self.pad = None;
+            self.pad_note = t.a("Cleared: <<1>>.", &[&pad_button_label(removed)]);
+        }
+        if let Some(target) = picked {
+            // A button held when the wait starts must be let go first.
+            self.pad = Some(PadListen { target, until: Instant::now() + PAD_WAIT, before: host.pad_buttons() });
+            self.pad_note = t.a(
+                if supports_stick_directions(target.action) { "Press a button or move the right stick for \"<<1>>\"..." } else { "Press a gamepad button for \"<<1>>\"..." },
+                &[&t.s(pad_action_label(target.action))],
+            );
         }
         ui.add_space(4.0);
         if ui.button(t.s("Reset gamepad")).clicked() {
@@ -1095,16 +1159,14 @@ impl OptionsPanel {
                     ("Toggle Z-mode", "Z"),
                 ]);
                 control_heading(ui, &t.s("Legacy Z-mode Controls"));
-                muted(ui, &t.s("While GOLD is active, press Z for legacy zoom and scene statistics, including polygon and model counts."));
-                shortcut_row(ui, t, "Legacy zoom (increase)", &key("cameraUp"));
-                shortcut_row(ui, t, "Legacy zoom (decrease)", &key("cameraDown"));
-                shortcut_row(ui, t, "Increase zoom (Shift)", &shifted("cameraUp"));
-                shortcut_row(ui, t, "Decrease zoom (Shift)", &shifted("cameraDown"));
+                muted(ui, &t.s("While GOLD is active, press Z for scene statistics, including polygon and model counts."));
+                shortcut_row(ui, t, "Camera FOV Zoom In", &key("fovZoomIn"));
+                shortcut_row(ui, t, "Camera FOV Zoom Out", &key("fovZoomOut"));
                 shortcut_rows(ui, t, &[
                     ("Load situation", "Ctrl / Alt + L"),
                     ("Stop / start CPU trucks", "X"),
                 ]);
-                muted(ui, &t.s("Legacy zoom uses the Camera Up / Down bindings. Hold Shift when only the Z-mode cameras option is enabled; no Shift is needed in active Z-mode. X requires active Z-mode. This is separate from the normal Camera Zoom controls."));
+                muted(ui, &t.s("FOV zoom now has its own bindings under Keys. It works with or without GOLD or Z-mode and does not move the chase camera. X requires active Z-mode."));
                 control_heading(ui, &t.s("Slew Controls"));
                 muted(ui, &t.s("Slew mode lets you reposition and rotate the truck without normal driving physics."));
                 shortcut_rows(ui, t, &[
@@ -1125,12 +1187,21 @@ impl OptionsPanel {
     fn poll_pad(&mut self, host: &mut dyn PanelHost) {
         let Some(listen) = self.pad.as_mut() else { return };
         let now = host.pad_buttons();
-        let pressed = new_press(&listen.before, &now);
+        let pressed = (0..now.len()).find(|&i| {
+            is_bindable_pad_input(listen.target.action, i) && now[i] && !listen.before.get(i).copied().unwrap_or(false)
+        });
         listen.before = now;
         if let Some(button) = pressed {
-            let action = listen.action;
-            self.draft.pad_bindings = bind_pad_button(Some(&self.draft.pad_bindings), action, button);
-            self.pad_note = format!("{}: {}.", pad_action_label(action), pad_button_label(button));
+            let target = listen.target;
+            let action = target.action;
+            let pad = merge_pad_bindings(Some(&self.draft.pad_bindings));
+            let previous = pad_conflict_for(&pad, button, action);
+            self.draft.pad_bindings = edit_pad_binding(Some(&self.draft.pad_bindings), action, target.slot, button);
+            self.pad_note = if let Some(other) = previous {
+                format!("Moved {} from {} to {}.", pad_button_label(button), pad_action_label(other), pad_action_label(action))
+            } else {
+                format!("{}: {}.", pad_action_label(action), pad_button_label(button))
+            };
             self.pad = None;
             self.pad_until = Some(Instant::now() + PAD_RELEASE);
         } else if Instant::now() > listen.until {
@@ -1453,7 +1524,7 @@ impl OptionsPanel {
         let s = &mut self.draft;
         toggle(ui, &t.s("Camera clearance"), &mut s.camera_clearance, Some(&t.s("The chase camera keeps a few feet over the ground, easing back down after a crest. Off, it may touch the ground, as in the game")));
         toggle(ui, &t.s("Follow the slope"), &mut s.camera_follow_slope, Some(&t.s("The chase camera keeps its angle to the truck up and down hills, so you see the back of the truck, not its roof or its bumper. Off, it stays level with the horizon, as in the game. Not in OpenMTM2")));
-        toggle(ui, &t.s("Z-mode cameras"), &mut s.z_mode_cameras, Some(&t.s("Zoom with Shift and - or + (hold them to zoom on smoothly; a gamepad's D-pad left and right), orbit with Insert and Delete, and the Inertia view, in any race without GOLD mode. The zoom is kept for the next races")));
+        toggle(ui, &t.s("Z-mode cameras"), &mut s.z_mode_cameras, Some(&t.s("Enable the Inertia view and Z-mode track-loading shortcut in any race without GOLD. FOV zoom is independently configurable under Keys and works without this option.")));
         toggle(ui, &t.s("Reverse camera tilt"), &mut s.camera_tilt_swap, Some(&t.s("Keypad plus raises the chase camera and keypad minus lowers it; the game's keys do the opposite. A gamepad's right stick tilts it either way")));
         // The main mouse look switch now lives in Keys > Mouse (same saved freeLook setting).
         toggle(ui, &t.s("Click to look"), &mut s.free_look_drag, Some(&t.s("With Free look: the mouse looks round only while a button is held on the picture, so moving it off the screen does not turn the camera")));
@@ -1758,6 +1829,64 @@ fn look_back_options(ui: &mut Ui, t: &Tr, s: &mut Settings) {
     ui.checkbox(&mut s.momentary_external_look_back, t.s("Momentary Look Back (External Views)"));
     ui.add(egui::Label::new(t.s("Checked: Hold Look Back to look behind the truck in external views; release to look forward. Unchecked: The rear view stays active until you press Look Forward.")).wrap());
     ui.add_space(5.0);
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum BindingClick {
+    Capture(Option<usize>),
+    Remove(usize),
+}
+
+/// Keep the compact, paired control rows. When several long bindings do not fit,
+/// the row opens an individual binding list instead of clipping or hiding them.
+fn binding_controls(ui: &mut Ui, t: &Tr, labels: &[String], active: Option<BindingTarget>) -> Option<BindingClick> {
+    ui.spacing_mut().item_spacing.x = 3.0;
+    let adding = active.is_some_and(|l| l.slot.is_none());
+    let mut edit = None;
+    if ui.add(egui::Button::selectable(adding, if adding { "..." } else { "+" }).small())
+        .on_hover_text(t.s("Add another binding")).clicked() {
+        edit = Some(BindingClick::Capture(None));
+    }
+    if labels.is_empty() {
+        ui.add(egui::Label::new(t.s("Unassigned")).truncate());
+        return edit;
+    }
+    let font = egui::TextStyle::Button.resolve(ui.style());
+    let width = |label: &str| ui.painter().layout_no_wrap(label.to_string(), font.clone(), ui.visuals().text_color()).size().x;
+    let needed: f32 = labels.iter().map(|label| width(label) + 36.0).sum();
+    let show_list = needed > ui.available_width();
+    if show_list {
+        let summary = if active.is_some_and(|l| l.slot.is_some()) { "...".to_string() } else { labels.join(" / ") };
+        let response = ui.add(egui::Button::new(&summary).truncate()).on_hover_text(t.s("Edit individual bindings"));
+        egui::Popup::menu(&response).show(|ui| {
+            for (i, label) in labels.iter().enumerate() {
+                ui.horizontal(|ui| {
+                    let editing = active.is_some_and(|l| l.slot == Some(i));
+                    if ui.button(if editing { "..." } else { label }).clicked() {
+                        edit = Some(BindingClick::Capture(Some(i)));
+                        ui.close();
+                    }
+                    if ui.small_button("×").on_hover_text(t.s("Remove this binding")).clicked() {
+                        edit = Some(BindingClick::Remove(i));
+                        ui.close();
+                    }
+                });
+            }
+        });
+    } else {
+        // Options cells flow right-to-left, so reverse the list to show it in stored order.
+        for (i, label) in labels.iter().enumerate().rev() {
+            let editing = active.is_some_and(|l| l.slot == Some(i));
+            if ui.small_button("×").on_hover_text(t.s("Remove this binding")).clicked() {
+                edit = Some(BindingClick::Remove(i));
+            }
+            if ui.add(egui::Button::selectable(editing, if editing { "..." } else { label }).truncate())
+                .on_hover_text(label).clicked() {
+                edit = Some(BindingClick::Capture(Some(i)));
+            }
+        }
+    }
+    edit
 }
 
 /// The section headings use a separate real bold face, keeping the ordinary rows compact.
@@ -2148,28 +2277,53 @@ mod tests {
     }
 
     #[test]
-    fn a_key_bound_leaves_the_action_that_had_it_and_escape_cancels() {
+    fn keyboard_alternatives_add_replace_move_without_erasing_siblings() {
         let mut host = Host::default();
         let mut panel = OptionsPanel::new();
         panel.open(&Settings::default(), &mut host, None, None);
         assert!(!panel.capture_key("KeyQ"), "nothing is being bound");
-        let accelerate = merge_bindings(None).keys("accelerate").to_vec();
-        panel.listening = Some("brake");
+        panel.listening = Some(BindingTarget { action: "brake", slot: None });
         assert!(panel.capturing_keys());
-        assert!(panel.capture_key(&accelerate[0]));
+        assert!(panel.capture_key("KeyW"));
         let now = merge_bindings(Some(&panel.draft.bindings));
-        assert_eq!(now.keys("brake"), [accelerate[0].clone()]);
-        assert!(!now.keys("accelerate").contains(&accelerate[0]));
-        assert!(!now.keys("accelerate").is_empty());
-        panel.listening = Some("brake");
+        assert_eq!(now.keys("brake"), ["ArrowDown", "KeyS", "KeyW"]);
+        assert_eq!(now.keys("accelerate"), ["ArrowUp"]);
+        assert!(panel.note.contains("Moved"));
+        panel.listening = Some(BindingTarget { action: "brake", slot: Some(1) });
         assert!(panel.capture_key("KeyB"));
         let now = merge_bindings(Some(&panel.draft.bindings));
         assert!(now.keys("handbrake").is_empty());
-        assert_eq!(now.keys("brake"), ["KeyB"]);
+        assert_eq!(now.keys("brake"), ["ArrowDown", "KeyB", "KeyW"]);
+        panel.listening = Some(BindingTarget { action: "brake", slot: None });
+        assert!(panel.capture_key("KeyW"));
+        assert_eq!(merge_bindings(Some(&panel.draft.bindings)).keys("brake"), ["ArrowDown", "KeyB", "KeyW"]);
         assert!(panel.unsaved());
-        panel.listening = Some("left");
+        panel.listening = Some(BindingTarget { action: "left", slot: None });
         assert!(panel.capture_key("Escape"));
         assert_eq!(panel.note, "Cancelled.");
+        assert_eq!(merge_bindings(Some(&panel.draft.bindings)).keys("left"), ["ArrowLeft", "KeyA"]);
+        let saved = Settings::from_json(&panel.draft.to_json());
+        assert_eq!(merge_bindings(Some(&saved.bindings)).keys("brake"), ["ArrowDown", "KeyB", "KeyW"]);
+    }
+
+    #[test]
+    fn fov_capture_accepts_shift_chords_without_stealing_plain_tilt() {
+        let mut host = Host::default();
+        let mut panel = OptionsPanel::new();
+        panel.open(&Settings::default(), &mut host, None, None);
+        let target = BindingTarget { action: "fovZoomOut", slot: None };
+        panel.listening = Some(target);
+        assert!(panel.capture_key_with_shift("ShiftLeft", true));
+        assert_eq!(panel.listening, Some(target));
+        assert!(panel.capture_key_with_shift("Minus", true));
+        let b = merge_bindings(Some(&panel.draft.bindings));
+        assert_eq!(b.keys("fovZoomOut"), ["Shift+Minus", "Shift+NumpadSubtract"]);
+        assert_eq!(b.keys("cameraUp"), ["Minus", "NumpadSubtract"]);
+        panel.listening = Some(BindingTarget { action: "fovZoomIn", slot: Some(0) });
+        assert!(panel.capture_key_with_shift("KeyJ", false));
+        let b = merge_bindings(Some(&panel.draft.bindings));
+        assert_eq!(b.keys("fovZoomIn"), ["KeyJ", "Shift+NumpadAdd"]);
+        assert_eq!(b.keys("cameraDown"), ["Equal", "NumpadAdd"]);
     }
 
     #[test]
@@ -2177,7 +2331,7 @@ mod tests {
         let mut host = Host { buttons: vec![true, false, false] };
         let mut panel = OptionsPanel::new();
         panel.open(&Settings::default(), &mut host, None, None);
-        panel.pad = Some(PadListen { action: "camera", until: Instant::now() + PAD_WAIT, before: host.pad_buttons() });
+        panel.pad = Some(PadListen { target: BindingTarget { action: "camera", slot: Some(0) }, until: Instant::now() + PAD_WAIT, before: host.pad_buttons() });
         panel.poll_pad(&mut host);
         assert!(panel.pad.is_some(), "A was already held");
         host.buttons = vec![true, false, true];
@@ -2185,6 +2339,33 @@ mod tests {
         assert!(panel.pad.is_none());
         assert!(panel.pad_captured());
         assert_eq!(merge_pad_bindings(Some(&panel.draft.pad_bindings)).buttons("camera"), [2]);
+    }
+
+    #[test]
+    fn a_right_stick_direction_can_be_captured_but_not_for_driving() {
+        use omc_rules::input::pad_bindings::pad;
+        let mut host = Host { buttons: vec![false; pad::RS_DOWN + 1] };
+        let mut panel = OptionsPanel::new();
+        panel.open(&Settings::default(), &mut host, None, None);
+        host.buttons[pad::RS_LEFT] = true;
+        panel.pad = Some(PadListen { target: BindingTarget { action: "zoomIn", slot: None }, until: Instant::now() + PAD_WAIT, before: host.pad_buttons() });
+        panel.poll_pad(&mut host);
+        assert!(panel.pad.is_some(), "a stick held on entry is not captured");
+        host.buttons[pad::RS_LEFT] = false;
+        panel.poll_pad(&mut host);
+        host.buttons[pad::RS_LEFT] = true;
+        panel.poll_pad(&mut host);
+        assert!(panel.pad.is_none());
+        let b = merge_pad_bindings(Some(&panel.draft.pad_bindings));
+        assert_eq!(b.buttons("zoomIn"), [pad::RIGHT, pad::RS_LEFT]);
+        assert!(b.buttons("viewLeft").is_empty());
+        panel.pad = Some(PadListen { target: BindingTarget { action: "shiftUp", slot: Some(0) }, until: Instant::now() + PAD_WAIT, before: host.pad_buttons() });
+        host.buttons[pad::RS_RIGHT] = true;
+        panel.poll_pad(&mut host);
+        assert!(panel.pad.is_some());
+        host.buttons[pad::A] = true;
+        panel.poll_pad(&mut host);
+        assert_eq!(merge_pad_bindings(Some(&panel.draft.pad_bindings)).buttons("shiftUp"), [pad::A]);
     }
 
     #[test]
