@@ -3,7 +3,7 @@
 //! around the best genome, guided by where the truck lost time or needed rescue.
 
 use crate::{
-    build_template, fnv, load_profiles, result_from_sim, selected_jobs, simulate, simulate_perturbed, summarize, write_history, Args,
+    build_template, load_profiles, result_from_sim, selected_jobs, simulate_perturbed, summarize, write_history, Args,
     Perturb, Profiles, RunMeta, SimResult, TrackResult, TrackTemplate, Tuning,
 };
 use rayon::prelude::*;

@@ -1417,7 +1417,7 @@ fn neural_static_segment(course: &[CourseSegment], w: &World, wf: f64, start_seg
         let seg = &course[idx];
         let (wx, wz, heading, speed, curv, width, bank, is_arc) = match seg {
             CourseSegment::Straight(st) => {
-                let (dx, dy, dz) = (st.end[0] - st.start[0], st.end[1] - st.start[1], st.end[2] - st.start[2]);
+                let (dx, _dy, dz) = (st.end[0] - st.start[0], st.end[1] - st.start[1], st.end[2] - st.start[2]);
                 (st.start[0] + dx * u, st.start[2] + dz * u, dx.atan2(dz), st.speed, 0.0, st.track_width, 0.0, 0.0)
             }
             CourseSegment::Arc(a) => {
@@ -1837,7 +1837,7 @@ fn cell_key(cx: i64, cz: i64) -> i64 {
 
 impl Session {
     /// A session from its init payload (`createSession`).
-    pub fn new(mut init: SessionInit) -> Result<Session, SessionError> {
+    pub fn new(init: SessionInit) -> Result<Session, SessionError> {
         // The extension mode's runtime (game/extensions/session-loader.js `createExtensionSession`); every ported mode
         // keeps the track's ground and the model's rules (`extensionSessionGround`, `extensionSimRules`).
         let extension_payload = init.extension.as_ref().filter(|_| init.race.is_some()).filter(|v| !v.is_null()).cloned();
@@ -3656,8 +3656,6 @@ struct AheadPoint {
     heading: f64,
     speed: f64,
     curv: f64,
-    width: f64,
-    bank: f64,
     is_arc: f64,
     speed_limit: f64,
 }
@@ -3707,7 +3705,7 @@ fn sample_course_ahead(course: &[CourseSegment], start_seg: usize, start_u: f64,
                     let x = st.start[0] + dx * uu;
                     let z = st.start[2] + dz * uu;
                     let limit = if st.ctype == 1 && st.speed_limit >= 10.0 { st.speed_limit } else { f64::INFINITY };
-                    AheadPoint { x, z, heading: dx.atan2(dz), speed: st.speed, curv: 0.0, width: st.track_width, bank: 0.0, is_arc: 0.0, speed_limit: limit }
+                    AheadPoint { x, z, heading: dx.atan2(dz), speed: st.speed, curv: 0.0, is_arc: 0.0, speed_limit: limit }
                 }
                 CourseSegment::Arc(a) => {
                     let span_a = crate::cpu_pace::wrap_pi(a.exit_angle - a.entry_angle);
@@ -3720,8 +3718,6 @@ fn sample_course_ahead(course: &[CourseSegment], start_seg: usize, start_u: f64,
                         heading: ang + sign * std::f64::consts::FRAC_PI_2,
                         speed: a.speed,
                         curv: sign / a.radius.max(1e-3),
-                        width: 16.0,
-                        bank: a.bank,
                         is_arc: 1.0,
                         speed_limit: f64::INFINITY,
                     }
@@ -4774,7 +4770,6 @@ impl Session {
         let mut signature: Vec<f64> = Vec::with_capacity(32);
         let mut course_total = 0.0f64;
         if ncourse > 0 && !w.course_lifted {
-            const COURSE_SAMPLES: usize = 64;
             let start_seg = s.ap.segment % ncourse;
             let sc = {
                 let mut cache = self.neural_static.borrow_mut();
@@ -4835,7 +4830,7 @@ impl Session {
                 let seg = &course[idx];
                 let (wx, wz, heading, speed, curv, width, bank, is_arc) = match seg {
                     CourseSegment::Straight(st) => {
-                        let (dx, dy, dz) = (st.end[0] - st.start[0], st.end[1] - st.start[1], st.end[2] - st.start[2]);
+                        let (dx, _dy, dz) = (st.end[0] - st.start[0], st.end[1] - st.start[1], st.end[2] - st.start[2]);
                         (st.start[0] + dx * u, st.start[2] + dz * u, dx.atan2(dz), st.speed, 0.0, st.track_width, 0.0, 0.0)
                     }
                     CourseSegment::Arc(a) => {
@@ -4881,7 +4876,7 @@ impl Session {
             for seg in course.iter() {
                 let len = span(seg);
                 let wt = len / total.max(1e-6);
-                let (speed, curv, width, bank, is_arc, hx, hz) = match seg {
+                let (speed, curv, width, bank, _is_arc, hx, hz) = match seg {
                     CourseSegment::Straight(st) => (st.speed, 0.0, st.track_width, 0.0, 0.0, (st.start[0]+st.end[0])*0.5, (st.start[2]+st.end[2])*0.5),
                     CourseSegment::Arc(a) => {
                         let sign = if crate::cpu_pace::wrap_pi(a.exit_angle - a.entry_angle) >= 0.0 { 1.0 } else { -1.0 };
@@ -5371,7 +5366,7 @@ impl Session {
             if let Some(slot) = self.neural_last_features.get_mut(i) { *slot = Some(feats.clone()); }
         }
         let Some(policy) = self.ai_neural.as_ref() else { return };
-        let (mut steer_raw, mut target_speed) = policy.controls_for(&feats);
+        let (steer_raw, target_speed) = policy.controls_for(&feats);
         let (steer_slew, yaw_damp, speed_gain) = policy.active_actuator(&feats);
         let dt = self.world.step;
         let steer_cmd = (steer_raw - yaw_damp * self.trucks[i].state.rates[2]).clamp(-NEURAL_STEER_LIMIT, NEURAL_STEER_LIMIT);

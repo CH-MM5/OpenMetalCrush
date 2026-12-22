@@ -1,6 +1,8 @@
 //! Map-derived checkpoint route planning: shortest drivable path through the checkpoint gates in order,
 //! using terrain height/slope/roughness and static collision boxes only (no track IDs or stored routes).
 
+#![allow(dead_code)]
+
 use crate::session::Session;
 use openphotex_sim::mtm2::SitStraightInput;
 use std::cmp::Reverse;

@@ -7,8 +7,6 @@ use rayon::prelude::*;
 use std::path::PathBuf;
 use std::sync::atomic::Ordering;
 
-fn sigmoid(x: f64) -> f64 { 1.0 / (1.0 + (-x).exp()) }
-
 /// Layer offsets into the flat `weights`/`biases` arrays.
 fn layer_offsets(dims: &[usize]) -> (Vec<usize>, Vec<usize>) {
     let mut wo = Vec::new();
@@ -21,77 +19,6 @@ fn layer_offsets(dims: &[usize]) -> (Vec<usize>, Vec<usize>) {
         b += pair[1];
     }
     (wo, bo)
-}
-
-fn forward_cache(policy: &NeuralPolicy, x: &[f64]) -> (Vec<Vec<f64>>, Vec<Vec<f64>>, [f64; 3]) {
-    let (wo, bo) = layer_offsets(&policy.dims);
-    let layers = policy.dims.len() - 1;
-    let mut a = vec![vec![0.0; policy.dims[0]]];
-    for (i, v) in a[0].iter_mut().enumerate() {
-        *v = x.get(i).copied().unwrap_or(0.0).clamp(-5.0, 5.0);
-    }
-    let mut zs = Vec::with_capacity(layers);
-    for l in 0..layers {
-        let inp = policy.dims[l];
-        let out = policy.dims[l + 1];
-        let mut z = vec![0.0; out];
-        for o in 0..out {
-            let mut s = policy.biases[bo[l] + o];
-            let row = wo[l] + o * inp;
-            for i in 0..inp {
-                s += policy.weights[row + i] * a[l][i];
-            }
-            z[o] = s;
-        }
-        let mut next = z.clone();
-        if l + 1 < layers {
-            for v in &mut next { *v = v.tanh(); }
-        }
-        a.push(next);
-        zs.push(z);
-    }
-    let zlast = zs.last().cloned().unwrap_or_else(|| vec![0.0; 3]);
-    let out = [zlast.first().copied().unwrap_or(0.0), zlast.get(1).copied().unwrap_or(0.0), zlast.get(2).copied().unwrap_or(0.0)];
-    (a, zs, out)
-}
-
-fn sample_loss_grad(policy: &NeuralPolicy, s: &NeuralSample, grad_w: &mut [f64], grad_b: &mut [f64]) -> f64 {
-    let (a, _zs, z) = forward_cache(policy, &s.x);
-    let (wo, bo) = layer_offsets(&policy.dims);
-    let layers = policy.dims.len() - 1;
-    let (base_steer, base_speed) = NeuralPolicy::base_hints(&s.x);
-    let steer = z[0].tanh();
-    let ss = if policy.steer_scale.abs() > 1e-6 { policy.steer_scale } else { 1.0 };
-    let vs = if policy.speed_scale.abs() > 1e-6 { policy.speed_scale } else { 1.0 };
-    let t_steer = s.y[0] / ss - base_steer;
-    let d_steer = steer - t_steer;
-    let d_speed = z[1] - (s.y[1] / vs - base_speed);
-    let loss = 0.5 * d_steer * d_steer + 0.5 * d_speed * d_speed;
-    let mut delta = vec![d_steer * (1.0 - steer * steer), d_speed];
-    for l in (0..layers).rev() {
-        let inp = policy.dims[l];
-        let out = policy.dims[l + 1];
-        for o in 0..out {
-            let d = delta[o];
-            grad_b[bo[l] + o] += d;
-            let row = wo[l] + o * inp;
-            for i in 0..inp {
-                grad_w[row + i] += d * a[l][i];
-            }
-        }
-        if l > 0 {
-            let mut prev = vec![0.0; inp];
-            for i in 0..inp {
-                let mut sum = 0.0;
-                for o in 0..out {
-                    sum += policy.weights[wo[l] + o * inp + i] * delta[o];
-                }
-                prev[i] = sum * (1.0 - a[l][i] * a[l][i]);
-            }
-            delta = prev;
-        }
-    }
-    loss
 }
 
 fn encode_for_training(policy: &NeuralPolicy, x: &[f64]) -> (Vec<f64>, Option<([f64; 64], [[f64; 9]; 64])>) {

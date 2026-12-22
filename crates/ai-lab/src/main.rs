@@ -930,7 +930,7 @@ fn checkpoint_course_straights(probe: &Session, init: &SessionInit, radius: f64,
                 }
             }
             CourseSegment::Arc(a) => {
-                let mut span = crate::wrap_angle_f64(a.exit_angle - a.entry_angle);
+                let span = crate::wrap_angle_f64(a.exit_angle - a.entry_angle);
                 if span.abs() < 1e-6 { continue; }
                 let arc_len = a.radius * span.abs();
                 let n = ((arc_len / 8.0).ceil() as usize).max(2);
