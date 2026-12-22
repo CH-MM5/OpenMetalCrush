@@ -20,8 +20,9 @@
 use crate::box_pairs::{for_each_box_pair, BoxPairScratch, PairBox};
 use crate::cp4_sync::{self, create_cp4_sync, Cp4Sync, Hit, HitHistory, OwnPose};
 use crate::course_ground::{create_course_ground, CourseGround};
-use crate::course_repair::{bridge_broken_joins, repair_course};
-use crate::course_route::{joined_segment, obstacle_ahead, off_course, pick_route, CLOSE_FT, STOPPED_FT_S};
+use crate::course_repair::{advance_repair_autopilot_segment, bridge_broken_joins, repair_course};
+use crate::course_torus::{align_course, build_lifted_course, closing_shift, lift_straights, segment_near};
+use crate::course_route::{obstacle_ahead, CLOSE_FT, STOPPED_FT_S};
 use crate::cpu_control::{cpu_avoid_step, cpu_control_before, cpu_control_step, create_cpu_control_tuned, CpuControl};
 use crate::cpu_pace::{
     cpu_pace_factor, cpu_pace_observe, create_cpu_pace_tuned, is_sliding, is_spun, segment_curvature, segment_heading, CpuPace,
@@ -1165,6 +1166,8 @@ pub struct World {
     course_ground: Option<CourseGround>,
     pub course: Vec<CourseSegment>,
     pub routes: Vec<Vec<CourseSegment>>,
+    /// Whether the simple torus lift moved any straight of the course or a route.
+    pub course_lifted: bool,
     mirrored: Vec<CourseSegment>,
     cpx_courses: Vec<Option<Vec<CourseSegment>>>,
     frame_dt: Option<f64>,
@@ -2058,6 +2061,7 @@ impl Session {
             course_ground,
             course: Vec::new(),
             routes: Vec::new(),
+            course_lifted: false,
             mirrored: Vec::new(),
             cpx_courses: Vec::new(),
             frame_dt: None,
@@ -2086,18 +2090,32 @@ impl Session {
         // 12, 14.22). A course the game cannot build is no course. Under the OMTM2 drivers the joins the game's arc
         // rule cannot drive are rebuilt (game/course-repair.js).
         let options = CourseBuildOptions { sonic_track, grip_k: Some(if sonic_track && difficulty == difficulty::PROFESSIONAL { 2.0 } else { 1.75 }) };
+        let lifted_flag = std::cell::Cell::new(false);
+        let straights_changed = |raw: &[SitStraightInput], lifted: &[SitStraightInput]| {
+            raw.iter().zip(lifted).any(|(a, b)| a.start_ft[0] != b.start_ft[0] || a.start_ft[2] != b.start_ft[2] || a.end_ft[0] != b.end_ft[0] || a.end_ft[2] != b.end_ft[2])
+        };
         let race_built = |world: &World, straights: &[SitStraightInput]| -> Vec<CourseSegment> {
-            let h = |x: f64, z: f64| world.ap_height(x, z);
-            let built = bridge_broken_joins(build_course(straights, &h, &options), &h, &options).0;
+            let wf = world.world_ft;
+            let lifted = lift_straights(straights, wf);
+            let [csx, csz] = closing_shift(&lifted, wf);
+            let changed = straights_changed(straights, &lifted) || (csx != 0.0 || csz != 0.0);
+            if changed { lifted_flag.set(true); }
+            let h = |x: f64, z: f64| if changed { world.ap_height(x.rem_euclid(wf), z.rem_euclid(wf)) } else { world.ap_height(x, z) };
+            let built = bridge_broken_joins(build_lifted_course(&lifted, &h, &options, wf), &h, &options).0;
             if world.ai_behaviour == AiBehaviour::Omtm2 { repair_course(built, &h, &options).0 } else { built }
         };
         let built = |world: &World, straights: &[SitStraightInput]| -> Vec<CourseSegment> {
-            let h = |x: f64, z: f64| world.ap_height(x, z);
-            build_course(straights, &h, &options)
+            let wf = world.world_ft;
+            let lifted = lift_straights(straights, wf);
+            let [csx, csz] = closing_shift(&lifted, wf);
+            let changed = straights_changed(straights, &lifted) || (csx != 0.0 || csz != 0.0);
+            let h = |x: f64, z: f64| if changed { world.ap_height(x.rem_euclid(wf), z.rem_euclid(wf)) } else { world.ap_height(x, z) };
+            build_lifted_course(&lifted, &h, &options, wf)
         };
         world.course = usable_course(race_built(&world, init.course.as_deref().unwrap_or(&[])));
         // The SIT's other courses (game/course-route.js).
         world.routes = init.route_courses.iter().map(|c| usable_course(race_built(&world, c))).filter(|c| !c.is_empty()).collect();
+        world.course_lifted = lifted_flag.get();
         // The computer trucks steer by the game's frame time: `opponentFps` is the frame rate they drive as if the
         // game ran at; CP4 runs the autopilot once a tick with the whole tick as its frame time (10.2).
         if let Some(fps) = init.opponent_fps {
@@ -2981,14 +2999,22 @@ fn recovery_of(env: &Env<'_>, t: &mut Truck, i: Option<usize>) {
     let i = i.unwrap_or(t.state.ap.segment);
     let n = own.len();
     let rev = env.reversed;
-    t.recovery.segment = oriented_segment(own, i, rev);
+    let wf = env.world.world_ft;
+    let lifted = env.world.course_lifted;
+    t.recovery.segment = oriented_segment(own, i, rev).map(|s| if lifted { segment_near(&s, &t.state.pos, wf) } else { s });
     let prev = if rev { (i + 1) % n } else { (i + n - 1) % n };
-    t.recovery.previous = oriented_segment(own, prev, rev);
+    t.recovery.previous = oriented_segment(own, prev, rev).map(|s| if lifted { segment_near(&s, &t.state.pos, wf) } else { s });
     // CP4 beta 0.55: a righted computer truck faces the course 100 ft on from its nearest point; asked only near rest.
     if t.recovery.cpu_self_right && !t.recovery.player {
         let v = t.state.bvel;
         t.recovery.face_target = if hypot3(v[0], v[1], v[2]) < 1.0 {
-            course_look_ahead(&oriented_course(own, rev), &t.state.pos, SELF_RIGHT_LOOK_FT, Some(i))
+            let oriented = oriented_course(own, rev);
+            if lifted {
+                let aligned = align_course(&oriented, i, &t.state.pos, wf);
+                course_look_ahead(&aligned, &t.state.pos, SELF_RIGHT_LOOK_FT, Some(i))
+            } else {
+                course_look_ahead(&oriented, &t.state.pos, SELF_RIGHT_LOOK_FT, Some(i))
+            }
         } else {
             None
         };
@@ -3052,7 +3078,14 @@ fn watch_headway(env: &Env<'_>, t: &mut Truck, patience: f64) {
 /// Where a computer truck is going: its segment's end, on the course it is taking to its own or its own (`aimOf`).
 fn aim_of(env: &Env<'_>, t: &mut Truck) -> Option<[f64; 3]> {
     match t.route {
-        Some(r) => segment_aim(env.world.routes[r.course].get(r.segment)),
+        Some(r) => {
+            if env.world.course_lifted {
+                let aligned = align_course(&env.world.routes[r.course], r.segment, &t.state.pos, env.world.world_ft);
+                segment_aim(aligned.get(r.segment))
+            } else {
+                segment_aim(env.world.routes[r.course].get(r.segment))
+            }
+        }
         None => {
             recovery_of(env, t, None);
             segment_aim(t.recovery.segment.as_ref())
@@ -3159,10 +3192,12 @@ fn obstacles_for(env: &Env<'_>, t: &Truck, still: bool, out: &mut Vec<Circle>, s
         let (heading, look) = travel();
         let own = env.course_of(t);
         let rev = env.reversed;
+        let aligned_own = if w.course_lifted { Some(align_course(own, s.ap.segment, &s.pos, w.world_ft)) } else { None };
+        let own_src: &[CourseSegment] = aligned_own.as_deref().unwrap_or(own);
         // At most nine segments: the window, or the whole course when it is that short.
         let mut window: [Option<CourseSegment>; 9] = [None; 9];
-        for (slot, k) in window.iter_mut().zip(course_window(own.len(), Some(s.ap.segment), 2, 6)) {
-            *slot = oriented_segment(own, k, rev);
+        for (slot, k) in window.iter_mut().zip(course_window(own_src.len(), Some(s.ap.segment), 2, 6)) {
+            *slot = oriented_segment(own_src, k, rev);
         }
         // On the course's own way: within its width (an arc's as the straights') and some room of a segment's line.
         let on_course = |x: f64, z: f64| {
@@ -3210,6 +3245,24 @@ fn keep_control(env: &Env<'_>, t: &mut Truck, sc: &mut ObstacleScratch) {
 /// segment; the truck's own segment, which the race rules keep, is left as it was (`driveRoute`).
 fn drive_route(env: &Env<'_>, t: &mut Truck) {
     let r = t.route.expect("a route");
+    let wf = env.world.world_ft;
+    if env.world.course_lifted {
+        let h = |x: f64, z: f64| env.world.ap_height(x.rem_euclid(wf), z.rem_euclid(wf));
+        let aligned = align_course(&env.world.routes[r.course], r.segment, &t.state.pos, wf);
+        let ctx = AutopilotContext {
+            ai_speed: t.ai_speed,
+            reversed: r.reversed,
+            ..base_ap_context(env.world, &aligned, &h)
+        };
+        let (keep, passed) = (t.state.ap.segment, t.state.ap.segments_passed);
+        t.state.ap.segment = r.segment;
+        advance_repair_autopilot_segment(&mut t.state, &ctx, None);
+        apply_autopilot(&mut t.state, &t.params, &ctx);
+        t.route = Some(Route { segment: t.state.ap.segment, ..r });
+        t.state.ap.segment = keep;
+        t.state.ap.segments_passed = passed;
+        return;
+    }
     let h = |x: f64, z: f64| env.world.ap_height(x, z);
     let ctx = AutopilotContext {
         ai_speed: t.ai_speed,
@@ -3249,13 +3302,15 @@ fn base_ap_context<'a>(world: &'a World, course: &'a [CourseSegment], height: &'
 fn route_step(env: &Env<'_>, t: &mut Truck, sc: &mut ObstacleScratch) -> bool {
     let w = env.world;
     if t.route.is_some() {
-        let Some(at) = joined_segment(&w.course, &t.state.pos) else { return true };
+        let at = if w.course_lifted { crate::course_route::joined_segment_wrapped(&w.course, &t.state.pos, w.world_ft) } else { crate::course_route::joined_segment(&w.course, &t.state.pos) };
+        let Some(at) = at else { return true };
         t.route = None;
         t.state.ap.segment = at;
         recovery_of(env, t, None);
         return false;
     }
-    if !off_course(w.course.get(t.state.ap.segment), &t.state.pos) {
+    let off = if w.course_lifted { crate::course_route::off_course_wrapped(w.course.get(t.state.ap.segment), &t.state.pos, w.world_ft) } else { crate::course_route::off_course(w.course.get(t.state.ap.segment), &t.state.pos) };
+    if !off {
         return false;
     }
     // A look four times a second.
@@ -3280,7 +3335,8 @@ fn route_step(env: &Env<'_>, t: &mut Truck, sc: &mut ObstacleScratch) -> bool {
     obstacles_for(env, t, true, &mut circles, sc);
     let at = obstacle_ahead(&t.state.pos, heading, Some(&height), &circles);
     let Some(at) = at else { return false };
-    if let Some((route, segment)) = pick_route(&w.routes, &t.state.pos) {
+    let picked = if w.course_lifted { crate::course_route::pick_route_wrapped(&w.routes, &t.state.pos, w.world_ft) } else { crate::course_route::pick_route(&w.routes, &t.state.pos) };
+    if let Some((route, segment)) = picked {
         t.route = Some(Route { course: route, segment, reversed: env.reversed });
         t.headway = None;
         return true;
@@ -3305,7 +3361,8 @@ fn fell_off_course(env: &Env<'_>, t: &mut Truck) -> bool {
     let s = &t.state;
     let mut best: Option<(f64, f64, f64)> = None;
     for k in course_window(own.len(), Some(s.ap.segment), 2, 3) {
-        let Some(CourseSegment::Straight(seg)) = oriented_segment(own, k, env.reversed) else { continue };
+        let seg = oriented_segment(own, k, env.reversed).map(|x| if w.course_lifted { segment_near(&x, &s.pos, w.world_ft) } else { x });
+        let Some(CourseSegment::Straight(seg)) = seg else { continue };
         let (dx, dz) = (seg.end[0] - seg.start[0], seg.end[2] - seg.start[2]);
         let l2 = dx * dx + dz * dz;
         if !(l2 > 1e-9) {
@@ -3353,7 +3410,8 @@ fn learn_pace(env: &Env<'_>, t: &mut Truck, missed: bool) {
     let sliding = is_sliding(s);
     // A spin counts with the wheels down: a truck thrown round in the air is not driving too fast.
     let down = s.tires.iter().filter(|w| w.on_ground).count();
-    let spun = down >= 3 && is_spun(s, segment_heading(oriented_segment(&env.world.course, segment, env.reversed).as_ref(), &s.pos));
+    let near_seg = oriented_segment(&env.world.course, segment, env.reversed).map(|x| if env.world.course_lifted { segment_near(&x, &s.pos, env.world.world_ft) } else { x });
+    let spun = down >= 3 && is_spun(s, segment_heading(near_seg.as_ref(), &s.pos));
     // Only what happens while the truck drives the course teaches it.
     let driving = !racer_recovering(t.racer_recovery.as_ref()) && !t.cpu_control.is_some_and(|c| c.turn.is_some());
     let m = t.cpu_pace.as_mut().expect("checked");
@@ -3436,13 +3494,27 @@ impl Session {
     fn apply_autopilot_of(&mut self, i: usize) {
         let (course, drag_mode, traffic, ai_speed, reversed) = self.ap_parts(i);
         let world = &self.world;
-        let h = |x: f64, z: f64| world.ap_height(x, z);
-        let ctx = AutopilotContext { drag_mode, ai_speed, reversed, ..base_ap_context(world, world.course_of(course), &h) };
-        if traffic {
-            apply_autopilot_traffic(&mut self.trucks, i, &ctx);
+        let wf = world.world_ft;
+        if world.course_lifted {
+            let h = |x: f64, z: f64| world.ap_height(x.rem_euclid(wf), z.rem_euclid(wf));
+            let t0 = &self.trucks[i];
+            let aligned = align_course(world.course_of(course), t0.state.ap.segment, &t0.state.pos, wf);
+            let ctx = AutopilotContext { drag_mode, ai_speed, reversed, ..base_ap_context(world, &aligned, &h) };
+            if traffic {
+                apply_autopilot_traffic(&mut self.trucks, i, &ctx);
+            } else {
+                let t = &mut self.trucks[i];
+                apply_autopilot(&mut t.state, &t.params, &ctx);
+            }
         } else {
-            let t = &mut self.trucks[i];
-            apply_autopilot(&mut t.state, &t.params, &ctx);
+            let h = |x: f64, z: f64| world.ap_height(x, z);
+            let ctx = AutopilotContext { drag_mode, ai_speed, reversed, ..base_ap_context(world, world.course_of(course), &h) };
+            if traffic {
+                apply_autopilot_traffic(&mut self.trucks, i, &ctx);
+            } else {
+                let t = &mut self.trucks[i];
+                apply_autopilot(&mut t.state, &t.params, &ctx);
+            }
         }
     }
 
@@ -3450,9 +3522,18 @@ impl Session {
     fn advance_segment_of(&mut self, i: usize) {
         let (course, drag_mode, _, ai_speed, reversed) = self.ap_parts(i);
         let world = &self.world;
-        let h = |x: f64, z: f64| world.ap_height(x, z);
-        let ctx = AutopilotContext { drag_mode, ai_speed, reversed, ..base_ap_context(world, world.course_of(course), &h) };
-        advance_autopilot_segment(&mut self.trucks[i].state, &ctx, None);
+        let wf = world.world_ft;
+        if world.course_lifted {
+            let h = |x: f64, z: f64| world.ap_height(x.rem_euclid(wf), z.rem_euclid(wf));
+            let t0 = &self.trucks[i];
+            let aligned = align_course(world.course_of(course), t0.state.ap.segment, &t0.state.pos, wf);
+            let ctx = AutopilotContext { drag_mode, ai_speed, reversed, ..base_ap_context(world, &aligned, &h) };
+            advance_repair_autopilot_segment(&mut self.trucks[i].state, &ctx, None);
+        } else {
+            let h = |x: f64, z: f64| world.ap_height(x, z);
+            let ctx = AutopilotContext { drag_mode, ai_speed, reversed, ..base_ap_context(world, world.course_of(course), &h) };
+            advance_autopilot_segment(&mut self.trucks[i].state, &ctx, None);
+        }
     }
 
     /// One fixed step with the held keys (the player's truck) (`step`).
@@ -3847,6 +3928,54 @@ pub fn keep_box_sane(b: &mut SimBox, safe: &mut BoxSafe) -> bool {
 }
 
 impl Session {
+    /// `race_tick` with each truck's current course segments aligned to the world copy nearest the truck.
+    fn race_tick_lifted(&mut self, dt: f64) {
+        let world = &self.world;
+        let wf = world.world_ft;
+        let h = |x: f64, z: f64| world.ap_height(x.rem_euclid(wf), z.rem_euclid(wf));
+        let rev = self.reversed;
+        let race = self.race.as_mut().expect("a race");
+        if race_started(race) {
+            let ap_base = oriented_course(&world.course, rev).into_owned();
+            let race_base = oriented_course(&race.course, rev).into_owned();
+            for i in 0..race.trucks.len() {
+                let t = &mut self.trucks[i];
+                let (s, p) = (&mut t.state, &t.params);
+                if race.summit.is_none() {
+                    test_checkpoint(race, i, s, p, dt, None);
+                }
+                let cur = s.ap.segment;
+                let aligned_oriented = align_course(&ap_base, cur, &s.pos, wf);
+                off_course_repick(s, p, &aligned_oriented, race.difficulty, rev);
+                let cur = s.ap.segment;
+                let aligned_race = align_course(&race_base, cur, &s.pos, wf);
+                if let Some(seg) = aligned_race.get(cur) {
+                    let eta = segment_eta(s, p, seg, &h);
+                    s.ap.eta += (eta - s.ap.eta) * dt * 0.75;
+                }
+                let aligned_ctx = align_course(&world.course, cur, &s.pos, wf);
+                let place = race.trucks[i].place;
+                let any_player = race.trucks.iter().any(|o| o.player);
+                let player_first = race.trucks.iter().any(|o| o.player && o.place == 1);
+                let base = base_ap_context(world, &aligned_ctx, &h);
+                let ctx = AutopilotContext {
+                    place: Some(place as f64),
+                    rubber_band: !race.trucks[i].player && !player_first && any_player,
+                    reversed: rev,
+                    ..base
+                };
+                advance_repair_autopilot_segment(s, &ctx, Some(p));
+                let cur = s.ap.segment;
+                let aligned_progress = align_course(&race_base, cur, &s.pos, wf);
+                let progress = segment_progress(s, p, &aligned_progress, race.difficulty);
+                s.ap.progress = progress;
+                race.trucks[i].progress = progress;
+            }
+            race_order(race, &self.trucks);
+        }
+        race.clock += dt;
+    }
+
     /// The race tick and the rules around it (the `if (race)` block of `step`).
     fn race_step(&mut self) {
         let dt = self.world.step;
@@ -3862,7 +3991,9 @@ impl Session {
                 recovery_of(&env, t, None);
             }
         }
-        {
+        if self.world.course_lifted && self.drag.is_none() && self.race.as_ref().is_some_and(|r| race_started(r) && r.summit.is_none()) {
+            self.race_tick_lifted(dt);
+        } else {
             let world = &self.world;
             let h = |x: f64, z: f64| world.ap_height(x, z);
             let course: &[CourseSegment] = if self.drag.is_some() { &[] } else { &world.course };
@@ -4124,8 +4255,27 @@ impl Session {
             let env = Env { world: &self.world, boxes: &self.level_boxes, meta: &self.box_meta, reversed: self.reversed, obstacle_grid: None };
             recovery_of(&env, &mut self.trucks[0], None);
             let world = &self.world;
-            let h = |x: f64, z: f64| world.ap_height(x, z);
-            let ctx = AutopilotContext { reversed: self.reversed, ..base_ap_context(world, &world.course, &h) };
+            let wf = world.world_ft;
+            let ctx_course: &[CourseSegment];
+            let aligned_storage;
+            let h_aligned = |x: f64, z: f64| world.ap_height(x.rem_euclid(wf), z.rem_euclid(wf));
+            let h_plain = |x: f64, z: f64| world.ap_height(x, z);
+            if world.course_lifted {
+                aligned_storage = align_course(&world.course, self.trucks[0].state.ap.segment, &self.trucks[0].state.pos, wf);
+                ctx_course = &aligned_storage;
+                let ctx = AutopilotContext { reversed: self.reversed, ..base_ap_context(world, ctx_course, &h_aligned) };
+                if self.trucks.len() > 1 {
+                    apply_autopilot_traffic(&mut self.trucks, 0, &ctx);
+                } else {
+                    let t = &mut self.trucks[0];
+                    apply_autopilot(&mut t.state, &t.params, &ctx);
+                }
+                let c = &mut self.trucks[0].state.controls;
+                c.steer = steer;
+                c.rear_steer = rear;
+                return;
+            }
+            let ctx = AutopilotContext { reversed: self.reversed, ..base_ap_context(world, &world.course, &h_plain) };
             if self.trucks.len() > 1 {
                 apply_autopilot_traffic(&mut self.trucks, 0, &ctx);
             } else {
@@ -4458,8 +4608,14 @@ impl Session {
             .or_else(|| if racing && w.cp4_rules_055.heli_segment_start && i == 0 { self.segment_start_spot(i) } else { None })
             .or_else(|| {
                 let driven = oriented_course(&w.course, self.reversed);
-                nearest_course_spot(&driven, &here, |x, z, y| w.course_ground(x, z, y), if racing { Some(t.state.ap.segment) } else { None })
-                    .map(|s| (s.pos, s.heading))
+                if w.course_lifted {
+                    let aligned = align_course(&driven, if racing { t.state.ap.segment } else { 0 }, &here, w.world_ft);
+                    nearest_course_spot(&aligned, &here, |x, z, y| w.course_ground(x, z, y), if racing { Some(t.state.ap.segment) } else { None })
+                        .map(|s| (s.pos, s.heading))
+                } else {
+                    nearest_course_spot(&driven, &here, |x, z, y| w.course_ground(x, z, y), if racing { Some(t.state.ap.segment) } else { None })
+                        .map(|s| (s.pos, s.heading))
+                }
             })
             .unwrap_or(([here[0], w.course_ground(here[0], here[2], here[1]), here[2]], t.state.euler[2]));
         // The rescue sets the truck down 200 ft back along the course behind its nearest point, so it never drops it
@@ -4551,11 +4707,14 @@ impl Session {
         let n = own.len();
         let k = t.state.ap.segment % n;
         let prev = if self.reversed { (k + 1) % n } else { (k + n - 1) % n };
-        let (at, heading) = match oriented_segment(own, k, self.reversed)? {
+        let wf = self.world.world_ft;
+        let near = |s: CourseSegment| if self.world.course_lifted { segment_near(&s, &t.state.pos, wf) } else { s };
+        let cur = near(oriented_segment(own, k, self.reversed)?);
+        let (at, heading) = match cur {
             CourseSegment::Straight(st) => (st.start, (st.end[0] - st.start[0]).atan2(st.end[2] - st.start[2])),
             CourseSegment::Arc(a) => {
                 let at = [a.centre[0] + a.entry_angle.sin() * a.radius, a.centre[1], a.centre[2] + a.entry_angle.cos() * a.radius];
-                let heading = match oriented_segment(own, prev, self.reversed) {
+                let heading = match oriented_segment(own, prev, self.reversed).map(near) {
                     Some(CourseSegment::Straight(pv)) => (pv.end[0] - pv.start[0]).atan2(pv.end[2] - pv.start[2]),
                     _ => t.state.euler[2],
                 };
