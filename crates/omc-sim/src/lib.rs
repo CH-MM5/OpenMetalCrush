@@ -45,6 +45,7 @@ pub mod obstacle_avoid;
 pub mod racer_recovery;
 pub mod rumble_ai;
 pub mod session;
+pub mod truck_scale;
 pub mod sound_model;
 pub mod spawn_ground;
 pub mod timing;

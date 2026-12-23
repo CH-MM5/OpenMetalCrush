@@ -2306,7 +2306,9 @@ impl Renderer {
         let up = to_scene(c.up).as_vec3().normalize_or(Vec3::Y);
         let far = f.draw_distance_ft.max(64.0);
         let view = look_to_rh(eye, fwd, up);
-        let mut proj = perspective_rh((c.fov_deg as f32).to_radians(), aspect, NEAR_FT, far);
+        // From inside a small truck its cab is nearer than the usual half foot (race.js `CAMERA_NEAR_FT`).
+        let near = NEAR_FT * f.race.inside.and_then(|k| f.trucks.get(k)).map_or(1.0, |t| t.pose.scale as f32);
+        let mut proj = perspective_rh((c.fov_deg as f32).to_radians(), aspect, near, far);
         // The 3D cockpit's centre row (render/cockpit3d.js `placeCamera`: three.js `projectionMatrix.elements[9]`).
         proj.z_axis.y = f.race.centre_shift;
         // MTM2's water reflections (render/water-mirror.js): with the eye over the game's water, the world mirrored in the
@@ -2814,7 +2816,7 @@ impl Renderer {
                 // and the body, the body its own.
                 let grime = f.race.grime.get(k_truck).copied();
                 // The hubs' height over the body's origin as the wheels are drawn (`truck_matrices`' pivots).
-                let hub_ft = (0..4).map(|i| (d.pose.axles[i / 2].1 + model.tire_lift[i]) as f32).sum::<f32>() / 4.0;
+                let hub_ft = (0..4).map(|i| (d.pose.axle(i / 2).1 + model.tire_lift[i]) as f32).sum::<f32>() / 4.0;
                 let cover = |g: &TruckGrime, k: usize| match k {
                     0 => g.body,
                     1..=4 => g.wheels,
@@ -4529,7 +4531,7 @@ fn truck_reach(t: &TruckModel) -> f32 {
 
 /// For the desktop cockpit, camera-relative body and view rotation in double precision.
 fn cockpit_camera_matrices(pose: &TruckPose, camera: &CameraInput) -> (DMat4, DMat4) {
-    let m = &pose.matrix;
+    let m = pose.matrix.map(|v| v * pose.scale);
     let p = std::array::from_fn::<_, 3, _>(|i| pose.pos[i] - camera.position[i]);
     let relative = DMat4::from_cols_array_2d(&[
         [m[0], m[3], -m[6], 0.0],

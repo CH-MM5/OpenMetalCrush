@@ -29,8 +29,8 @@ pub struct LooseParts {
 
 impl LooseParts {
     /// One frame: `view` the simulation's, `bodies` the trucks' dents (brought up to it), `near` the copy of a place
-    /// nearest the camera's truck.
-    pub fn update(&mut self, view: Option<&PartsView>, bodies: &BodyDents, slot_models: &[usize], trucks: &[TruckModel], near: impl Fn([f64; 3]) -> [f64; 3], renderer: &mut omc_render::renderer::Renderer) {
+    /// nearest the camera's truck, `scale` the trucks' size against their own.
+    pub fn update(&mut self, view: Option<&PartsView>, bodies: &BodyDents, slot_models: &[usize], trucks: &[TruckModel], scale: f64, near: impl Fn([f64; 3]) -> [f64; 3], renderer: &mut omc_render::renderer::Renderer) {
         self.drawn.clear();
         self.glowing.clear();
         let loose = view.map_or(&[][..], |v| &v.loose);
@@ -46,7 +46,7 @@ impl LooseParts {
                     renderer.set_loose_part(l.id, model, l.part, body);
                 }
             }
-            let (pose, on) = placed(l.matrix, near(l.pos), part.pivot);
+            let (pose, on) = placed(l.matrix, near(l.pos), part.pivot, scale);
             self.drawn.push(LoosePart { id: l.id, model, part: l.part, matrix: on });
             if l.age < LAMPS_S && !part.lights.is_empty() {
                 self.glowing.push(Glowing { truck: l.truck, pose, on, lights: part.lights.clone() });
@@ -63,10 +63,10 @@ impl LooseParts {
 
 /// The body's own frame about a loose part at `pos`, turned by `matrix`, its pivot there: in the game's axes and the
 /// scene's.
-fn placed(matrix: [f64; 9], pos: [f64; 3], pivot: [f64; 3]) -> (TruckPose, Mat4) {
-    let origin = std::array::from_fn(|r| pos[r] - (0..3).map(|k| matrix[r * 3 + k] * pivot[k]).sum::<f64>());
-    let on = omc_render::frame::to_scene_matrix(&matrix, pos) * Mat4::from_translation(-Vec3::new(pivot[0] as f32, pivot[1] as f32, -pivot[2] as f32));
-    (TruckPose { pos: origin, matrix, ..Default::default() }, on)
+fn placed(matrix: [f64; 9], pos: [f64; 3], pivot: [f64; 3], scale: f64) -> (TruckPose, Mat4) {
+    let origin = std::array::from_fn(|r| pos[r] - (0..3).map(|k| matrix[r * 3 + k] * pivot[k]).sum::<f64>() * scale);
+    let on = omc_render::frame::to_scene_matrix(&matrix, pos) * Mat4::from_scale(Vec3::splat(scale as f32)) * Mat4::from_translation(-Vec3::new(pivot[0] as f32, pivot[1] as f32, -pivot[2] as f32));
+    (TruckPose { pos: origin, matrix, scale, ..Default::default() }, on)
 }
 
 #[cfg(test)]
@@ -78,10 +78,14 @@ mod tests {
         // A quarter turn about the vertical: the body's +z along the world's +x.
         let m = [0.0, 0.0, 1.0, 0.0, 1.0, 0.0, -1.0, 0.0, 0.0];
         let pivot = [1.0, 4.0, 6.0];
-        let (pose, on) = placed(m, [100.0, 10.0, 200.0], pivot);
+        let (pose, on) = placed(m, [100.0, 10.0, 200.0], pivot, 1.0);
         assert_eq!(pose.pos, [94.0, 6.0, 201.0]);
         // The pivot is where the box is, in the scene's axes, and the body's origin where the pose has it.
         assert!((on.transform_point3(Vec3::new(1.0, 4.0, -6.0)) - Vec3::new(100.0, 10.0, -200.0)).length() < 1e-3);
         assert!((on.transform_point3(Vec3::ZERO) - Vec3::new(94.0, 6.0, -201.0)).length() < 1e-3);
+        // A tiny truck's part: the pivot stays, the body's frame a quarter of the way from it.
+        let (pose, on) = placed(m, [100.0, 10.0, 200.0], pivot, 0.25);
+        assert_eq!(pose.pos, [98.5, 9.0, 200.25]);
+        assert!((on.transform_point3(Vec3::new(1.0, 4.0, -6.0)) - Vec3::new(100.0, 10.0, -200.0)).length() < 1e-3);
     }
 }

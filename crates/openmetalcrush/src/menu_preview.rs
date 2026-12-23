@@ -274,7 +274,7 @@ impl MenuPreview {
             if let Some(st) = l.stands.get(&req.truck) {
                 let heading = if crown { 0.5 + l.turn } else if req.mode == "still" { 0.0 } else { 0.6 };
                 let at = if crown { [WINNER_AT[0], WINNER_AT[2]] } else { [STAND[0], STAND[2]] };
-                let pose = TruckPose { pos: [at[0], st.lift, at[1]], matrix: turned(heading), axles: [(0.0, st.travel[0]), (0.0, st.travel[1])], steer: 0.0, rear_steer: 0.0, tire_angles: [0.0; 4] };
+                let pose = TruckPose { pos: [at[0], st.lift, at[1]], matrix: turned(heading), axles: [(0.0, st.travel[0]), (0.0, st.travel[1])], steer: 0.0, rear_steer: 0.0, tire_angles: [0.0; 4], scale: 1.0 };
                 f.trucks.push(TruckDraw { model: st.model, pose });
             }
             let (eye, at, fov) = if crown {

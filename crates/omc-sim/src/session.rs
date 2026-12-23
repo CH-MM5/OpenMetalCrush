@@ -20,7 +20,7 @@
 use crate::box_pairs::{for_each_box_pair, BoxPairScratch, PairBox};
 use crate::cp4_sync::{self, create_cp4_sync, Cp4Sync, Hit, HitHistory, OwnPose};
 use crate::course_ground::{create_course_ground, CourseGround};
-use crate::course_repair::repair_course;
+use crate::course_repair::{bridge_broken_joins, repair_course};
 use crate::course_route::{joined_segment, obstacle_ahead, off_course, pick_route, CLOSE_FT, STOPPED_FT_S};
 use crate::cpu_control::{cpu_avoid_step, cpu_control_before, cpu_control_step, create_cpu_control, CpuControl};
 use crate::cpu_pace::{
@@ -597,10 +597,13 @@ pub struct TruckReply {
     pub touch: Option<Touch>,
 }
 
-/// A moved box's pose for drawing: at its model's origin.
+/// A moved box's pose for drawing: at its model's origin, and where the reply's last step found it, which it is drawn
+/// from as the trucks are from their `previous`.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct BoxPose {
     pub sit_index: Option<i64>,
+    pub previous_pos: [f64; 3],
+    pub previous_matrix: [f64; 9],
     pub pos: [f64; 3],
     pub matrix: [f64; 9],
     pub euler: [f64; 3],
@@ -1139,6 +1142,8 @@ pub struct World {
     pub evo_rules: Option<EvoRules>,
     /// The CPR Skill Level's aids for the player (Options, Advanced; game/cpr-driver.js `cprAids`).
     pub cpr_player_aids: CprAidLevel,
+    /// The trucks' size against their own (`init.truck_scale`; crate::truck_scale).
+    pub truck_scale: f64,
     pub ai_behaviour: AiBehaviour,
     pub step: f64,
     pub max_catch_up: f64,
@@ -1406,6 +1411,8 @@ pub struct Session {
     before: Vec<f64>,
     dirty: Vec<usize>,
     dirty_flag: Vec<bool>,
+    /// Each level box's pose before the last step (its centre): what a reply's `previous_pos` is made of.
+    box_before: Vec<([f64; 3], [f64; 9])>,
     pair_met: HashMap<usize, u64>,
     pair_step: u64,
     obstacle_grid: Option<ObstacleGrid>,
@@ -1687,7 +1694,17 @@ impl Session {
         };
         // Loose Wheels (Options, Game): a mutator beside any mode, at its own few hooks (`createMutatorSession`).
         let mutator = crate::extensions::create_mutator_session(init.loose_wheels.0.as_ref(), init.trucks.len());
-        let part_specs: Vec<_> = init.trucks.iter().map(|t| t.truck.parts.clone()).collect();
+        // At the size the mode races its trucks (race.js `scaleParts`).
+        let part_scale = init.truck_scale.unwrap_or(1.0);
+        let part_specs: Vec<_> = init
+            .trucks
+            .iter()
+            .map(|t| {
+                let mut parts = t.truck.parts.clone();
+                parts.iter_mut().for_each(|p| crate::truck_scale::scale_part(p, part_scale));
+                parts
+            })
+            .collect();
         let crash_damage = init.crash_damage != Some(false);
         let physics = PhysicsModel::of_rules(init.rules.as_deref());
         let ai_behaviour = match init.ai_behaviour.as_deref() {
@@ -1896,7 +1913,7 @@ impl Session {
                 b0.src.box_type
             };
             let src = LevelBoxSource { box_type, ..b0.src.clone() };
-            let solid = if b0.src.mass >= 1.0 { solid_bounds(b0.bounds.as_ref()) } else { b0.bounds };
+            let solid = if b0.src.mass > 0.0 { solid_bounds(b0.bounds.as_ref()) } else { b0.bounds };
             let Some(mut b) = create_level_box(&src, solid.as_ref()) else { continue };
             let mut meta = BoxMeta { sit_index: b0.sit_index, has_model: b0.model_name.is_some(), draw_offset: b0.draw_offset, ..BoxMeta::default() };
             // CP4's offCentreCollision (10.6): a model whose vertical centre is further from its origin than its height
@@ -2015,6 +2032,7 @@ impl Session {
             physics,
             evo_rules,
             cpr_player_aids: cpr_aids(init.cpr_skill.as_deref()),
+            truck_scale: init.truck_scale.unwrap_or(1.0),
             ai_behaviour,
             step,
             max_catch_up,
@@ -2065,7 +2083,7 @@ impl Session {
         let options = CourseBuildOptions { sonic_track, grip_k: Some(if sonic_track && difficulty == difficulty::PROFESSIONAL { 2.0 } else { 1.75 }) };
         let race_built = |world: &World, straights: &[SitStraightInput]| -> Vec<CourseSegment> {
             let h = |x: f64, z: f64| world.ap_height(x, z);
-            let built = build_course(straights, &h, &options);
+            let built = bridge_broken_joins(build_course(straights, &h, &options), &h, &options).0;
             if world.ai_behaviour == AiBehaviour::Omtm2 { repair_course(built, &h, &options).0 } else { built }
         };
         let built = |world: &World, straights: &[SitStraightInput]| -> Vec<CourseSegment> {
@@ -2407,6 +2425,7 @@ impl Session {
         let n = trucks.len();
         let list_count = world.list_cells.count();
         let boxes_n = level_boxes.len();
+        let box_before = level_boxes.iter().map(|b| (b.pos, b.matrix)).collect();
         let parts = crate::truck_parts::TruckParts::new(part_specs, crash_damage && world.rules.crash_damage);
         let mut session = Session {
             world,
@@ -2459,6 +2478,7 @@ impl Session {
             before: Vec::new(),
             dirty: Vec::new(),
             dirty_flag: vec![false; boxes_n],
+            box_before,
             pair_met: HashMap::new(),
             pair_step: 0,
             obstacle_grid: None,
@@ -2581,6 +2601,13 @@ impl Session {
     /// The level box with SIT index `sit`.
     pub(crate) fn level_box_of_sit(&self, sit: i64) -> Option<usize> {
         self.box_meta.iter().position(|m| m.sit_index == Some(sit))
+    }
+
+    /// The poses the boxes moved so far have now are what the next step starts from (`keepBoxes`).
+    fn keep_boxes(&mut self) {
+        for &k in &self.dirty {
+            self.box_before[k] = (self.level_boxes[k].pos, self.level_boxes[k].matrix);
+        }
     }
 
     /// Level box `k`'s pose goes out with the reply (`dirty.add(box)`).
@@ -2740,11 +2767,12 @@ fn create_truck(
             None
         };
         let figures = cpr::cpr_spec(&anchors, spec.truck.spec.scrape_points.as_deref().unwrap_or(&[]), own.cpr.clone().map(|c| c.into_setup()));
-        let p = cpr::create_cpr_params(
+        let mut p = cpr::create_cpr_params(
             &figures,
             &tire,
             &cpr::CprCarSetup { cpu: Some(spec.autopilot), auto_shift: setup.auto_shift, difficulty: Some(difficulty), aids },
         );
+        crate::truck_scale::scale_cpr(&mut p, world.truck_scale);
         let st = cpr::create_cpr_truck_state(&spec.start.pos, heading, gear::FIRST, &p);
         let part = CprPart { safe: st.cpr.clone(), state: st.cpr, params: p };
         (part.params.base.clone(), st.base, TruckModel::Cpr(Box::new(part)))
@@ -2768,7 +2796,7 @@ fn create_truck(
         let tread = (if is_evo { own.evo.and_then(|e| e.tread) } else { None })
             .or(setup.tire_cut.map(f64::from))
             .unwrap_or(if is_evo { 1.0 } else { 0.0 });
-        let p = evo::create_evo_params(
+        let mut p = evo::create_evo_params(
             &evo_spec,
             rules,
             &evo::EvoGeometry {
@@ -2777,6 +2805,7 @@ fn create_truck(
             },
             &evo::EvoSetup { difficulty: Some(difficulty), cpu: Some(spec.autopilot), auto_shift: setup.auto_shift, tread: Some(tread), ..Default::default() },
         );
+        crate::truck_scale::scale_evo(&mut p, world.truck_scale);
         let st = evo::create_evo_truck_state(&spec.start.pos, heading, gear::FIRST, &p);
         let part = EvoPart { safe: st.evo.clone(), state: st.evo, params: p };
         (part.params.base.clone(), st.base, TruckModel::Evo(Box::new(part)))
@@ -2793,6 +2822,7 @@ fn create_truck(
             let g = Mtm2TruckGeometry { wheel_anchors: Some(cpr_anchors::cpr_anchors_for_sag(&rest, params.sag_ft)), ..geometry };
             params = create_truck_params(&g, &setup);
         }
+        crate::truck_scale::scale_params(&mut params, world.truck_scale);
         let state = create_truck_state(&spec.start.pos, heading, gear::FIRST, Some(&params));
         (params, state, TruckModel::Mtm2)
     };
@@ -3480,8 +3510,10 @@ impl Session {
         // The at-rest reset and lift-off run only in the race state, not through the countdown (10.3).
         // In a drag under CP4 beta 0.55's "stay crashed" no truck is racing for the recovery: no reset, stuck count or lift.
         let no_recovery = self.drag_no_recovery();
+        // An EVO driver gets itself out (it reverses, or warps back to its line): 4x4 Evolution never rights or lifts a
+        // computer vehicle (EVO2_EXE_ANALYSIS.md 11.2, 12.5).
         for t in self.trucks.iter_mut() {
-            t.recovery.racing = go && !t.remote && !no_recovery;
+            t.recovery.racing = go && !t.remote && !no_recovery && !(t.autopilot && t.evo_driver.is_some());
         }
         let cp4_net = self.remote_policy == RemotePolicy::Cp4;
         let n = self.trucks.len();
@@ -3815,7 +3847,18 @@ impl Session {
             let h = |x: f64, z: f64| world.ap_height(x, z);
             let course: &[CourseSegment] = if self.drag.is_some() { &[] } else { &world.course };
             let ap = AutopilotContext { reversed: self.reversed, ..base_ap_context(world, course, &h) };
+            // The checkpoints judge a mode's small trucks by their full-size hull (crate::truck_scale).
+            let scale = world.truck_scale;
+            let own: Vec<[f64; 48]> = if scale == 1.0 { Vec::new() } else { self.trucks.iter().map(|t| t.state.points).collect() };
+            if scale != 1.0 {
+                for t in self.trucks.iter_mut() {
+                    t.state.points = crate::truck_scale::full_hull(&t.state.points, &t.params, scale);
+                }
+            }
             race_tick(self.race.as_mut().expect("a race"), &mut self.trucks, dt, &ap, None);
+            for (t, points) in self.trucks.iter_mut().zip(own) {
+                t.state.points = points;
+            }
         }
         let env = Env { world: &self.world, boxes: &self.level_boxes, meta: &self.box_meta, reversed: self.reversed, obstacle_grid: None };
         let race = self.race.as_ref().expect("a race");
@@ -6714,6 +6757,9 @@ impl Session {
         while self.time + step <= target {
             // The same sum the loop tests next: whether this step is its last.
             self.keep_previous = !(self.time + step + step <= target);
+            if self.keep_previous {
+                self.keep_boxes();
+            }
             self.step(input);
             steps += 1;
         }
@@ -6736,16 +6782,19 @@ impl Session {
             .iter()
             .map(|&k| {
                 let (b, m) = (&self.level_boxes[k], &self.box_meta[k]);
-                let mut pos = b.pos;
-                if let Some(o) = m.draw_offset {
-                    let mm = &b.matrix;
-                    for i in 0..3 {
-                        pos[i] += mm[i * 3] * o[0] + mm[i * 3 + 1] * o[1] + mm[i * 3 + 2] * o[2];
+                let at_origin = |mut pos: [f64; 3], mm: &[f64; 9]| {
+                    if let Some(o) = m.draw_offset {
+                        for i in 0..3 {
+                            pos[i] += mm[i * 3] * o[0] + mm[i * 3 + 1] * o[1] + mm[i * 3 + 2] * o[2];
+                        }
                     }
-                }
-                BoxPose { sit_index: m.sit_index, pos, matrix: b.matrix, euler: b.euler }
+                    pos
+                };
+                let (was, was_matrix) = &self.box_before[k];
+                BoxPose { sit_index: m.sit_index, previous_pos: at_origin(*was, was_matrix), previous_matrix: *was_matrix, pos: at_origin(b.pos, &b.matrix), matrix: b.matrix, euler: b.euler }
             })
             .collect();
+        self.keep_boxes();
         for &k in &self.dirty {
             self.dirty_flag[k] = false;
         }

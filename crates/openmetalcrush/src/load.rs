@@ -230,6 +230,7 @@ pub fn track_race(vfs: &PodSet, mut t: TrackRace, mut times: LoadTimes) -> Resul
     }
     // What the mode draws (`extensionDress`), for the dev check's race.
     let mut dress: Option<serde_json::Value> = None;
+    init.truck_scale = t.game_mode.as_ref().map(|(m, _)| m.truck_scale);
     if let Some((m, own)) = &t.game_mode {
         let ctx = omc_rules::extensions::race_loader::PrepareCtx { entrants: init.trucks.len(), length: omc_rules::extensions::extension_length(&serde_json::Map::new(), Some(m)).unwrap_or(3), settings: own, picks: None };
         let mut draw = omc_sim::extensions::party_common::PartyRandom::of_payload(&serde_json::Value::Null);
@@ -355,7 +356,8 @@ pub fn track_race(vfs: &PodSet, mut t: TrackRace, mut times: LoadTimes) -> Resul
     let evo = crate::evo_scenery::prepare((&mut build.render.evo_grass, &mut build.render.evo_life, build.render.water_level_ft), &mut adapted.scene, t.grass_level, t.evo_life, look == Look::Enhanced);
     // With Smooth terrain the ground drawn is not quite the ground driven on (race.js `relief`): made once, here.
     let ground = crate::race_ground::RaceGround::from_build(&build.render, &build.sim).map(std::sync::Arc::new);
-    let seats = crate::race_ground::seats(&build.render, &build.sim);
+    let truck_scale = omc_rules::extensions::extension_truck_scale(t.game_mode.as_ref().map(|(m, _)| *m));
+    let seats: Vec<_> = crate::race_ground::seats(&build.render, &build.sim).into_iter().map(|s| s.scaled(truck_scale)).collect();
     let ground_at = |x: f64, z: f64| match &ground {
         Some(g) => g.ground_at(x, z),
         None => terrain.as_ref().map(|t| openphotex_sim::mtm2::terrain_height_at(t, x, z)).unwrap_or(0.0),
@@ -402,6 +404,7 @@ pub fn track_race(vfs: &PodSet, mut t: TrackRace, mut times: LoadTimes) -> Resul
         replay: r,
         extension: None,
         surface_boxes: replay_surfaces,
+        truck_scale: 1.0,
     });
     // A replay-only race's HUD names its vehicles (replay.js `truckTitle(replay.vehicles[i].truck)`), not the SIT
     // grid's trucks: the replay screen reads them for the Truck list and name tags (app.rs `open_replay`).

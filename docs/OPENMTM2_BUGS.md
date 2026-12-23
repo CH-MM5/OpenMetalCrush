@@ -331,7 +331,23 @@ keeps the art's places wherever the art has the control.
   none, Evolution 1's older TRKs). Like the cockpit it stays on its truck and takes no mouse look or wheel zoom; the
   body is drawn. Test: `an_evo_vehicle_has_the_hood_view_after_the_cockpit`.
 
+### Steering wheels and Tiny trucks (in both games, 2026-12-23)
+
+- **Steering wheel:** Options, Keys, Gamepad; `input/wheel.rs` and OpenMTM2's `src/game/input/wheel.js` are the same
+  rules. Not tried on a real wheel yet.
+- **Tiny trucks:** a mode at a quarter of the trucks' size; `omc-sim` `truck_scale.rs` and OpenMTM2's
+  `src/game/truck-scale.js` (its docs/EXTENSIONS.md).
+
 ## Open
+
+### Light objects never move, pushed objects stutter, and two Evolution tracks lose their course
+
+- **OpenMTM2:** the vendored `sim/mtm2/collide/box.js` (`dynamic: mass >= 1`), `src/ui/screens/race.js` (level boxes
+  drawn at the last step's pose), `src/game/course-repair.js` (a course with one arc of no finite size was no course).
+- **What happened:** a clipped Crazy 98 cone rode the truck all race; pushed objects stuttered beside the truck; the
+  trucks of 4x4 Evolution 2's EGYPT and YUKON were lifted and dropped at the start for ever.
+- **Fixed in both games (2026-12-23):** any mass over 0 is dynamic, objects are drawn between steps, and the join is
+  bridged under every computer driver. Tests here: `omc-assets` `light_objects.rs`, `evo_falling.rs`, `course_repair.rs`.
 
 ### A checkpoint passed one tick late counts as missed
 

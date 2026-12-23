@@ -125,6 +125,10 @@ impl PanelHost for DesktopHost<'_> {
         self.pads.update();
         self.pads.pad().map(|p| p.binding_buttons()).unwrap_or_default()
     }
+    fn wheel_readings(&mut self) -> Vec<omc_rules::input::wheel::WheelReading> {
+        self.pads.update();
+        self.pads.wheel_readings()
+    }
     fn test_rumble(&mut self) -> &'static str {
         self.pads.test_rumble()
     }

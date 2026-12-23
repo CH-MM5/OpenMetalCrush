@@ -538,6 +538,11 @@ impl App {
         self.left_race
     }
 
+    /// The trucks' size against their own in this race (Tiny trucks).
+    fn truck_scale(&self) -> f64 {
+        self.seats.first().map_or(1.0, |s| s.scale)
+    }
+
     /// The whole race's replay, for the Winner's Circle's Instant Replay (race.js `context.lastReplay`).
     pub(crate) fn last_replay(&self) -> Option<crate::replay::ReplayFile> {
         // The game has no instant replay when more than one human raced (MONSTER_EXE_ANALYSIS.md 14.4).
@@ -552,6 +557,7 @@ impl App {
             names: self.names.clone(),
             extension: self.mode.as_ref().and_then(|m| m.dress.clone()),
             surface_boxes: Some(self.surface_boxes.clone()),
+            truck_scale: self.truck_scale(),
         })
     }
 
@@ -600,6 +606,7 @@ impl App {
             C::Reset => {
                 let (target, s) = (self.rig.target, &self.shell.settings);
                 self.rig = CameraRig::new(rig, None);
+                self.rig.truck_scale = self.truck_scale();
                 self.rig.keep(crate::race_settings::kept_by_view(&s.camera_tilt), &crate::race_settings::kept_by_view(&s.camera_zoom));
                 self.rig.keep_turns(crate::race_settings::kept_by_view(&s.camera_turn));
                 self.rig.target = target;
@@ -623,6 +630,7 @@ impl App {
         let saved_view = self.args.view.or(Some(s.view));
         let (target, view) = (self.rig.target, self.rig.view);
         self.rig = CameraRig::new(crate::race_settings::rig_settings(s, camera), saved_view);
+        self.rig.truck_scale = self.seats.first().map_or(1.0, |s| s.scale);
         // Each view's tilt and wheel zoom from the last races (race.js `keptTilt`, `createCameraLook`'s `saved`).
         self.rig.keep(crate::race_settings::kept_by_view(&s.camera_tilt), &crate::race_settings::kept_by_view(&s.camera_zoom));
         // And each view's turn round the truck (View Left, View Right; OMC, docs/OPENMTM2_BUGS.md).
@@ -1620,6 +1628,9 @@ impl App {
         // window shows them, the race's HUD on its boards instead.
         let pane_up = vr_active && self.pane_up();
 
+        if self.pads.wheel != self.shell.settings.wheel {
+            self.pads.wheel = self.shell.settings.wheel.clone();
+        }
         self.pads.update();
         self.pause_pad_frame(&buttons);
         let driving_pad = self.pad_driving();
@@ -1675,7 +1686,9 @@ impl App {
             (camera_held("fovZoomIn") as i32 - camera_held("fovZoomOut") as i32) as f64
         } else { 0.0 };
         let held = self.keyboard.sample();
-        let mut drive = drive_input(held, pad_sample, ps.steering);
+        // A steering wheel always steers by how far it is turned.
+        let steering = if pad.is_some_and(|p| p.wheel.is_some()) { omc_rules::input::drive::PadSteering::Analog } else { ps.steering };
+        let mut drive = drive_input(held, pad_sample, steering);
         if let Some(z) = self.gold.step_fov(fov_way, dt) {
             self.keep_fov(z);
         }
@@ -1939,6 +1952,8 @@ impl App {
         let draw_ahead_s = (alpha - frame.alpha).max(0.0) * STEP;
         let w = self.world_ft;
         let mut shown: Vec<omc_render::TruckPose> = frame.trucks.iter().map(|t: &TruckFrame| interpolate_pose(&t.previous, &t.current, alpha, w)).collect();
+        // What the trucks knock about is drawn on the same time as they are, or it would chop along beside them.
+        let moved: Vec<omc_render::MovedObject> = frame.moved.iter().map(|m| m.drawn(alpha, w)).collect();
         // A drawn truck is seated on the drawn ground, wheel by wheel; the simulation's truck stays where it is (race.js
         // `seated`).
         if let Some(g) = self.ground.as_deref() {
@@ -2024,7 +2039,7 @@ impl App {
             if let Some(k) = cockpit {
                     let layout = &self.looks.cockpit_layouts[k];
                     let (turn, (yaw, pitch)) = self.rig.cockpit_angles();
-                    let eye = layout.eye.unwrap_or(omc_rules::cockpit3d::DEFAULT_EYE);
+                    let eye = layout.eye.unwrap_or(omc_rules::cockpit3d::DEFAULT_EYE).map(|v| v * shown[target].scale);
                     let e = omc_rules::cockpit3d::cockpit_camera(&shown[target].matrix, watched_pos, eye, turn, yaw, pitch);
                     view = omc_rules::camera_rig::CameraView { position: e.position, forward: e.forward, up: e.up, fov_deg: self.rig.cockpit_zoomed_fov(omc_rules::cockpit3d::layout_vertical_fov(layout)) };
                     seated = Some((k, turn, e));
@@ -2169,7 +2184,7 @@ impl App {
                         }
                         let g = all[i];
                         let radius = self.slot_models.get(i).and_then(|&m| self.seats.get(m)).map_or(3.0, |s| s.radius);
-                        omc_render::renderer::TruckGrime { wheels: g.wheels, body: g.body, tone: g.tone, wet: g.wet, line_ft: (radius + 0.3) as f32 }
+                        omc_render::renderer::TruckGrime { wheels: g.wheels, body: g.body, tone: g.tone, wet: g.wet, line_ft: ((radius + 0.3) / trucks[i].pose.scale) as f32 }
                     })
                     .collect()
             }
@@ -2260,7 +2275,7 @@ impl App {
         // The parts that came off destructible trucks, at the copies nearest the camera's truck (loose-parts.js).
         let (loose_from, world_ft) = (shown.get(target).map(|p| p.pos), self.world_ft);
         let loose_near = |pos: [f64; 3]| omc_render::frame::nearest_copy(pos, loose_from.unwrap_or(pos), world_ft);
-        self.loose_parts.update(frame.parts.as_ref().filter(|_| !fly_by), &self.body_dents, &self.slot_models, &self.truck_models, loose_near, &mut run.renderer);
+        self.loose_parts.update(frame.parts.as_ref().filter(|_| !fly_by), &self.body_dents, &self.slot_models, &self.truck_models, self.seats.first().map_or(1.0, |s| s.scale), loose_near, &mut run.renderer);
         // The lamps, the cockpit the view sits in, the mirror and the drag tree (`race_looks`).
         let knocks: Vec<&[omc_rules::truck_lights::Knock]> = (0..shown.len()).map(|i| self.body_dents.knocks(i)).collect();
         let mirror_window = self.race_hud.race.art.cockpit.as_ref().and_then(|c| c.layout.as_ref()?.mirrors.first()).map(|m| m.location);
@@ -2412,7 +2427,7 @@ impl App {
         let mut input = FrameInput {
             camera,
             trucks: &trucks,
-            moved: &frame.moved,
+            moved: &moved,
             start_lights_on: race.is_some_and(|r| !r.started),
             fog: track_fog(self.weather, self.sky_average, draw_ft, self.ambience.as_ref()),
             draw_distance_ft: draw_ft,

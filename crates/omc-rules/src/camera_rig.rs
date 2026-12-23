@@ -141,6 +141,8 @@ pub struct CameraRig {
     /// Each truck's Hood eye in its body frame (`cameras::evo_hood_eye`), an Evolution vehicle's; None for the others
     /// (OMC only, user 2026-12-14). The Hood view is in the Camera key's views while the watched truck has one.
     pub hood_eyes: Vec<Option<[f64; 3]>>,
+    /// The trucks' size against their own (Tiny trucks): the eyes in the body and the chase views' distances go by it.
+    pub truck_scale: f64,
 }
 
 fn normalize(v: [f64; 3]) -> [f64; 3] {
@@ -159,7 +161,7 @@ impl CameraRig {
         let short = settings.short_view_cycle.as_ref().map(|list| short_views(Some(list))).unwrap_or_default();
         let view = saved_view.filter(|v| views.contains(v) || short.contains(v)).unwrap_or(views[2.min(views.len() - 1)]);
         let look = CameraLook::new(settings.look, None);
-        CameraRig { settings, view, target: 0, last_view: None, pitch_by: 0.0, heading_by: 0.0, cockpit_look: (0.0, 0.0), cockpit_back: false, cockpit_keys: false, cockpit_art: false, direction_press: None, temporary_external_back: false, chase: ChaseCamera::new(), look, fov: 60.0, replay_turn: 0.0, replay_zoom: 1.0, kept_tilt: BTreeMap::new(), kept_turn: BTreeMap::new(), kept_changed: false, hood_eyes: Vec::new() }
+        CameraRig { settings, view, truck_scale: 1.0, target: 0, last_view: None, pitch_by: 0.0, heading_by: 0.0, cockpit_look: (0.0, 0.0), cockpit_back: false, cockpit_keys: false, cockpit_art: false, direction_press: None, temporary_external_back: false, chase: ChaseCamera::new(), look, fov: 60.0, replay_turn: 0.0, replay_zoom: 1.0, kept_tilt: BTreeMap::new(), kept_turn: BTreeMap::new(), kept_changed: false, hood_eyes: Vec::new() }
     }
 
     /// The tilt of each view and the wheel's zoom of each view kept from the last races (race.js `keptTilt`,
@@ -496,7 +498,7 @@ impl CameraRig {
             // The fallback cockpit and the 3D cockpit share exactly the same head motion.
             self.step_cockpit(keys, pad_tilt, pad_turn, dt);
             let (turn, (yaw, pitch)) = self.cockpit_angles();
-            let eye = crate::cockpit3d::cockpit_camera(&p.matrix, p.pos, COCKPIT_EYE, turn, yaw, pitch);
+            let eye = crate::cockpit3d::cockpit_camera(&p.matrix, p.pos, COCKPIT_EYE.map(|v| v * self.truck_scale), turn, yaw, pitch);
             return CameraView { position: eye.position, forward: eye.forward, up: eye.up, fov_deg: self.cockpit_zoomed_fov(self.fov) };
         }
         if self.view == HOOD_MODE.id {
@@ -504,7 +506,7 @@ impl CameraRig {
             // without one (the camera stepped onto another truck).
             // The mouse looks round from there as in the cockpit; Backspace looks back.
             let turn = if self.temporary_external_back || self.cockpit_back || self.look.back() { PI } else { 0.0 };
-            let eye = crate::cockpit3d::cockpit_camera(&p.matrix, p.pos, self.hood_eye().unwrap_or(COCKPIT_EYE), turn, -self.look.mouse_yaw(), self.look.pitch());
+            let eye = crate::cockpit3d::cockpit_camera(&p.matrix, p.pos, self.hood_eye().unwrap_or(COCKPIT_EYE).map(|v| v * self.truck_scale), turn, -self.look.mouse_yaw(), self.look.pitch());
             return CameraView { position: eye.position, forward: eye.forward, up: eye.up, fov_deg: self.fov };
         }
         let mode = self.view;
@@ -547,6 +549,7 @@ impl CameraRig {
                     surfaces: world.surfaces,
                     matrix: Some(p.matrix),
                     follow_slope: self.settings.follow_slope,
+                    truck_scale: self.truck_scale,
                 };
                 match self.chase.update(mode, p.pos, p.yaw, world.height, dt, &o) {
                     Some(c) => (c.position, c.target, c.zoom),

@@ -611,6 +611,9 @@ impl Game {
     }
 
     fn take_input(&mut self) -> Input {
+        if let Some(p) = self.panels.as_ref().filter(|p| p.settings.wheel != self.pads.wheel) {
+            self.pads.wheel = p.settings.wheel.clone();
+        }
         self.pads.update();
         let now = self.launched.elapsed().as_secs_f64() * 1e3;
         let captured = self.panels.as_ref().and_then(|p| p.ui.as_ref()).is_some_and(|u| u.pad_captured());
@@ -978,7 +981,7 @@ impl Game {
             MenuAction::OpenUrl(url) => open_url(&url),
             MenuAction::FlyBy { track, weather } => self.start_fly_by(&track, weather.map(|w| w as i32), None),
             MenuAction::InstantReplay => match self.side.last_replay.clone() {
-                Some(r) => self.start_replay(r.replay, Some(r.names), r.extension, r.surface_boxes),
+                Some(r) => self.start_replay(r.replay, Some(r.names), r.extension, r.surface_boxes, r.truck_scale),
                 None => self.alert_tag("There is no replay to show.", &[]),
             },
             MenuAction::Alert(m) => self.alert(&m),
@@ -1206,7 +1209,7 @@ impl Game {
             },
             // Options, Instant Replay: a saved replay played on its track.
             PanelAction::Replay(path) => match crate::replay::load_rpl(&path) {
-                Ok(r) => self.start_replay(r, None, None, None),
+                Ok(r) => self.start_replay(r, None, None, None, 1.0),
                 Err(e) => self.alert(&e),
             },
             PanelAction::ToggleVr => {
@@ -1848,12 +1851,12 @@ impl Game {
 
     /// A replay played on its track from the menus (the Winner's Circle's or Options' Instant Replay).
     fn start_replay(
-        &mut self, replay: openphotex::mtm::replay::MtmReplay, names: Option<Vec<String>>, extension: Option<serde_json::Value>, surface_boxes: Option<Vec<usize>>,
+        &mut self, replay: openphotex::mtm::replay::MtmReplay, names: Option<Vec<String>>, extension: Option<serde_json::Value>, surface_boxes: Option<Vec<usize>>, truck_scale: f64,
     ) {
         self.prepare_graphics(Some(replay.weather as i32));
         let (Some(vfs), Some(panels)) = (self.vfs.clone(), self.panels.as_ref()) else { return };
         let settings = panels.settings.clone();
-        match crate::replay_race::build(&vfs, &settings, replay, names, extension, surface_boxes) {
+        match crate::replay_race::build(&vfs, &settings, replay, names, extension, surface_boxes, truck_scale) {
             Ok((race, times)) => {
                 if let Some(r) = self.renderer.as_mut() {
                     r.unload_track();

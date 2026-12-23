@@ -16,6 +16,7 @@ use omc_rules::cameras::{camera_display_name, short_view_choices, short_views, s
 use omc_rules::extension_settings::{clamp_number, extension_by_id, json_number, set_extension_setting, settings_for_extension, ExtKind, EXTENSIONS};
 use omc_rules::graphics::{apply_graphics, detect_graphics, GraphicsChoice, Hardware, GRAPHICS_HINT, GRAPHICS_PRESETS, RENDER_SCALES};
 use omc_rules::input::bindings::{code_label, conflict_for, edit_binding, is_fov_action, merge_bindings, ActionGroup, Bindings, ACTIONS};
+use omc_rules::input::wheel::{axis_number, WheelCapture, WheelPart};
 use omc_rules::input::pad_bindings::{edit_pad_binding, pad_conflict_for, is_bindable_pad_input, merge_pad_bindings, pad_actions, pad_button_label, supports_stick_directions};
 use omc_rules::options_lists::*;
 use omc_rules::race_setup::{cpu_names, ordinal, CPU_NAMES, CPU_NAME_MAX, START_PLACES};
@@ -97,6 +98,9 @@ struct BindingTarget {
     slot: Option<usize>,
 }
 
+/// What the steering wheel's rows say until one is set.
+const WHEEL_NOTE: &str = "Set each control in turn: press Set, then move the wheel or the pedal as asked. The wheel's buttons and paddles are given to actions above, as a gamepad's are.";
+
 struct PadListen {
     target: BindingTarget,
     until: Instant,
@@ -120,6 +124,9 @@ pub struct OptionsPanel {
     note: String,
     escape_at: Option<Instant>,
     pad: Option<PadListen>,
+    /// The steering wheel's control being set, and until when.
+    wheel: Option<(WheelCapture, Instant)>,
+    wheel_note: String,
     pad_until: Option<Instant>,
     pad_note: String,
     rumble_said: Option<String>,
@@ -156,6 +163,8 @@ impl Default for OptionsPanel {
             note: String::new(),
             escape_at: None,
             pad: None,
+            wheel: None,
+            wheel_note: WHEEL_NOTE.into(),
             pad_until: None,
             pad_note: String::new(),
             rumble_said: None,
@@ -221,6 +230,8 @@ impl OptionsPanel {
         self.only_extension = extension.map(String::from);
         self.listening = None;
         self.pad = None;
+        self.wheel = None;
+        self.wheel_note = WHEEL_NOTE.into();
         self.note = KEYS_NOTE.into();
         self.pad_note = PAD_NOTE.into();
         self.rumble_said = None;
@@ -256,6 +267,12 @@ impl OptionsPanel {
     pub fn capture_key_with_shift(&mut self, code: &str, shift: bool) -> bool {
         if !self.open {
             return false;
+        }
+        if self.wheel.is_some() && code == "Escape" {
+            self.wheel = None;
+            self.wheel_note = "Cancelled.".into();
+            self.escape_at = Some(Instant::now());
+            return true;
         }
         if self.pad.is_some() && code == "Escape" {
             self.pad = None;
@@ -295,13 +312,13 @@ impl OptionsPanel {
 
     /// Whether every key should come here (a key is being bound).
     pub fn capturing_keys(&self) -> bool {
-        self.open && (self.listening.is_some() || self.pad.is_some())
+        self.open && (self.listening.is_some() || self.pad.is_some() || self.wheel.is_some())
     }
 
     /// Whether the gamepad is the panel's (a button is being bound, or was just bound): the menus leave it alone
     /// (`context.padCapture`).
     pub fn pad_captured(&self) -> bool {
-        self.pad.is_some() || self.pad_until.is_some_and(|t| Instant::now() < t)
+        self.pad.is_some() || self.wheel.is_some() || self.pad_until.is_some_and(|t| Instant::now() < t)
     }
 
     fn close(&mut self) {
@@ -309,6 +326,7 @@ impl OptionsPanel {
         self.open = false;
         self.listening = None;
         self.pad = None;
+        self.wheel = None;
         self.out.push(PanelAction::Closed);
     }
 
@@ -336,6 +354,7 @@ impl OptionsPanel {
         }
         let t = Tr(strings);
         self.poll_pad(host);
+        self.poll_wheel(host);
         let recently_cancelled = self.escape_at.is_some_and(|at| at.elapsed() < Duration::from_millis(200));
         let modal_up = self.confirm.is_some() || self.alert.is_some() || self.names.is_some() || self.views.is_some();
         if !modal_up && !self.capturing_keys() && !recently_cancelled && ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
@@ -850,6 +869,8 @@ impl OptionsPanel {
         if page != 1 {
             self.pad = None;
             self.pad_note = PAD_NOTE.into();
+            self.wheel = None;
+            self.wheel_note = WHEEL_NOTE.into();
         }
         if page >= 3 {
             self.shortcut_reference(ui, t, page);
@@ -979,6 +1000,7 @@ impl OptionsPanel {
         }
         if let Some(target) = picked {
             // A button held when the wait starts must be let go first.
+            self.wheel = None;
             self.pad = Some(PadListen { target, until: Instant::now() + PAD_WAIT, before: host.pad_buttons() });
             self.pad_note = t.a(
                 if supports_stick_directions(target.action) { "Press a button or move the right stick for \"<<1>>\"..." } else { "Press a gamepad button for \"<<1>>\"..." },
@@ -1017,6 +1039,7 @@ impl OptionsPanel {
                 _ => t.s("This pad has no rumble"),
             });
         }
+        self.wheel_rows(ui, t);
         control_heading(ui, &t.s(ActionGroup::Multiplayer.label()));
         muted(ui, &t.s("Quick chat: hold Back (View) and point the right stick."));
     }
@@ -1181,6 +1204,60 @@ impl OptionsPanel {
                 ]);
             }
             _ => {}
+        }
+    }
+
+    /// The steering wheel's rows (`WHEEL_CONTROLS`): its switch, each control to set, and how far it turns.
+    fn wheel_rows(&mut self, ui: &mut Ui, t: &Tr) {
+        control_heading(ui, &t.s("Steering wheel"));
+        let w = &mut self.draft.wheel;
+        toggle(ui, &t.s("Use the steering wheel"), &mut w.on, Some(&t.s("Drive with the wheel and pedals set below. Off, or with the wheel unplugged, a gamepad drives as before")));
+        muted(ui, &t.s(&self.wheel_note));
+        let mut picked = None;
+        for part in WheelPart::ALL {
+            let set = w.control(part);
+            let waiting = self.wheel.as_ref().is_some_and(|(c, _)| c.part == part);
+            let label = if waiting { "...".to_string() } else { set.map_or_else(|| t.s("Set"), |c| t.a("Axis <<1>>", &[&axis_number(c.axis).to_string()])) };
+            let device = set.map(|c| c.device.clone());
+            row(ui, &t.s(part.label()), device.as_deref(), |ui| {
+                if ui.add(egui::Button::selectable(waiting, label)).clicked() {
+                    picked = Some(part);
+                }
+            });
+        }
+        let pc = |v: u32| format!("{v}%");
+        slider_u32(ui, &t.s("Wheel turn for full lock"), &mut w.turn, 10, 100, 5, &pc, Some(&t.s("How much of the wheel's own turn steers all the way: less turns the truck with less of the wheel. On a 900 degree wheel, 30% is about a third of a turn each way")));
+        slider_u32(ui, &t.s("Wheel dead zone"), &mut w.dead_zone, 0, 25, 1, &pc, Some(&t.s("How far the wheel turns before it steers")));
+        ui.add_space(4.0);
+        if ui.button(t.s("Forget the wheel")).clicked() {
+            for part in WheelPart::ALL {
+                w.set(part, None);
+            }
+            w.on = false;
+            self.wheel = None;
+            self.wheel_note = "The steering wheel's controls are cleared.".into();
+        }
+        if let Some(part) = picked {
+            self.pad = None;
+            self.wheel = Some((WheelCapture::new(part), Instant::now() + PAD_WAIT * 2));
+            self.wheel_note = part.ask().into();
+        }
+    }
+
+    /// The wheel's control being set: found once it is moved as asked, or the wait running out (`listenWheel`).
+    fn poll_wheel(&mut self, host: &mut dyn PanelHost) {
+        let Some((capture, until)) = self.wheel.as_mut() else { return };
+        let part = capture.part;
+        if let Some(found) = capture.feed(&host.wheel_readings()) {
+            self.wheel_note = format!("{}: {}.", part.label(), found.device);
+            self.draft.wheel.set(part, Some(found));
+            // The wheel is in use from its steering on: no second switch to find.
+            self.draft.wheel.on |= part == WheelPart::Steer;
+            self.wheel = None;
+            self.pad_until = Some(Instant::now() + PAD_RELEASE);
+        } else if Instant::now() > *until {
+            self.wheel = None;
+            self.wheel_note = "Cancelled.".into();
         }
     }
 
@@ -1970,6 +2047,7 @@ mod tests {
     #[derive(Default)]
     struct Host {
         buttons: Vec<bool>,
+        axes: Vec<omc_rules::input::wheel::WheelReading>,
     }
 
     impl PanelHost for Host {
@@ -1987,6 +2065,9 @@ mod tests {
         }
         fn pad_buttons(&mut self) -> Vec<bool> {
             self.buttons.clone()
+        }
+        fn wheel_readings(&mut self) -> Vec<omc_rules::input::wheel::WheelReading> {
+            self.axes.clone()
         }
         fn test_rumble(&mut self) -> &'static str {
             "no gamepad"
@@ -2329,7 +2410,7 @@ mod tests {
 
     #[test]
     fn a_pad_button_is_bound_once_let_go_and_pressed() {
-        let mut host = Host { buttons: vec![true, false, false] };
+        let mut host = Host { buttons: vec![true, false, false], axes: Vec::new() };
         let mut panel = OptionsPanel::new();
         panel.open(&Settings::default(), &mut host, None, None);
         panel.pad = Some(PadListen { target: BindingTarget { action: "camera", slot: Some(0) }, until: Instant::now() + PAD_WAIT, before: host.pad_buttons() });
@@ -2343,9 +2424,27 @@ mod tests {
     }
 
     #[test]
+    fn the_steering_wheel_is_in_use_once_its_steering_is_set() {
+        use omc_rules::input::wheel::WheelReading;
+        let mut host = Host { buttons: Vec::new(), axes: Vec::new() };
+        let mut panel = OptionsPanel::new();
+        panel.open(&Settings::default(), &mut host, None, None);
+        panel.wheel = Some((WheelCapture::new(WheelPart::Steer), Instant::now() + PAD_WAIT));
+        for value in [0.0, 0.2, 0.5] {
+            assert!(!panel.draft.wheel.on && panel.pad_captured());
+            host.axes = vec![WheelReading { device: "Wheel".into(), axis: 0, button: false, value }];
+            panel.poll_wheel(&mut host);
+        }
+        assert!(panel.wheel.is_none() && panel.draft.wheel.on);
+        assert_eq!(panel.draft.wheel.steer.as_ref().map(|c| (c.device.as_str(), c.full)), Some(("Wheel", 1.0)));
+        // Kept with the rest of the settings.
+        assert_eq!(Settings::from_json(&panel.draft.to_json()).wheel, panel.draft.wheel);
+    }
+
+    #[test]
     fn a_right_stick_direction_can_be_captured_but_not_for_driving() {
         use omc_rules::input::pad_bindings::pad;
-        let mut host = Host { buttons: vec![false; pad::RS_DOWN + 1] };
+        let mut host = Host { buttons: vec![false; pad::RS_DOWN + 1], axes: Vec::new() };
         let mut panel = OptionsPanel::new();
         panel.open(&Settings::default(), &mut host, None, None);
         host.buttons[pad::RS_LEFT] = true;

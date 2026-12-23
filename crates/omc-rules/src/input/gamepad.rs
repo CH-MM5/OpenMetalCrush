@@ -31,6 +31,8 @@ pub struct PadState {
     /// The pad can rumble.
     pub can_rumble: bool,
     pub name: String,
+    /// A steering wheel's driving (wheel.rs), in place of the sticks and triggers.
+    pub wheel: Option<super::wheel::WheelSample>,
 }
 
 impl PadState {
@@ -54,6 +56,7 @@ impl PadState {
         for input in pad::RS_LEFT..=pad::RS_DOWN {
             pressed[input] = self.right_stick_direction(input) >= STICK_BUTTON_THRESHOLD;
         }
+        pressed.extend_from_slice(self.pressed.get(pad::EXTRA..).unwrap_or(&[]));
         pressed
     }
 
@@ -120,6 +123,9 @@ impl PadPedals {
 
 /// The pedal axis of a pad (negative is throttle) for a Gamepad pedals choice (`padPedalAxis`).
 pub fn pad_pedal_axis(pad: &PadState, pedals: PadPedals) -> f64 {
+    if let Some(w) = pad.wheel {
+        return w.brake - w.throttle;
+    }
     let stick_y = pad.axes[1];
     if !pad.standard || pedals == PadPedals::Stick {
         return stick_y;
@@ -198,7 +204,7 @@ impl GamepadInput {
         self.up_held = up;
         self.down_held = down;
         Some(PadSample {
-            joystick: JoystickInput { x: pad.axes[0], y, dead_zone: Some(dead_zone), shift_up, shift_down },
+            joystick: JoystickInput { x: pad.wheel.map_or(pad.axes[0], |w| w.steer), y, dead_zone: Some(pad.wheel.map_or(dead_zone, |w| w.dead_zone)), shift_up, shift_down },
             handbrake: pad_held(&pad.pressed, bindings.buttons("handbrake")),
         })
     }
@@ -256,7 +262,7 @@ mod tests {
         values[7] = rt;
         pressed[6] = lt > 0.0;
         pressed[7] = rt > 0.0;
-        PadState { connected: true, standard, axes: [0.0, stick_y, 0.0, 0.0], pressed, values, can_rumble: true, name: String::new() }
+        PadState { connected: true, standard, axes: [0.0, stick_y, 0.0, 0.0], pressed, values, can_rumble: true, name: String::new(), wheel: None }
     }
 
     // tests/gamepad.test.mjs

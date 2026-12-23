@@ -75,6 +75,10 @@ pub trait PanelHost {
     fn hardware(&self) -> Hardware;
     /// The buttons of the gamepad in use, pressed or not, in the standard order.
     fn pad_buttons(&mut self) -> Vec<bool>;
+    /// Every axis of the connected devices, to find a steering wheel's controls by.
+    fn wheel_readings(&mut self) -> Vec<omc_rules::input::wheel::WheelReading> {
+        Vec::new()
+    }
     /// Both motors in turn: "ok", "no gamepad" or "no rumble".
     fn test_rumble(&mut self) -> &'static str;
     fn is_fullscreen(&self) -> bool;

@@ -29,6 +29,9 @@ pub mod pad {
     pub const RS_RIGHT: usize = 33;
     pub const RS_UP: usize = 34;
     pub const RS_DOWN: usize = 35;
+    /// A steering wheel's buttons past the standard ones (wheel.rs `extra_button`), up to `EXTRA_END`.
+    pub const EXTRA: usize = 36;
+    pub const EXTRA_END: usize = 128;
 }
 
 /// A readable name for each standard-mapping button.
@@ -44,6 +47,7 @@ pub fn pad_button_label(i: usize) -> String {
         pad::RS_RIGHT => "Right stick right".into(),
         pad::RS_UP => "Right stick up".into(),
         pad::RS_DOWN => "Right stick down".into(),
+        pad::EXTRA..pad::EXTRA_END => format!("{}", i - pad::EXTRA + 1),
         _ => PAD_BUTTON_NAMES.get(i).map(|s| s.to_string()).unwrap_or_else(|| format!("{}", i + 1)),
     }
 }
@@ -106,7 +110,7 @@ pub fn supports_stick_directions(id: &str) -> bool {
 }
 
 pub fn is_bindable_pad_input(id: &str, b: usize) -> bool {
-    b < pad::RS_LEFT || (is_right_stick_direction(b) && supports_stick_directions(id))
+    b < pad::RS_LEFT || (pad::EXTRA..pad::EXTRA_END).contains(&b) || (is_right_stick_direction(b) && supports_stick_directions(id))
 }
 
 /// The defaults with the player's changes on top. A saved empty list unbinds the action; unknown actions are ignored.

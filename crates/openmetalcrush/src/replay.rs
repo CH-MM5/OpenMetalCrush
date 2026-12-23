@@ -67,6 +67,8 @@ pub struct ReplayFile {
     /// The race's surface models, as indices in its build's boxes (race.js `Object.assign(replay, { surfaceBoxes })`):
     /// a replay made here keeps them, a .rpl file does not carry them.
     pub surface_boxes: Option<Vec<usize>>,
+    /// The size a mode raced its trucks at (Tiny trucks; race.js `Object.assign(replay, { truckScale })`); 1 from a file.
+    pub truck_scale: f64,
 }
 
 /// The recorder's set-up for a race (race.js `createReplayRecorder`): the SIT's file name in lower case, the weather,
@@ -693,11 +695,14 @@ impl ReplayView {
         let w = self.world_ft;
         let n = state.trucks.len();
         let target = self.rig.target.min(n.saturating_sub(1));
+        self.rig.truck_scale = s.seats.first().map_or(1.0, |s| s.scale);
         let mut poses: Vec<Option<TruckPose>> = state
             .trucks
             .iter()
-            .map(|t| {
-                t.map(|t| TruckPose { pos: t.pos, matrix: t.matrix, axles: [(0.0, REST_TRAVEL); 2], steer: t.steer, rear_steer: t.rear_steer, tire_angles: t.tires })
+            .enumerate()
+            .map(|(i, t)| {
+                let scale = self.slot_models.get(i).and_then(|&m| s.seats.get(m)).map_or(1.0, |s| s.scale);
+                t.map(|t| TruckPose { pos: t.pos, matrix: t.matrix, axles: [(0.0, REST_TRAVEL * scale); 2], steer: t.steer, rear_steer: t.rear_steer, tire_angles: t.tires, scale })
             })
             .collect();
         // Seated on the ground as its mesh is drawn, against the game's own ground under the wheel (replay.js `seat`).
@@ -810,7 +815,8 @@ impl ReplayView {
             .enumerate()
             .filter_map(|(i, p)| {
                 let p = p.as_ref()?;
-                let pool = self.slot_models.get(i).and_then(|m| s.lamps.get(*m)).and_then(|list| omc_rules::truck_lights::headlight_pool(&omc_rules::truck_lights::lamps_left(list, self.bodies.knocks(i))));
+                let pool = self.slot_models.get(i).and_then(|m| s.lamps.get(*m)).and_then(|list| omc_rules::truck_lights::headlight_pool(&omc_rules::truck_lights::lamps_left(list, self.bodies.knocks(i))))
+                    .map(|h| omc_rules::truck_lights::HeadlightPool { pos: h.pos.map(|v| v * p.scale), ..h });
                 Some(omc_rules::truck_lights::PoolTruck { pos: p.pos, heading: p.matrix[2].atan2(p.matrix[8]), lit, own_pool: false, cabin_owner: false, pool, matrix: None })
             })
             .collect();

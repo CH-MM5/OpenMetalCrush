@@ -21,7 +21,7 @@ pub(crate) fn eye_in_body(body: &Mat4, eye: Vec3) -> [f64; 3] {
 }
 
 fn axles_now(pose: &TruckPose, hubs: &[[f64; 3]; 4]) -> [AxleNow; 2] {
-    std::array::from_fn(|k| AxleNow { z: hubs[k * 2][2], travel: pose.axles[k].1, articulation: pose.axles[k].0 })
+    std::array::from_fn(|k| AxleNow { z: hubs[k * 2][2], travel: pose.axle(k).1, articulation: pose.axle(k).0 })
 }
 
 /// Each driveshaft's matrix in the body's scene frame: at the shaft's middle, its +z turned along it, stretched to its

@@ -6,6 +6,31 @@
 
 - **Hall of Fame from the Winner's Circle:** the Hall of Fame button opens the track's board on the place the race just took and highlights it, scrolling it into view, instead of always highlighting the first entry.
 
+### User reports (RuDeE)
+
+- **Clipped cones no longer ride the truck:** light objects (Crazy 98's cones, mass 0.09) were never given a motion of
+  their own, so one that a truck clipped stayed on its nose all race. Any object with a mass over 0 moves now, as in
+  MONSTER.EXE (its test is the mass's sign, misread as "at least 1"; OpenPhotex, OpenMTM2 MTM2_PHYSICS.md 14.15).
+- **Pushed objects move smoothly:** objects trucks push about were drawn at the simulation's 60 steps a second while the
+  trucks beside them were drawn between steps. They are drawn between steps too (`truck.rs` `interpolate_object`).
+- **Trucks falling again and again on 4x4 Evolution tracks:** Evolution 2's Egypt and Yukon end on a straight that runs
+  beside their first one, a join the course rule cannot make. The whole course was dropped, and the trucks were lifted and
+  dropped at the start for ever. That one join is now a straight (`bridge_broken_joins`). The EVO drivers also no longer get
+  MTM2's resets and helicopter.
+- **Combat and Deathmatch:** a badly hurt truck's smoke and flames come from the bed, over the rear axle.
+
+### Steering wheels
+
+- **Options, Keys, Gamepad, Steering wheel:** set the wheel, the accelerator and the brake one by one by moving each
+  when asked, so any make works, pedals on their own USB device too. Turn for full lock and a dead zone are sliders.
+  The wheel's buttons and paddles are given to actions as a gamepad's are. No force feedback, clutch or H-shifter yet
+  (`input/wheel.rs`).
+
+### Tiny trucks
+
+- **A new mode in the Races screen:** the track's own race with every truck a quarter of its size, as heavy and as fast
+  as ever, under any physics (`extensions/mod.rs`, `omc-sim` `truck_scale.rs`).
+
 ### Destructible trucks
 
 - **MTM2.2 trucks (`TRUCK\<name>.TR2`):** hoods, bumpers, beds and cabs hang from their hinges and come off wherever

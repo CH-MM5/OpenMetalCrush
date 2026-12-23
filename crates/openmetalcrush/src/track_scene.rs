@@ -2215,7 +2215,7 @@ mod tests {
             assert_eq!(b.iter().filter(|l| l.colour == colour).count(), count);
         }
         let lamps = rule_lamps(&truck);
-        let pose = omc_render::TruckPose { pos: [0.0; 3], matrix: [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0], axles: [(0.0, 0.0); 2], steer: 0.0, rear_steer: 0.0, tire_angles: [0.0; 4] };
+        let pose = omc_render::TruckPose { pos: [0.0; 3], matrix: [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0], axles: [(0.0, 0.0); 2], steer: 0.0, rear_steer: 0.0, tire_angles: [0.0; 4], scale: 1.0 };
         let lit = LampState { lamps: 2, night: true, ..Default::default() };
         for clock in [0.0, 250.0, 500.0, 750.0] {
             let pools = beacon_pools(&pose, &lamps, &b, &lit, &[], 0.0, clock);

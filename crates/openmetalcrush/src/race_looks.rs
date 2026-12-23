@@ -65,11 +65,11 @@ fn sub(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
     [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
 }
 
-/// A world point in the body's game axes (the row-major body-to-world matrix's transpose).
+/// A world point in the body's game axes (the row-major body-to-world matrix's transpose), full-size feet.
 fn to_body(p: &TruckPose, world: [f64; 3]) -> [f64; 3] {
     let d = sub(world, p.pos);
     let m = &p.matrix;
-    [m[0] * d[0] + m[3] * d[1] + m[6] * d[2], m[1] * d[0] + m[4] * d[1] + m[7] * d[2], m[2] * d[0] + m[5] * d[1] + m[8] * d[2]]
+    [m[0] * d[0] + m[3] * d[1] + m[6] * d[2], m[1] * d[0] + m[4] * d[1] + m[7] * d[2], m[2] * d[0] + m[5] * d[1] + m[8] * d[2]].map(|v| v / p.scale)
 }
 
 fn f32s(v: [f64; 3]) -> [f32; 3] {
@@ -245,7 +245,7 @@ pub fn frame_looks(cx: &LooksCx, mirror_tick: &mut u32) -> LooksFrame {
         let eye_body = layout.eye.unwrap_or(c3::DEFAULT_EYE);
         let (yaw, pitch) = cx.cockpit_look;
         if let Some(m) = layout.mirror.as_ref().filter(|m| cx.settings.mirror_on && c3::mirror_faces(Some(m), eye_body, c3::view_direction(turn + yaw, pitch))) {
-            let corners = c3::on_body(&pose.matrix, pose.pos, &c3::mirror_corners(m));
+            let corners = c3::mirror_corners(m).map(|c| pose.place(c));
             if let Some([x, y, rw, rh]) = c3::mirror_screen_rect(&corners, &eye, cx.camera.fov_deg, c3::centre_row_shift(), [w, h]) {
                 let back = c3::mirror_camera(&pose.matrix, eye.position);
                 let fov = c3::mirror_vertical_fov(m.zoom, rw as f64 / rh as f64);
@@ -369,7 +369,7 @@ pub fn beacon_pools(pose: &TruckPose, list: &[tl::Lamp], beacons: &[BeaconLamp],
         // The ray-traced emitter is a little above the lens to avoid the cab roof occluding it.
         let mut local = knock.place(lamp);
         local[1] += 1.2;
-        let at = turn(local);
+        let at = turn(local).map(|v| v * pose.scale);
         let spinning = lamp.spin.abs() > 1e-6;
         let aim = if spinning {
             knock.aim(tl::lamp_direction(tl::lamp_heading(lamp, clock_ms / 1000.0) + knock.heading, (lamp.pitch + knock.pitch).min(-0.35)))
@@ -439,7 +439,7 @@ pub fn rear_pools(pose: &TruckPose, list: &[tl::Lamp], state: &LampState, knocks
         if level <= 0.0 { continue; }
         let knock = knocks.get(i).copied().unwrap_or_default();
         if knock.gone { continue; }
-        let at = turn(knock.place(lamp));
+        let at = turn(knock.place(lamp)).map(|v| v * pose.scale);
         let dir = turn(knock.aim(tl::lamp_direction(std::f64::consts::PI + knock.heading, -0.55 + knock.pitch)));
         let position: [f64; 3] = std::array::from_fn(|j| pose.pos[j] + at[j]);
         let target: [f64; 3] = std::array::from_fn(|j| position[j] + dir[j] * 10.0);
@@ -461,7 +461,7 @@ pub fn rear_pools(pose: &TruckPose, list: &[tl::Lamp], state: &LampState, knocks
 /// A drawn truck as the pools take it: its heading, switch, main pool and rotation.
 pub fn pool_truck(pose: &TruckPose, lamps: u8, list: &[tl::Lamp]) -> tl::PoolTruck {
     let m = &pose.matrix;
-    let pool = tl::headlight_pool(list);
+    let pool = tl::headlight_pool(list).map(|p| tl::HeadlightPool { pos: p.pos.map(|v| v * pose.scale), ..p });
     tl::PoolTruck { pos: pose.pos, heading: m[2].atan2(m[8]), lit: tl::main_lamps_on(lamps) && !(lamps == 1 && pool.is_some_and(|p| p.roof_only)), own_pool: true, cabin_owner: false, pool, matrix: Some(pose.matrix) }
 }
 
@@ -470,7 +470,7 @@ mod tests {
     use super::*;
 
     fn pose(z: f64) -> TruckPose {
-        TruckPose { pos: [0.0, 0.0, z], matrix: [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0], axles: [(0.0, 0.0); 2], steer: 0.0, rear_steer: 0.0, tire_angles: [0.0; 4] }
+        TruckPose { pos: [0.0, 0.0, z], matrix: [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0], axles: [(0.0, 0.0); 2], steer: 0.0, rear_steer: 0.0, tire_angles: [0.0; 4], scale: 1.0 }
     }
 
     #[test]

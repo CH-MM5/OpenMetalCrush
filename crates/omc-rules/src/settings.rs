@@ -540,6 +540,8 @@ pub struct Settings {
     pub pad_rumble_strength: u32,
     pub pad_rumble_level: u8,
     pub pad_pedals: PadPedalsSetting,
+    /// A steering wheel and its pedals (`input::wheel`).
+    pub wheel: crate::input::wheel::WheelSettings,
     /// Marks settings with independently bindable right-stick directions, including explicit unassignments.
     pub pad_axis_bindings: bool,
     /// Key code overrides by action (`input::bindings`).
@@ -832,6 +834,7 @@ impl Default for Settings {
             pad_rumble_strength: 70,
             pad_rumble_level: 3,
             pad_pedals: PadPedalsSetting::Triggers,
+            wheel: Default::default(),
             pad_axis_bindings: true,
             bindings: BTreeMap::new(),
             ai_behaviour: AiBehaviour::Omtm2,

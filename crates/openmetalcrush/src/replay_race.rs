@@ -13,7 +13,7 @@ use omc_rules::settings::Settings;
 /// names (`names`) and its surface models (`surface_boxes`, replay.js `replay.surfaceBoxes`; a .rpl file has none).
 pub fn build(
     vfs: &PodSet, settings: &Settings, replay: openphotex::mtm::replay::MtmReplay, names: Option<Vec<String>>, extension: Option<serde_json::Value>,
-    surface_boxes: Option<Vec<usize>>,
+    surface_boxes: Option<Vec<usize>>, truck_scale: f64,
 ) -> Result<(Race, LoadTimes), String> {
     let sit = omc_rules::replay::level_path(&replay.level);
     let look = if settings.look.as_str() == "classic" { Look::Classic } else { Look::Enhanced };
@@ -30,7 +30,9 @@ pub fn build(
     // The race's extension dressing, drawn again (replay.js `createExtensionScene(scene, world, replay.extension)`).
     if let Some(f) = race.replay.file.as_mut() {
         f.extension = extension.clone();
+        f.truck_scale = truck_scale;
     }
     race.mode_dress = extension;
+    race.seats = race.seats.into_iter().map(|s| s.scaled(truck_scale)).collect();
     Ok((race, times))
 }

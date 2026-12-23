@@ -527,6 +527,9 @@ pub struct SessionInit {
     pub opponent_fps: Option<f64>,
     #[serde(default)]
     pub loose_wheels: LooseWheels,
+    /// A mode's trucks at another size (Tiny trucks; crate::truck_scale): 1 unless told. Their figures stay full size.
+    #[serde(default)]
+    pub truck_scale: Option<f64>,
     /// Crash Damage as the race starts, for the destructible trucks' parts; on unless told.
     #[serde(default)]
     pub crash_damage: Option<bool>,
