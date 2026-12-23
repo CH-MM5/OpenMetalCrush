@@ -168,6 +168,10 @@ The upper convex hull joins the points needed to clear the route. The last segme
 the landing surface, where gravity takes over. The truck moves forward during ascent and descent unless
 pickup and landing coincide. Obstacles are checked at pickup, so moving objects can change position later.
 
+The player's rescue sets the truck down 200 ft back along the course from the point nearest it, so it
+never drops the truck where it picked it up (user's request, 2026-12-22). The route from pickup to that
+point is flown as above. Ported to OpenMTM2 (`game/heli-flight.js` `courseSpotBehind`, `worker/sim-worker.js`).
+
 In the race console, `helipath` cycles from off to direct to full path and back to off. Each race starts off.
 `helipath 1` (direct, on) connects the current truck position to the landing surface. `helipath 2` (path)
 shows the planned segments, keeping the full route visible after pickup. Both draw through scenery

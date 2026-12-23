@@ -35,8 +35,8 @@ use crate::drag_race::{
     CPU_FINISH_COAST_S, TREE_S,
 };
 use crate::heli_flight::{
-    course_look_ahead, course_window, create_flight, depart_visual, flight_visual, nearest_course_spot, spot_on_segment, step_flight,
-    terrain_clearance, timer_visual, Exit, Flight, HeliVisual, RescuePath, CLEARANCE_FT, CRUISE_FT,
+    course_look_ahead, course_spot_behind, course_window, create_flight, depart_visual, flight_visual, nearest_course_spot, spot_on_segment,
+    step_flight, terrain_clearance, timer_visual, Exit, Flight, HeliVisual, RescuePath, CLEARANCE_FT, CRUISE_FT, RESCUE_BEHIND_FT,
 };
 use crate::init::{SessionInit, TruckInit};
 use crate::mesh_ground::{create_mesh_ground, mesh_obstacles, MeshGround};
@@ -4342,6 +4342,7 @@ impl Session {
         let here = t.state.pos;
         let racing = self.race.as_ref().is_some_and(|r| r.summit.is_none() && race_started(r));
         // An extension may name its own spot (Hockey: the rink's centre).
+        let extension_spot = self.extension.as_ref().and_then(|e| e.heli_spot(self, i)).is_some();
         let spot = self.extension.as_ref().and_then(|e| e.heli_spot(self, i)).or_else(|| if racing && w.checkpoint_heli && i == 0 { self.last_checkpoint_spot(i) } else { None })
             .or_else(|| if racing && w.cp4_rules_055.heli_segment_start && i == 0 { self.segment_start_spot(i) } else { None })
             .or_else(|| {
@@ -4350,6 +4351,16 @@ impl Session {
                     .map(|s| (s.pos, s.heading))
             })
             .unwrap_or(([here[0], w.course_ground(here[0], here[2], here[1]), here[2]], t.state.euler[2]));
+        // The rescue sets the truck down 200 ft back along the course behind its nearest point, so it never drops it
+        // where it picked it up. An extension, checkpoint or segment-start spot names its own place.
+        let spot = if extension_spot || (racing && i == 0 && (w.checkpoint_heli || w.cp4_rules_055.heli_segment_start)) {
+            spot
+        } else {
+            let driven = oriented_course(&w.course, self.reversed);
+            course_spot_behind(&driven, &spot.0, RESCUE_BEHIND_FT, |x, z, y| w.course_ground(x, z, y), if racing { Some(t.state.ap.segment) } else { None })
+                .map(|s| (s.pos, s.heading))
+                .unwrap_or(spot)
+        };
         let mut target = spot.0;
         for k in [0, 2] {
             target[k] = here[k] + w.wrap_delta(target[k] - here[k]);
@@ -7168,11 +7179,12 @@ mod heli_drop_tests {
     #[test]
     fn rescue_passes_over_a_thin_model_and_matches_the_preview() {
         let mut s = rescue_session();
+        // Nearest point to the truck is (700, 500); the rescue is 200 ft back along the course, at (700, 300).
         s.world.course = vec![CourseSegment::Straight(CourseStraight {
-            ctype: 1, cspeed_type: 0, start: [700.0, 100.0, 400.0], end: [700.0, 100.0, 600.0],
+            ctype: 1, cspeed_type: 0, start: [700.0, 100.0, 0.0], end: [700.0, 100.0, 1000.0],
             dec_point: 0.0, speed: 0.0, speed_limit: 0.0, track_width: 0.0, last_entry: false,
         })];
-        let mut model = create_box(&[603.0, 150.0, 500.0], &[0.2, 100.0, 40.0], 0.0, &[0.0, 0.0, 0.2]);
+        let mut model = create_box(&[603.0, 150.0, 397.0], &[0.2, 100.0, 40.0], 0.0, &[0.0, 0.0, 0.2]);
         s.world.walls.push(model.clone());
         s.world.wall_tree.push(None);
         // A taller model outside the sweep cannot raise the path.
@@ -7183,7 +7195,7 @@ mod heli_drop_tests {
         assert_eq!(s.helicopter_drop(), Some(path.drop));
         let vertices: Vec<_> = path.vertices().collect();
         assert_eq!(vertices[0], [500.0, 110.0, 500.0]);
-        assert_eq!(vertices.last(), Some(&[700.0, 108.0, 500.0]));
+        assert_eq!(vertices.last(), Some(&[700.0, 108.0, 300.0]));
         assert!((208.0..235.0).contains(&vertices[1][1]));
         s.call_helicopter(0);
         let mut crossed = false;
@@ -7200,7 +7212,18 @@ mod heli_drop_tests {
             }
         }
         assert!(crossed);
-        assert_eq!(s.trucks[0].state.pos, [700.0, 108.0, 500.0]);
+        assert_eq!(s.trucks[0].state.pos, [700.0, 108.0, 300.0]);
+    }
+
+    #[test]
+    fn rescue_never_sets_the_truck_down_closer_than_200_ft_back_along_the_course() {
+        let mut s = rescue_session();
+        s.world.course = vec![CourseSegment::Straight(CourseStraight {
+            ctype: 1, cspeed_type: 0, start: [0.0, 100.0, 0.0], end: [0.0, 100.0, 1000.0],
+            dec_point: 0.0, speed: 0.0, speed_limit: 0.0, track_width: 0.0, last_entry: false,
+        })];
+        s.trucks[0].state.pos = [0.0, 108.0, 600.0];
+        assert_eq!(s.helicopter_drop(), Some([0.0, 100.0, 400.0]));
     }
 
     #[test]
