@@ -382,12 +382,23 @@ pub struct TruckModel {
     pub hull: Vec<[f64; 3]>,
     /// A destructible truck's parts (omc-rules `truck_parts`), each a piece of `body`; none for any other truck.
     pub destructible: Vec<TruckPart>,
+    /// The flags it flies (`.TR2`): their cloth is each frame's (`RaceDraw::flags`).
+    pub flags: Vec<TruckFlag>,
     /// The TRK's lamps as the base look draws them (truck-object.js `createLamps`), in the TRK's order.
     pub lamps: Vec<TruckLamp>,
     /// A 4x4 Evolution truck's lens groups drawn again as their glow (truck-object.js `createEvoLampGlow`): each its
     /// group's triangles in its own art, added to the picture, unlit, at the brightness the race gives it
     /// (`RaceDraw::lamp_glows`).
     pub glows: Vec<SceneMesh>,
+}
+
+/// A truck's flag (truck-flags.js): what flies it, its picture, and half a texel of that, by which its edges keep off
+/// the picture's (its art repeats; a flag's does not).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct TruckFlag {
+    pub spec: omc_rules::flag_cloth::FlagSpec,
+    pub material: Material,
+    pub inset: [f32; 2],
 }
 
 /// A destructible truck's part (truck-object.js `partGroups`), in the manifest's order. Departure: OpenMTM2 draws each

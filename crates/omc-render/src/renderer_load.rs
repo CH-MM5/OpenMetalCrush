@@ -838,6 +838,7 @@ impl Loader {
                     body,
                     shaft: if t.suspension.is_some() { geo.add(&t.driveshaft) } else { Vec::new() },
                     ribbons: t.suspension,
+                    flags: t.flags.clone(),
                     ribbon_pbr,
                     wheels: std::array::from_fn(|i| geo.add(&t.wheels[i])),
                     axles: std::array::from_fn(|i| geo.add(&t.axles[i])),

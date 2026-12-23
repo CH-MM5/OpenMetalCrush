@@ -241,6 +241,8 @@ pub struct App {
     body_dents: crate::truck_damage::BodyDents,
     /// The parts that came off destructible trucks, as drawn.
     loose_parts: crate::loose_parts::LooseParts,
+    /// The flags the trucks fly.
+    truck_flags: crate::truck_flags::TruckFlags,
     /// A film has drawn its own dents on the trucks: the race's go back when it closes.
     bodies_lent: bool,
     /// Each truck's lamp switch (game/truck-lights.js; the Headlights key switches the player's).
@@ -435,6 +437,7 @@ impl App {
             truck_models: Vec::new(),
             body_dents: Default::default(),
             loose_parts: Default::default(),
+            truck_flags: Default::default(),
             bodies_lent: false,
             lamps: Vec::new(),
             effects: None,
@@ -1320,6 +1323,7 @@ impl App {
         self.lamp_clock_ms = 0.0;
         self.body_dents = Default::default();
         self.loose_parts = Default::default();
+        self.truck_flags = Default::default();
         self.wheels_news = Default::default();
         self.lamps = vec![omc_rules::truck_lights::lamps_at_start(omc_rules::truck_lights::weather_lamps(self.weather)); self.truck_count];
         let sim = sim_thread::spawn(race.session);
@@ -2305,6 +2309,7 @@ impl App {
             },
             &mut self.mirror_tick,
         );
+        self.truck_flags.update(shown.iter().enumerate().map(|(i, p)| (i, i, p)), &self.slot_models, &self.truck_models, &self.body_dents, camera.position, looks.inside, if self.paused || self.race_held { 0.0 } else { dt });
         if let Some(face) = crate::race_looks::tree_face(&self.looks, frame, &mut self.tree_shown) {
             if let Some(layer) = self.looks.drag_tree {
                 run.renderer.paint_layer(layer, omc_rules::drag_tree_face::TREE_FACE_SIZE as u32, omc_rules::drag_tree_face::TREE_FACE_SIZE as u32, &face);
@@ -2471,6 +2476,7 @@ impl App {
                 truck_looks: self.race_scene.as_ref().filter(|_| !fly_by).map_or(&[][..], |s| &s.looks),
                 loose_tires: self.race_scene.as_ref().filter(|_| !fly_by).map_or(&[][..], |s| &s.loose),
                 loose_parts: &self.loose_parts.drawn,
+                flags: &self.truck_flags.sheets,
             },
         };
         // The harness's picture: the last frame of the measurement is drawn where it can be read back.

@@ -313,6 +313,8 @@ pub struct ReplayView {
     /// The film's damage (replay.js `syncDamage`): the codes followed, and the bodies dented.
     damage: crate::truck_damage::SimDamage,
     bodies: crate::truck_damage::BodyDents,
+    /// The flags its trucks fly, waving as the film plays on.
+    flags: crate::truck_flags::TruckFlags,
     /// Whether it plays over a paused race (the pause menu's), or on its own (a file).
     pub in_race: bool,
     /// What the trucks throw up and leave behind, read off the film ("Replay effects" with "Rich particles":
@@ -390,6 +392,7 @@ impl ReplayView {
             held: Default::default(),
             bar_height: 0.0,
             damage: crate::truck_damage::SimDamage::new(n, true),
+            flags: Default::default(),
             bodies: Default::default(),
             in_race,
             effects: None,
@@ -792,6 +795,7 @@ impl ReplayView {
 
         let trucks: Vec<TruckDraw> =
             poses.iter().enumerate().filter_map(|(i, p)| p.map(|pose| TruckDraw { model: self.slot_models.get(i).copied().unwrap_or(0), pose })).collect();
+        self.flags.update(poses.iter().enumerate().filter_map(|(i, p)| Some((i, p.as_ref()?))).enumerate().map(|(at, (i, p))| (i, at, p)), &self.slot_models, s.trucks, &self.bodies, camera.position, None, film_dt);
         // The shade under the trucks with Natural light (replay.js `contactShade`), on the drawn ground or the ice.
         let weather = self.replay.weather as i32;
         let ice = s.terrain.and_then(|t| t.water_level_ft).filter(|_| weather == 5);
@@ -970,7 +974,7 @@ impl ReplayView {
             backdrops: s.backdrops,
             hud: &hud,
             layer: None,
-            race: omc_render::renderer::RaceDraw { lamps: &lamps, lamp_glows: &glows, contact: &contact, pools: &pools, beacon_pools: &beacon_pools, spark_pool, ground_lit: headlights, ..Default::default() },
+            race: omc_render::renderer::RaceDraw { lamps: &lamps, lamp_glows: &glows, contact: &contact, pools: &pools, beacon_pools: &beacon_pools, spark_pool, ground_lit: headlights, flags: &self.flags.sheets, ..Default::default() },
         };
         s.renderer.render(&input);
         let positions = poses.iter().map(|p| p.map(|p| p.pos).unwrap_or([0.0; 3])).collect();
@@ -1209,14 +1213,16 @@ pub struct ReplayAudio {
 
 impl ReplayAudio {
     /// `count` trucks, no player (every truck heard from where it is: the camera is the ear); `cues` the level's
-    /// checkpoint and lap sounds (its SOUNDnnn.TXT's), the stock ones in place of any it does not name.
-    pub fn new(count: usize, settings: &omc_audio::settings::SoundSettings, cues: (Option<&str>, Option<&str>)) -> ReplayAudio {
+    /// checkpoint and lap sounds (its SOUNDnnn.TXT's), the stock ones in place of any it does not name; `engines` the
+    /// trucks' own engine sounds.
+    pub fn new(count: usize, settings: &omc_audio::settings::SoundSettings, cues: (Option<&str>, Option<&str>), engines: Vec<Option<omc_rules::sound_model::EngineSounds>>) -> ReplayAudio {
         let (checkpoint, lap) = omc_rules::world_sounds::checkpoint_sounds(cues.0, cues.1);
-        ReplayAudio { trucks: trucks::Trucks::new(count, settings), effects_on: None, checkpoint, lap }
+        ReplayAudio { trucks: trucks::Trucks::new(count, settings, engines), effects_on: None, checkpoint, lap }
     }
 
     /// One frame of film heard: `sounds` and `positions` per truck, the gate the watched truck passed, the ear.
-    pub fn hear(&mut self, audio: &mut omc_audio::engine::Audio, f: &FilmFrame) {
+    /// `own_sounds`: Options' "Trucks' own engine sounds".
+    pub fn hear(&mut self, audio: &mut omc_audio::engine::Audio, f: &FilmFrame, own_sounds: bool) {
         use omc_audio::mixer::{Mixer, PlayOptions, TAG_REPLAY};
         let (sounds, passed, camera, dt, forward, positions) = (&f.sounds, &f.passed, &f.camera, &f.dt, &f.forward, &f.positions);
         if self.effects_on != Some(*forward) {
@@ -1224,7 +1230,7 @@ impl ReplayAudio {
             audio.set_effects_paused(!forward);
         }
         if *forward {
-            self.trucks.update(audio, *dt, sounds, positions, camera.position);
+            self.trucks.update(audio, *dt, sounds, positions, camera.position, own_sounds);
             let cue = match passed {
                 Some(Passed::Lap) => Some(self.lap.clone()),
                 Some(Passed::Checkpoint) => Some(self.checkpoint.clone()),
@@ -1251,19 +1257,20 @@ impl ReplayAudio {
 /// `TAG_REPLAY`.
 mod trucks {
     use omc_audio::truck::{TruckAudio, TruckAudioOptions, TruckFrame};
-    use omc_rules::sound_model::TruckSound;
+    use omc_rules::sound_model::{EngineSounds, TruckSound};
 
     pub struct Trucks {
         audio: TruckAudio,
     }
 
     impl Trucks {
-        pub fn new(count: usize, settings: &omc_audio::settings::SoundSettings) -> Trucks {
+        pub fn new(count: usize, settings: &omc_audio::settings::SoundSettings, engines: Vec<Option<EngineSounds>>) -> Trucks {
             let opts = TruckAudioOptions { kooky_horn: settings.kooky_horn, mtm1_sounds: settings.mtm1_sounds, air_calls: settings.air_calls(), tag: omc_audio::mixer::TAG_REPLAY };
-            Trucks { audio: TruckAudio::new(count, usize::MAX, opts, 0x5eed_0ff1e) }
+            Trucks { audio: TruckAudio::new(count, usize::MAX, opts, 0x5eed_0ff1e).with_engine_sounds(engines) }
         }
 
-        pub fn update(&mut self, audio: &mut omc_audio::engine::Audio, dt: f64, sounds: &[Option<TruckSound>], positions: &[[f64; 3]], listener: [f64; 3]) {
+        pub fn update(&mut self, audio: &mut omc_audio::engine::Audio, dt: f64, sounds: &[Option<TruckSound>], positions: &[[f64; 3]], listener: [f64; 3], own_sounds: bool) {
+            self.audio.set_own_sounds(audio, own_sounds);
             let frames: Vec<TruckFrame> = sounds.iter().zip(positions).map(|(s, p)| TruckFrame { pos: *p, sound: *s, ..Default::default() }).collect();
             self.audio.update(audio, dt, &frames, listener, None, false);
         }

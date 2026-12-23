@@ -737,6 +737,8 @@ impl Renderer {
                     truck_draws.extend(draws.iter().map(|dr| (dr, inst.len() as u32)));
                     inst.push(Instance { model: body.to_cols_array(), info: [GLOW_INSTANCE, 0, 0, brightness.to_bits()] });
                 }
+                // The trucks' flags (truck-flags.js), in their bodies' frames.
+                crate::truck_parts::draw_flags(f, &bodies, |d| t.trucks.get(d).map_or(&[][..], |m| &m.flags), t.truck_capacity, &mut inst, &mut ribbon_draws, &mut ribbon_verts);
                 for lt in f.race.loose_tires {
                     let Some(model) = f.trucks.get(lt.truck).and_then(|d| t.trucks.get(d.model)) else { continue };
                     let Some(wd) = model.wheels.get(lt.wheel) else { continue };

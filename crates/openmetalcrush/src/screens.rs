@@ -829,7 +829,7 @@ impl Game {
                 backdrops: false,
                 hud: mark,
                 layer: Some(&layer),
-                race: Default::default(),
+                race: omc_render::renderer::RaceDraw { flags: &pf.flags, ..Default::default() },
             };
             r.render(&input);
             if let Some((truck, rect)) = &pf.capture {
@@ -907,7 +907,7 @@ impl Game {
             backdrops: false,
             hud: mark,
             layer: None,
-            race: Default::default(),
+            race: omc_render::renderer::RaceDraw { flags: &pf.flags, ..Default::default() },
         };
         let xr_in = omc_render::xr::XrRenderInput {
             seat_pos_scene: [0.0, 5.2, 0.0],
@@ -932,7 +932,7 @@ impl Game {
         let settings = self.panels.as_ref().map(|p| &p.settings).unwrap_or(&default_settings);
         let look = if settings.look.as_str() == "classic" { Look::Classic } else { Look::Enhanced };
         let (Some(renderer), Some(vfs)) = (self.renderer.as_mut(), self.vfs.as_ref()) else {
-            return crate::menu_preview::PreviewFrame { trucks: Vec::new(), camera: CameraInput { position: [0.0, 12.0, -40.0], forward: [0.0, -0.1, 1.0], up: [0.0, 1.0, 0.0], fov_deg: 60.0 }, moved: Vec::new(), capture: None, windows: Vec::new() };
+            return crate::menu_preview::PreviewFrame { trucks: Vec::new(), flags: Vec::new(), camera: CameraInput { position: [0.0, 12.0, -40.0], forward: [0.0, -0.1, 1.0], up: [0.0, 1.0, 0.0], fov_deg: 60.0 }, moved: Vec::new(), capture: None, windows: Vec::new() };
         };
         self.preview.frame(renderer, vfs, look, settings, &reqs, (dt, map), out, headset)
     }

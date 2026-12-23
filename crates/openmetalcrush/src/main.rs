@@ -52,6 +52,7 @@ mod tire_debris;
 mod track_scene;
 mod triple;
 mod truck_damage;
+mod truck_flags;
 mod user_data;
 mod video;
 mod vr;

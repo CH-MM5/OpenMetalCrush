@@ -3,8 +3,8 @@
 //! (`ribbons`, the suspension part of `update`, with game/suspension.js), and a body's own vertices once crash damage
 //! has dented it (`dent`, `repair`: the dents are made by the app, the body is uploaded again only when it changes).
 
-use crate::renderer::{material_vertex, Draw, Vertex};
-use crate::scene::TruckRibbons;
+use crate::renderer::{material_vertex, Draw, FrameInput, Instance, PipeKey, Vertex};
+use crate::scene::{TruckFlag, TruckRibbons};
 use crate::truck::TruckPose;
 use glam::{Mat4, Quat, Vec3};
 use omc_rules::suspension::{ribbon_corners, ribbon_normal, suspension_parts, AxleNow, BAR_HALF_WIDTH_FT, SHOCK_HALF_WIDTH_FT};
@@ -53,6 +53,47 @@ pub(crate) fn ribbon_vertices(pose: &TruckPose, hubs: &[[f64; 3]; 4], r: &TruckR
         out
     };
     (strip(&parts.bars, BAR_HALF_WIDTH_FT, &r.bar), strip(&parts.shocks, SHOCK_HALF_WIDTH_FT, &r.shock))
+}
+
+/// The frame's flags (`RaceDraw::flags`; truck-flags.js) with the ribbons: each truck's in its body's frame, in an instance
+/// of their own (neither the body's gloss nor its grime), those of one picture one draw. `flags_of` gives a model's.
+pub(crate) fn draw_flags<'a>(f: &FrameInput, bodies: &[Option<Mat4>], flags_of: impl Fn(usize) -> &'a [TruckFlag], capacity: usize, inst: &mut Vec<Instance>, draws: &mut Vec<(usize, PipeKey, u32, u32, u32)>, verts: &mut Vec<Vertex>) {
+    let mut on: Option<(usize, u32)> = None;
+    for s in f.race.flags {
+        let Some(body) = bodies.get(s.truck).copied().flatten().filter(|_| f.race.inside != Some(s.truck)) else { continue };
+        let Some(flag) = f.trucks.get(s.truck).and_then(|d| flags_of(d.model).get(s.flag)) else { continue };
+        let slot = match on {
+            Some((truck, slot)) if truck == s.truck => slot,
+            _ if inst.len() >= capacity => return,
+            _ => {
+                inst.push(Instance { model: body.to_cols_array(), info: [0; 4] });
+                inst.len() as u32 - 1
+            }
+        };
+        on = Some((s.truck, slot));
+        let first = verts.len() as u32;
+        verts.extend(flag_vertices(flag, &s.positions, &s.normals));
+        let count = verts.len() as u32 - first;
+        let array = flag.material.texture.map_or(0, |t| t.array as usize + 1);
+        let key = PipeKey::two_sided();
+        match draws.last_mut() {
+            Some(d) if (d.0, d.1, d.4) == (array, key, slot) && d.2 + d.3 == first => d.3 += count,
+            _ => draws.push((array, key, first, count, slot)),
+        }
+    }
+}
+
+/// A flag's triangles from its sheet's vertices.
+fn flag_vertices(flag: &TruckFlag, positions: &[[f32; 3]], normals: &[[f32; 3]]) -> Vec<Vertex> {
+    use omc_rules::flag_cloth::{triangles, uv, VERTICES};
+    if positions.len() != VERTICES || normals.len() != VERTICES {
+        return Vec::new();
+    }
+    let vertex = |i: usize| {
+        let at = uv(i);
+        material_vertex(&flag.material, positions[i], std::array::from_fn(|k| flag.inset[k] + at[k] * (1.0 - 2.0 * flag.inset[k])), Some(normals[i]), [255; 4])
+    };
+    triangles().map(vertex).collect()
 }
 
 /// The frame's ribbons in one vertex buffer, and the dented bodies, by the truck's place in the frame's list.

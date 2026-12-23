@@ -513,6 +513,9 @@ pub(crate) fn add_truck(render: &mut RenderData, built: BuiltTruck) -> usize {
         s.shock_texture = scope.get(&s.shock_texture_name).copied();
         s.bar_texture = scope.get(&s.bar_texture_name).copied();
     }
+    for f in &mut truck.flags {
+        f.texture = scope.get(&crate::render_data::flag_texture_key(&f.picture)).copied();
+    }
     for l in &mut truck.lights {
         l.source_texture = scope.get(&crate::render_data::lamp_texture_key(&l.source)).copied();
         l.cone_texture_id = scope.get(&crate::render_data::lamp_texture_key(&l.cone_texture)).copied();
@@ -1847,9 +1850,10 @@ mod tests {
             render: TruckRender {
                 parts: vec![TruckPart { role: "body".into(), model: model("FRAME.RAW") }],
                 destructible: vec![DestructiblePart::default(), DestructiblePart { model: Some(model("HOOD.RAW")), ..Default::default() }],
+                flags: vec![crate::render_data::TruckFlag { picture: "HOOD".into(), ..Default::default() }],
                 ..Default::default()
             },
-            textures: vec![texture("FRAME.RAW"), texture("HOOD.RAW")],
+            textures: vec![texture("FRAME.RAW"), texture("HOOD.RAW"), texture("FLAG:HOOD")],
             ..Default::default()
         };
         let mut render = RenderData { textures: vec![texture("GRASS.RAW")], ..Default::default() };
@@ -1857,5 +1861,6 @@ mod tests {
         let truck = &render.trucks[i];
         assert_eq!(truck.parts[0].model.meshes[0].texture, Some(1));
         assert_eq!(truck.destructible[1].model.as_ref().unwrap().meshes[0].texture, Some(2));
+        assert_eq!(truck.flags[0].texture, Some(3));
     }
 }

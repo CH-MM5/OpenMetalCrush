@@ -329,6 +329,24 @@ pub struct TruckRender {
     pub driver_head: Option<[f64; 3]>,
     /// A destructible truck's parts (`.TR2`), in the manifest's order; empty for any other.
     pub destructible: Vec<DestructiblePart>,
+    /// The flags it flies (`.TR2`): those with their picture and their place.
+    pub flags: Vec<TruckFlag>,
+    /// Its own engine sounds (`.TR2`), none when it has the game's.
+    pub engine_sounds: Option<omc_rules::sound_model::EngineSounds>,
+}
+
+/// A truck's flag (truck-build.js `truckFlags`) and its picture, by its stem and once the truck is in a build's table.
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct TruckFlag {
+    pub spec: omc_rules::flag_cloth::FlagSpec,
+    pub picture: String,
+    pub texture: Option<TextureId>,
+}
+
+/// The name a flag's picture is kept under in a truck's textures: apart from the body's, as the JS keeps
+/// `flagTextures`.
+pub fn flag_texture_key(stem: &str) -> String {
+    format!("FLAG:{stem}")
 }
 
 /// A part of a destructible truck (truck-build.js `destructibleParts`): its model, put at its offset here so it is drawn

@@ -208,6 +208,10 @@ Silent updates to v0.7.5, ported under the same version:
     its pivot in the body's buffer, and a loose one is drawn from its own range.
   - Loose parts, as loose wheels, are not in the sun's shadow maps. With ray tracing they are in the rays' scene as
     built, without their dents.
+  - Flags (`omc-rules` `flag_cloth`, `openmetalcrush` `truck_flags`) are drawn with the bars and shocks (`omc-render`
+    `truck_parts`), so like those they are not on Time Attack's ghost and not in the rays' scene.
+- **A truck's own engine sounds (`.TR2`):** done, with the switch (`omc-audio` `truck`, `omc-rules` `sound_model`
+  `EngineSounds`).
 
 ## OMC fixes to ported behaviour (2026-12-03)
 

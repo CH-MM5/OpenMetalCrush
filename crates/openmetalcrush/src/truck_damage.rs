@@ -204,6 +204,8 @@ struct Body {
     knocks: Vec<Knock>,
     /// Its parts off and hanging.
     parts: PartsState,
+    /// Each flag's corner and pole, body axes, moved with its part (`BodyDents::flag`); none gone with it.
+    flags: Vec<Option<([f64; 3], [f64; 3])>>,
 }
 
 impl Body {
@@ -227,6 +229,15 @@ impl Body {
                 }
             }
         }
+    }
+
+    /// Where the flags are with the parts and the dents (truck-flags.js `fit`, `setParts`).
+    fn pose_flags(&mut self, truck: &omc_render::TruckModel) {
+        let place = |f: &omc_render::TruckFlag| {
+            let shift = if self.dented { shift_at(&truck.body.positions, &self.positions, f.spec.pos) } else { [0.0; 3] };
+            flag_of(truck, &f.spec, self.parts, shift)
+        };
+        self.flags = truck.flags.iter().map(place).collect();
     }
 
     /// The vertices to draw it with: none as built, else its dents with its parts as they are.
@@ -300,6 +311,7 @@ impl BodyDents {
                     dented: false,
                     knocks: Vec::new(),
                     parts: PartsState::default(),
+                    flags: Vec::new(),
                 });
                 changed = true;
             }
@@ -335,6 +347,7 @@ impl BodyDents {
             }
             if changed || moved {
                 body.pose_lamps(truck, list);
+                body.pose_flags(truck);
                 body.upload(i, truck, &mut upload);
             }
             self.bodies[i] = Some(body);
@@ -366,6 +379,14 @@ impl BodyDents {
     /// where it was built (`away`).
     pub fn positions(&self, i: usize) -> Option<&[f32]> {
         self.bodies.get(i).and_then(|b| b.as_ref()).filter(|b| b.dented).map(|b| b.positions.as_slice())
+    }
+
+    /// Flag `k` of truck `i`, drawn as `truck`: its corner and its pole in body axes, none when it is gone with its part.
+    pub fn flag(&self, i: usize, truck: &omc_render::TruckModel, k: usize) -> Option<([f64; 3], [f64; 3])> {
+        match self.bodies.get(i).and_then(|b| b.as_ref()).and_then(|b| b.flags.get(k)) {
+            Some(place) => *place,
+            None => flag_of(truck, &truck.flags.get(k)?.spec, PartsState::default(), [0.0; 3]),
+        }
     }
 
     /// Truck `i`'s lamps' knocks so far, in the TRK's order (empty: as the TRK has them).
@@ -405,6 +426,11 @@ impl BodyDents {
         }
         moved > 0
     }
+}
+
+/// A flag with the part it is on, as `flag_place` puts it.
+fn flag_of(truck: &omc_render::TruckModel, flag: &omc_rules::flag_cloth::FlagSpec, state: PartsState, shift: [f64; 3]) -> Option<([f64; 3], [f64; 3])> {
+    omc_rules::flag_cloth::flag_place(flag, flag.part.and_then(|p| truck.destructible.get(p)).map(|p| (p.pivot, p.hinge)), state, shift)
 }
 
 /// A dent carries a lamp with it when the lamp sits within this of the body, feet (`LAMP_REACH_FT`).

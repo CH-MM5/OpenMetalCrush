@@ -1,5 +1,5 @@
 //! Ports `src/truck/mtm-trk.ts`: the Monster Truck Madness truck manifest (.TRK) of MTM1, MTM2 and the Community
-//! Patch "MTM2.1" form, and MTM2.2's destructible truck (.TR2), which adds part blocks (`tr2`).
+//! Patch "MTM2.1" form, and MTM2.2's destructible truck (.TR2), which adds parts, flags and engine sounds (`tr2`).
 //!
 //! It is an assembly manifest: model names, the four static wheel centres, the scrape hull, axle-bar and driveshaft
 //! layout, lights and sounds, as label/value line pairs. It holds no mass, spring rate, gearing or even a tire
@@ -12,7 +12,10 @@
 //! Wheel anchors are three ".x"/".y"/".z" label/value pairs each ("faxle.rtire.static_bpos.x"). Any label of that
 //! shape is gathered as an anchor, so the four wheels need no special case. See docs/TRUCKS.md.
 
-use super::tr2::{is_part_key, is_tr2_name, read_part_key, MtmTrkPart, MTM_MAX_PARTS};
+use super::tr2::{
+    engine_sound_of, is_flag_key, is_part_key, is_tr2_name, read_flag_key, read_part_key, MtmEngineSounds, MtmTrkFlag, MtmTrkPart,
+    MTM_MAX_FLAGS, MTM_MAX_PARTS,
+};
 use super::common::{axis_label, js_parse_float, js_parse_int, or_zero, set_axis, Record, Vec3};
 use std::collections::BTreeMap;
 
@@ -95,6 +98,12 @@ pub struct MtmTrk {
     pub parts: Vec<MtmTrkPart>,
     /// MTM2.2: how many parts past `MTM_MAX_PARTS` the file names, which are not read.
     pub parts_ignored: usize,
+    /// MTM2.2: the flags, in file order, at most `MTM_MAX_FLAGS`; empty in every other dialect.
+    pub flags: Vec<MtmTrkFlag>,
+    /// MTM2.2: how many flags past `MTM_MAX_FLAGS` the file names, which are not read.
+    pub flags_ignored: usize,
+    /// MTM2.2: the truck's own engine sounds; all `None` in every other dialect.
+    pub engine_sounds: MtmEngineSounds,
     /// Any other label/value pair, verbatim, last occurrence wins.
     pub unknown_fields: Record<String>,
 }
@@ -177,6 +186,9 @@ pub fn parse_mtm_trk_lines<S: AsRef<str>>(input: &[S], source_name: Option<&str>
         cockpit: mtm_trk_cockpit(&all),
         parts: Vec::new(),
         parts_ignored: 0,
+        flags: Vec::new(),
+        flags_ignored: 0,
+        engine_sounds: MtmEngineSounds::default(),
         unknown_fields: Record::default(),
     };
     // Keyed by the index's bits: a positive number's bits order as the number does, as the TS array of lights does.
@@ -186,6 +198,10 @@ pub fn parse_mtm_trk_lines<S: AsRef<str>>(input: &[S], source_name: Option<&str>
     // The open part block, until a label that is not a part key ends it. A part past the 16th is read and dropped.
     let mut in_block = false;
     let mut extra: Option<MtmTrkPart> = None;
+    // The open flag block, likewise.
+    let mut in_flag = false;
+    let mut extra_flag: Option<MtmTrkFlag> = None;
+    let mut sounds_read = [false; 5];
 
     let mut i = 0;
     while i < lines.len() {
@@ -194,6 +210,7 @@ pub fn parse_mtm_trk_lines<S: AsRef<str>>(input: &[S], source_name: Option<&str>
         if is_tr2 {
             if label == "truckPartModelBaseName" {
                 in_block = true;
+                in_flag = false;
                 if trk.parts.len() < MTM_MAX_PARTS {
                     trk.parts.push(MtmTrkPart::new(value));
                 } else {
@@ -210,6 +227,33 @@ pub fn parse_mtm_trk_lines<S: AsRef<str>>(input: &[S], source_name: Option<&str>
                     i += 2;
                     continue;
                 }
+            }
+            if label == "truckFlagTextureName" {
+                in_flag = true;
+                if trk.flags.len() < MTM_MAX_FLAGS {
+                    trk.flags.push(MtmTrkFlag::new(value));
+                } else {
+                    trk.flags_ignored += 1;
+                    extra_flag = Some(MtmTrkFlag::new(value));
+                }
+                i += 2;
+                continue;
+            }
+            if !is_flag_key(label) {
+                in_flag = false;
+            } else if let Some(flag) = extra_flag.as_mut().or(trk.flags.last_mut()).filter(|_| in_flag) {
+                if read_flag_key(flag, label, value) {
+                    i += 2;
+                    continue;
+                }
+            }
+            if let Some(sound) = engine_sound_of(label) {
+                // Of a label that is repeated the first counts.
+                if !std::mem::replace(&mut sounds_read[sound], true) {
+                    trk.engine_sounds.set(sound, value);
+                }
+                i += 2;
+                continue;
             }
         }
         let owned = || Some(value.to_string());
@@ -231,7 +275,7 @@ pub fn parse_mtm_trk_lines<S: AsRef<str>>(input: &[S], source_name: Option<&str>
             "Wave File" => {
                 trk.wave_files.push(value.to_string());
                 i += 1;
-                while i + 1 < lines.len() && !is_mtm_trk_label(lines[i + 1]) {
+                while i + 1 < lines.len() && !is_mtm_trk_label(lines[i + 1], is_tr2) {
                     i += 1;
                     trk.wave_files.push(lines[i].to_string());
                 }
@@ -296,8 +340,11 @@ fn read_light_property(light: &mut MtmTrkLight, property: &str, value: &str) {
     }
 }
 
-/// The labels that end a "Wave File" run.
-fn is_mtm_trk_label(line: &str) -> bool {
+/// The labels that end a "Wave File" run; a .TR2's flags and engine sounds only do in a .TR2.
+fn is_mtm_trk_label(line: &str, is_tr2: bool) -> bool {
+    if is_tr2 && (matches!(line, "truckFlagTextureName" | "flagPos" | "flagPole" | "flagSize" | "flagPart") || engine_sound_of(line).is_some()) {
+        return true;
+    }
     matches!(
         line,
         "truckModelBaseName"

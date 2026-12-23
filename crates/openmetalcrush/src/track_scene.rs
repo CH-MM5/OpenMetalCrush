@@ -2079,7 +2079,24 @@ fn truck_model(p: &mut Packer<'_>, r: &RenderData, t: &TruckRender, look: Look) 
             omc_render::TruckPart { vertices, indices, pivot: d.spec.pivot, hinge: d.spec.hinge, lights: d.lights.clone() }
         })
         .collect();
+    // Its flags (truck-flags.js): Lambert, two-sided; a PNG's or TGA's see-through texels are holes, a .RAW is whole.
+    let flags = t
+        .flags
+        .iter()
+        .filter_map(|f| {
+            let art = f.texture.and_then(|id| r.textures.get(id))?;
+            let material = Material {
+                texture: Some(p.texture(r, f.texture?)?),
+                cutout: art.source != omc_assets::render_data::ArtSource::Raw,
+                double_sided: true,
+                lighting: if look == Look::Classic { Lighting::Flat } else { Lighting::Smooth },
+                ..Default::default()
+            };
+            Some(omc_render::TruckFlag { spec: f.spec, material, inset: [0.5 / art.width as f32, 0.5 / art.height as f32] })
+        })
+        .collect();
     TruckModel {
+        flags,
         glows,
         lamps,
         body,

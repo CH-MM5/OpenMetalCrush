@@ -6,7 +6,8 @@
 //! and `16R` (Community Patch 3's per-corner `16FR` .. `16RL` where present; an MTM1 TRK names one whole tire model),
 //! the axle and the drive shaft. The wheel anchors are the TRK's `static_bpos` values in body feet (FR, FL, RR, RL).
 //! A destructible truck, `TRUCK\<name>.TR2` (OpenMTM2 docs/DESTRUCTIBLE_TRUCKS.md), is a TRK whose body is a frame, with
-//! up to 16 parts of its own models that can come off (`TruckRender::destructible`).
+//! up to 16 parts of its own models that can come off (`TruckRender::destructible`); it may also fly flags
+//! (`TruckRender::flags`) and name engine sounds of its own (`TruckRender::engine_sounds`).
 //!
 //! Departures: OpenMTM2 keeps built trucks between builds (`cachedTruckRender`); nothing is kept here, each build
 //! reads its trucks.
@@ -15,7 +16,9 @@ use crate::art::{load_art_texture, ArtOptions};
 use crate::model::decode_model;
 use crate::palette::PaletteResolver;
 use crate::pod_set::PodSet;
-use crate::render_data::{lamp_texture_key, ArtSource, Bounds, DestructiblePart, Model, Texture, TruckLight, TruckPart, TruckRender};
+use crate::render_data::{flag_texture_key, lamp_texture_key, ArtSource, Bounds, DestructiblePart, Model, Texture, TruckFlag, TruckLight, TruckPart, TruckRender};
+use omc_rules::flag_cloth::FlagSpec;
+use omc_rules::sound_model::{EngineSounds, NO_SOUND};
 use omc_rules::truck_files::{is_tr2_file, trk_twin, truck_file_name};
 use omc_rules::truck_parts::{Hinge, PartSpec};
 use openphotex::pod::{normalize_pod_path, pod_path_title};
@@ -145,6 +148,58 @@ fn destructible_parts(vfs: &PodSet, manifest: &MtmTrk) -> Vec<DestructiblePart> 
         }
     };
     manifest.parts.par_iter().enumerate().map(of).collect()
+}
+
+/// A `.TR2`'s flags with their pictures (`truckFlags`), and the files missing: one without its picture or its place is
+/// left out and named.
+fn truck_flags(vfs: &PodSet, manifest: &MtmTrk, palettes: &PaletteResolver) -> (Vec<TruckFlag>, Vec<Texture>, Vec<String>) {
+    let mut art: Vec<Texture> = Vec::new();
+    let (mut flags, mut missing) = (Vec::new(), Vec::new());
+    for f in &manifest.flags {
+        let picture = crate::art::art_stem(&f.texture_name);
+        let key = flag_texture_key(&picture);
+        let mut drawn = art.iter().any(|t| t.name == key);
+        if !drawn {
+            if let Some(t) = load_art_texture(vfs, &picture, Some(palettes), ArtOptions::default()) {
+                art.push(Texture { name: key, ..t });
+                drawn = true;
+            }
+        }
+        if !drawn {
+            missing.push(format!("ART\\{picture}.RAW"));
+        }
+        let Some(pos) = f.pos else {
+            missing.push(format!("flagPos ({picture})"));
+            continue;
+        };
+        if drawn {
+            let part = f.part.filter(|p| *p < manifest.parts.len());
+            flags.push(TruckFlag { spec: FlagSpec { pos: [pos.x, pos.y, pos.z], pole: [f.pole.x, f.pole.y, f.pole.z], length: f.length, height: f.height, part }, picture, texture: None });
+        }
+    }
+    (flags, art, missing)
+}
+
+/// A `.TR2`'s own engine sounds by the stems they are played by (`truckEngineSounds`), and the files missing: one
+/// without a usable file is left to the game and named.
+fn truck_engine_sounds(vfs: &PodSet, manifest: &MtmTrk) -> (Option<EngineSounds>, Vec<String>) {
+    let named = &manifest.engine_sounds;
+    let mut own = EngineSounds { idle: named.idle.clone(), run: named.run.clone(), throttle: named.throttle.clone(), second_gear: named.second_gear.clone(), third_gear: named.third_gear.clone() };
+    let mut missing = Vec::new();
+    for (_, sound) in own.all() {
+        let Some(name) = sound.take().filter(|n| !n.is_empty()) else { continue };
+        if name == NO_SOUND {
+            *sound = Some(name);
+            continue;
+        }
+        let stem = crate::sounds::sound_stem(&name);
+        if crate::sounds::find_sound(vfs, &stem, None, None).is_some() {
+            *sound = Some(stem);
+        } else {
+            missing.push(format!("SOUND\\{stem}.WAV"));
+        }
+    }
+    (Some(own).filter(|o| *o != EngineSounds::default()), missing)
 }
 
 /// The race's trucks, built at once, in the order named, each file once (`buildTrucks`).
@@ -373,6 +428,10 @@ pub fn build_truck_render(vfs: &PodSet, trk_name: &str, palettes: &PaletteResolv
             missing.push(format!("ART\\{name}"));
         }
     }
+    let (flags, flag_art, flags_missing) = truck_flags(vfs, &manifest, palettes);
+    textures.extend(flag_art);
+    let (engine_sounds, sounds_missing) = truck_engine_sounds(vfs, &manifest);
+    missing.extend(flags_missing.into_iter().chain(sounds_missing));
     missing.sort();
     missing.dedup();
     // Legacy fallback lamps use the installed MTM2 lamp art, with its own palettes.
@@ -409,6 +468,8 @@ pub fn build_truck_render(vfs: &PodSet, trk_name: &str, palettes: &PaletteResolv
             missing,
             driver_head: None,
             destructible,
+            flags,
+            engine_sounds,
         },
         textures,
     })

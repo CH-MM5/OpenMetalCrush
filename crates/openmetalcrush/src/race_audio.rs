@@ -20,7 +20,7 @@ use omc_audio::world::{Emitter, HitInfo, WorldAudio, WorldAudioOptions};
 use omc_render::{CameraInput, TruckPose};
 use omc_rules::commentary_events::{WatchDrag, WatchFrame, WatchRace, WatchRaceTruck, WatchSound, WatchTire, WatchTruck, WatcherOptions};
 use omc_rules::ground_boxes::CoverTest;
-use omc_rules::sound_model::{cover_for, echo_taps, sound_range, EchoTap, ObjectHit, TireSound, TruckSound};
+use omc_rules::sound_model::{cover_for, echo_taps, sound_range, EchoTap, EngineSounds, ObjectHit, TireSound, TruckSound};
 use omc_rules::summit_sounds::SummitSounds;
 use omc_sim::session::Sound;
 use openphotex::mtm::sound::MtmAmbientSounds;
@@ -82,6 +82,8 @@ pub struct RaceSound {
     pub weather: i32,
     pub sit: String,
     pub drivers: Vec<CommentaryDriver>,
+    /// Each entrant's truck's own engine sounds (`.TR2`), none for the game's.
+    pub engine_sounds: Vec<Option<EngineSounds>>,
     pub checkpoints: usize,
     pub water_level: Option<f64>,
     pub cover: Option<CoverTest>,
@@ -134,6 +136,7 @@ pub fn prepare(vfs: &PodSet, build: &TrackBuild, sit: &str, weather: i32, entran
             CommentaryDriver { name: name.clone(), truck, waves: waves_of(file) }
         })
         .collect();
+    let engine_sounds = entrants.iter().map(|(file, _)| build.render.trucks.iter().find(|t| t.file.eq_ignore_ascii_case(file)).and_then(|t| t.engine_sounds.clone())).collect();
     let (ra0, ra1) = (build.sim.ra0.as_deref(), build.sim.ra1.as_deref());
     RaceSound {
         vfs: Some(vfs.clone()),
@@ -146,6 +149,7 @@ pub fn prepare(vfs: &PodSet, build: &TrackBuild, sit: &str, weather: i32, entran
         weather,
         sit: openphotex::pod::pod_path_title(sit),
         drivers,
+        engine_sounds,
         checkpoints: build.sim.checkpoints.len(),
         water_level: build.sim.water_level_ft,
         cover: CoverTest::new(ra0, ra1, build.sim.ground_box_v6, build.sim.world_cells.max(1)),
@@ -253,6 +257,7 @@ impl GameSound {
             }
         }
         let r = self.race.as_mut()?;
+        r.trucks.set_own_sounds(&mut self.audio, self.settings.truck_engine_sounds);
         r.frame(&mut self.audio, f)
     }
 
@@ -427,13 +432,14 @@ impl AppAudio {
             s.mute_race_trucks(true);
         }
         let (c, l) = s.race_cues();
-        self.replay = Some(crate::replay::ReplayAudio::new(count, &s.settings, (c.as_deref(), l.as_deref())));
+        self.replay = Some(crate::replay::ReplayAudio::new(count, &s.settings, (c.as_deref(), l.as_deref()), s.race.as_ref().map(|r| r.engine_sounds.clone()).unwrap_or_default()));
     }
 
     /// A frame of film heard.
     pub fn hear_replay(&mut self, film: &crate::replay::FilmFrame) {
         if let (Some(r), Some(s)) = (self.replay.as_mut(), self.sound.as_mut()) {
-            r.hear(&mut s.audio, film);
+            let own = s.settings.truck_engine_sounds;
+            r.hear(&mut s.audio, film, own);
         }
         if film.thunder {
             self.thunder();
@@ -498,6 +504,8 @@ pub struct RaceFrame<'a> {
 /// The race's own sound (race.js between `createWorldAudio` and the cleanups).
 struct RaceAudio {
     trucks: TruckAudio,
+    /// The trucks' own engine sounds, for a replay of the race.
+    engine_sounds: Vec<Option<EngineSounds>>,
     world: WorldAudio,
     commentary: Option<RaceCommentary>,
     commentary_setup: Option<RaceCommentaryOptions>,
@@ -542,7 +550,8 @@ impl RaceAudio {
             watcher: WatcherOptions { player, sit: s.sit, hit_models: s.hit_models, hit_types: s.hit_types, ..Default::default() },
         });
         RaceAudio {
-            trucks: TruckAudio::new(count, player, opts, 0x7ec0_ffee),
+            trucks: TruckAudio::new(count, player, opts, 0x7ec0_ffee).with_engine_sounds(s.engine_sounds.clone()),
+            engine_sounds: s.engine_sounds,
             world,
             commentary: None,
             commentary_setup,

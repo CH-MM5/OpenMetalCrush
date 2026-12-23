@@ -1,5 +1,5 @@
-//! Ports `src/truck/tr2.ts`: the destructible parts of an MTM2.2 truck (TRUCK\\<name>.TR2), the part blocks' keys, the
-//! defaults that come from a part's model, and which manifests an archive offers.
+//! Ports `src/truck/tr2.ts`: what an MTM2.2 truck (TRUCK\\<name>.TR2) adds to a TRK: the destructible parts, with the
+//! defaults that come from a part's model, the flags and the engine sounds; and which manifests an archive offers.
 //!
 //! The format is the open specification "Destructible trucks: the .TR2 truck manifest (MTM2.2)" (openmtm2.github.io,
 //! proposals/destructible-trucks-tr2.md); section numbers below are its own. When a part hangs or comes off is each
@@ -47,6 +47,80 @@ impl MtmTrkPart {
     }
 }
 
+/// A truck may fly up to 4 flags; a reader ignores the rest (5.5). `MTM_MAX_FLAGS`.
+pub const MTM_MAX_FLAGS: usize = 4;
+
+/// What each side of a flag is held to, ft (5.5). `MTM_FLAG_SIZE_RANGE`.
+pub const MTM_FLAG_SIZE_RANGE: [f64; 2] = [0.25, 8.0];
+
+/// A flag (5.5): the cloth and how it moves are the engine's. `MtmTrkFlag`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MtmTrkFlag {
+    /// The picture, looked up by its stem as any texture of the truck.
+    pub texture_name: String,
+    /// The top corner at the pole, body axes, ft; `None` when the file leaves it out, and then there is no flag.
+    pub pos: Option<Vec3>,
+    /// The way the pole points, foot to top, body axes, unit length. The flag's edge runs down it from `pos`.
+    pub pole: Vec3,
+    /// How far the cloth reaches from the pole, ft.
+    pub length: f64,
+    /// How far it runs down the pole, ft.
+    pub height: f64,
+    /// The part it is fixed to, from 0 in the file's order, as written; `None` for the frame. It may name no part.
+    pub part: Option<usize>,
+}
+
+impl MtmTrkFlag {
+    /// `newFlag`.
+    pub fn new(texture_name: &str) -> Self {
+        Self { texture_name: texture_name.to_string(), pos: None, pole: UP, length: 3.0, height: 2.0, part: None }
+    }
+}
+
+const UP: Vec3 = Vec3 { x: 0.0, y: 1.0, z: 0.0 };
+
+/// The truck's own engine sounds (5.4), as named: a file of `SOUND`, the `.wav` optional. `None` is the stock sound. A
+/// gear change may also be `MTM_NO_SOUND`. `MtmEngineSounds`.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MtmEngineSounds {
+    pub idle: Option<String>,
+    pub run: Option<String>,
+    pub throttle: Option<String>,
+    pub second_gear: Option<String>,
+    pub third_gear: Option<String>,
+}
+
+/// The name that makes a gear change silent. `MTM_NO_SOUND`.
+pub const MTM_NO_SOUND: &str = "none";
+
+/// The manifest's labels of the engine sounds, in `MtmEngineSounds`' order. `MTM_ENGINE_SOUND_LABELS`.
+pub const MTM_ENGINE_SOUND_LABELS: [&str; 5] =
+    ["engineIdleSound", "engineRunSound", "engineThrottleSound", "engineSecondGearSound", "engineThirdGearSound"];
+
+impl MtmEngineSounds {
+    /// Set the sound of a label (an index of `MTM_ENGINE_SOUND_LABELS`): `none` is a name only for the gear changes, and
+    /// leaves a loop stock. `engineSoundName`.
+    pub fn set(&mut self, sound: usize, value: &str) {
+        let name = crate::text::js_trim(value);
+        let silent = name.eq_ignore_ascii_case(MTM_NO_SOUND);
+        let named = if silent { (sound >= 3).then(|| MTM_NO_SOUND.to_string()) } else { Some(name.to_string()).filter(|n| !n.is_empty()) };
+        *match sound {
+            0 => &mut self.idle,
+            1 => &mut self.run,
+            2 => &mut self.throttle,
+            3 => &mut self.second_gear,
+            _ => &mut self.third_gear,
+        } = named;
+    }
+}
+
+/// Which engine sound a label names, an index of `MTM_ENGINE_SOUND_LABELS`. `engineSoundOf`.
+pub fn engine_sound_of(label: &str) -> Option<usize> {
+    MTM_ENGINE_SOUND_LABELS.iter().position(|l| *l == label)
+}
+
 /// A box in feet, as `mtm_part_pivot` and `mtm_part_zones` take a part's model: its own axes, before the offset.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct MtmPartBox {
@@ -62,7 +136,16 @@ pub fn is_tr2_name(name: &str) -> bool {
 
 /// Whether a manifest label belongs to the part block it is in (6.2): `/^part[A-Z]\w*$/`. `isPartKey`.
 pub fn is_part_key(label: &str) -> bool {
-    label.strip_prefix("part").is_some_and(|rest| {
+    is_block_key(label, "part")
+}
+
+/// Whether a manifest label belongs to the flag block it is in (5.5): `/^flag[A-Z]\w*$/`. `isFlagKey`.
+pub fn is_flag_key(label: &str) -> bool {
+    is_block_key(label, "flag")
+}
+
+fn is_block_key(label: &str, prefix: &str) -> bool {
+    label.strip_prefix(prefix).is_some_and(|rest| {
         rest.starts_with(|c: char| c.is_ascii_uppercase()) && rest.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_')
     })
 }
@@ -90,6 +173,25 @@ pub fn read_part_key(part: &mut MtmTrkPart, label: &str, value: &str) -> bool {
         "partZones" => part.zones = Some(whole(1.0, MTM_ZONE_RADII.len() as f64)).filter(|z| !z.is_empty()),
         // Number.MAX_SAFE_INTEGER.
         "partLights" => part.lights = whole(0.0, 9007199254740991.0),
+        _ => return false,
+    }
+    true
+}
+
+/// Apply one key of a flag's block. False for a key this version does not know, which is kept and ignored. `readFlagKey`.
+pub fn read_flag_key(flag: &mut MtmTrkFlag, label: &str, value: &str) -> bool {
+    let n: Vec<f64> = value.split(',').map(|v| or_zero(js_parse_float(v))).collect();
+    let at = |k: usize| n.get(k).copied().unwrap_or(0.0);
+    let vec = Vec3 { x: at(0), y: at(1), z: at(2) };
+    let side = |v: f64, fallback: f64| if v == 0.0 { fallback } else { v.clamp(MTM_FLAG_SIZE_RANGE[0], MTM_FLAG_SIZE_RANGE[1]) };
+    match label {
+        "flagPos" => flag.pos = Some(vec),
+        "flagPole" => {
+            let length = (vec.x * vec.x + vec.y * vec.y + vec.z * vec.z).sqrt();
+            flag.pole = if length == 0.0 { UP } else { Vec3 { x: vec.x / length, y: vec.y / length, z: vec.z / length } };
+        }
+        "flagSize" => (flag.length, flag.height) = (side(at(0), 3.0), side(at(1), 2.0)),
+        "flagPart" => flag.part = Some(js_parse_int(value)).filter(|v| *v >= 0.0).map(|v| v as usize),
         _ => return false,
     }
     true

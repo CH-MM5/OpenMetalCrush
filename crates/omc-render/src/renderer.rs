@@ -200,10 +200,22 @@ pub struct RaceDraw<'a> {
     pub loose_tires: &'a [crate::extensions::combat_scene::LooseTire],
     /// The parts that came off destructible trucks (loose-parts.js).
     pub loose_parts: &'a [crate::extensions::combat_scene::LoosePart],
+    /// The trucks' flags as they wave this frame (truck-flags.js).
+    pub flags: &'a [FlagSheet],
     /// The 4x4 Evolution lens groups glowing this frame (truck-object.js `createEvoLampGlow` `update`).
     pub lamp_glows: &'a [LampGlow],
     /// OMC's wet and dirty trucks (omc-rules `truck_grime`), by `FrameInput::trucks`: none for clean, dry trucks.
     pub grime: &'a [TruckGrime],
+}
+
+/// A flag's cloth this frame: whose it is in `FrameInput::trucks`, which of its model's flags, and its vertices and their
+/// normals in the body's scene frame (omc-rules `flag_cloth`'s order).
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct FlagSheet {
+    pub truck: usize,
+    pub flag: usize,
+    pub positions: Vec<[f32; 3]>,
+    pub normals: Vec<[f32; 3]>,
 }
 
 /// How dirty and wet a truck is drawn (OMC only; omc-rules `truck_grime::Grime`, world.wgsl's grime): how much of its
@@ -543,9 +555,9 @@ pub(crate) struct Vertex {
 
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
-struct Instance {
-    model: [f32; 16],
-    info: [u32; 4],
+pub(crate) struct Instance {
+    pub(crate) model: [f32; 16],
+    pub(crate) info: [u32; 4],
 }
 
 #[repr(C)]
@@ -688,6 +700,11 @@ pub(crate) struct PipeKey {
 }
 
 impl PipeKey {
+    /// A solid sheet drawn from both sides (the trucks' flags).
+    pub(crate) fn two_sided() -> PipeKey {
+        PipeKey { double_sided: true, ..Default::default() }
+    }
+
     /// A key only some Community Patch 3 or PBR materials take: its pipelines are built for the track that has them
     /// (`Pipelines::need`), not with every set.
     fn rare(&self) -> bool {
@@ -766,6 +783,8 @@ struct LoadedTruck {
     shaft: Vec<Draw>,
     ribbons: Option<crate::scene::TruckRibbons>,
     ribbon_pbr: [Option<u32>; 2],
+    /// Its flags, drawn with the ribbons (`truck_parts::draw_flags`).
+    flags: Vec<crate::scene::TruckFlag>,
     /// The body's vertices as loaded, which a dented body's own copy starts from.
     body_template: Vec<Vertex>,
     /// The lamps (`glow`).
@@ -2906,6 +2925,8 @@ impl Renderer {
                 truck_draws.extend(draws.iter().map(|dr| (dr, inst.len() as u32)));
                 inst.push(Instance { model: body.to_cols_array(), info: [GLOW_INSTANCE, 0, 0, brightness.to_bits()] });
             }
+            // The trucks' flags (truck-flags.js), in their bodies' frames.
+            crate::truck_parts::draw_flags(f, &bodies, |d| t.trucks.get(d).map_or(&[][..], |m| &m.flags), t.truck_capacity, &mut inst, &mut ribbon_draws, &mut ribbon_verts);
             // The loose wheels (combat-scene.js: `tireModel`, the truck's own tire on its own), drawn with the trucks.
             for lt in f.race.loose_tires {
                 let Some(model) = f.trucks.get(lt.truck).and_then(|d| t.trucks.get(d.model)) else { continue };

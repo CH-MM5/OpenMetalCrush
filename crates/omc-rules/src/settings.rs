@@ -579,6 +579,8 @@ pub struct Settings {
     pub mtm1_particles: bool,
     pub original_backdrops: bool,
     pub mtm1_sounds: bool,
+    /// A `.TR2` truck's own engine and gear change sounds (Advanced, OMTM2).
+    pub truck_engine_sounds: bool,
     pub mtm1_earth_sky: bool,
     pub terrain_overlap: bool,
     pub mtm1_no_overlap: bool,
@@ -862,6 +864,7 @@ impl Default for Settings {
             mtm1_particles: false,
             original_backdrops: false,
             mtm1_sounds: false,
+            truck_engine_sounds: true,
             mtm1_earth_sky: false,
             terrain_overlap: true,
             mtm1_no_overlap: true,
