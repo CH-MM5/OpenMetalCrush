@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+### Display
+
+- **Automatic full screen** (Options, Display; `autoFullscreen`, on by default): entering a race puts a windowed game full
+  screen, and the first menu screen after it returns to a window. A race started while the menus were already full
+  screen stays full screen.
+
 ### Destructible trucks
 
 - **Flags:** a `.TR2` truck may fly up to four flags that hang, stream out with the speed and swing with turns and jumps.

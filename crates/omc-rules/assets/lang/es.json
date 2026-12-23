@@ -1320,6 +1320,14 @@
   "text": "Cambios automáticos"
  },
  {
+  "tag": "Automatic full screen",
+  "text": "Pantalla completa automática"
+ },
+ {
+  "tag": "Enter full screen when a race starts, and return to a window after it, unless it was already full screen before the race. Off, full screen is only switched by hand. From the next race",
+  "text": "Entra en pantalla completa al iniciar una carrera y vuelve a una ventana al terminarla, salvo que ya estuviera en pantalla completa antes de la carrera. Desactivado, la pantalla completa solo se cambia a mano. Desde la próxima carrera"
+ },
+ {
   "tag": "Crash damage",
   "text": "Daño por choques"
  },

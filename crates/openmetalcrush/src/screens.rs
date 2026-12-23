@@ -44,7 +44,7 @@ use winit::application::ApplicationHandler;
 use winit::event::{ElementState, MouseButton, MouseScrollDelta, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow};
 use winit::keyboard::{KeyCode, ModifiersState, PhysicalKey};
-use winit::window::{Window, WindowId};
+use winit::window::{Fullscreen, Window, WindowId};
 
 /// Image ids for the menus' art and fonts. The 2D layer caches textures by id alone, so ids must never be reused
 /// when the archives are mounted again after the POD manager closes.
@@ -206,6 +206,33 @@ enum Phase {
     Racing(Box<Racing>),
 }
 
+/// Automatic full screen (Options, Display): entering a race from a windowed menu puts the window full screen, and the
+/// first menu frame after the race returns it to a window. A race started while the menus were already full screen
+/// leaves it alone.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+struct AutoFullscreen {
+    /// The window was put full screen by a race start that still owns it.
+    entered: bool,
+}
+
+impl AutoFullscreen {
+    /// A race starts: true when the caller should put the window full screen. A restart while the session owns the
+    /// full screen keeps it; an already full screen menu window stays as the player left it.
+    fn race_started(&mut self, enabled: bool, already_fullscreen: bool, can_enter: bool) -> bool {
+        if self.entered || !enabled || already_fullscreen || !can_enter {
+            return false;
+        }
+        self.entered = true;
+        true
+    }
+
+    /// Back at the menus: true when the caller should return the window to a windowed size. Ends the session.
+    fn left_race(&mut self, still_fullscreen: bool) -> bool {
+        let entered = std::mem::take(&mut self.entered);
+        entered && still_fullscreen
+    }
+}
+
 pub struct Game {
     args: Args,
     launched: Instant,
@@ -230,6 +257,8 @@ pub struct Game {
     menus: Option<Menus>,
     ui_state: UiState,
     phase: Phase,
+    /// Automatic full screen for the race in progress (Options, Display).
+    auto_fullscreen: AutoFullscreen,
     input: Input,
     modifiers: ModifiersState,
     /// The keys physically held while the menus or loading board own the window: carried into the race's input
@@ -384,6 +413,7 @@ impl Game {
             menus: None,
             ui_state: UiState::default(),
             phase: Phase::Menus,
+            auto_fullscreen: AutoFullscreen::default(),
             input: Input::default(),
             modifiers: ModifiersState::default(),
             held_keys: HashSet::new(),
@@ -634,6 +664,16 @@ impl Game {
 
     /// One frame of the menus, or of the loading board. In the headset both hang on a pane (`vr_pane`).
     fn menus_frame(&mut self, event_loop: &ActiveEventLoop) {
+        // Automatic full screen: the first frame that actually shows the menus after a race returns to a window. A
+        // race restarting straight into the loading board, or the next demo, stays full screen.
+        if matches!(self.phase, Phase::Menus) {
+            let still_fullscreen = self.window.as_ref().is_some_and(|w| w.fullscreen().is_some());
+            if self.auto_fullscreen.left_race(still_fullscreen) {
+                if let Some(w) = &self.window {
+                    w.set_fullscreen(None);
+                }
+            }
+        }
         let now = Instant::now();
         let dt = self.last_frame.map(|t| (now - t).as_secs_f64()).unwrap_or(0.0).min(0.1);
         self.last_frame = Some(now);
@@ -1293,6 +1333,16 @@ impl Game {
 
     /// The race asked for, built on a worker thread behind the loading board.
     fn start_loading(&mut self, req: RaceRequest) {
+        // Options, Display: Automatic full screen. The race enters it from a windowed menu; leaving the race later, back
+        // on a menu screen, returns to a window.
+        let enabled = self.panels.as_ref().is_some_and(|p| p.settings.auto_fullscreen);
+        let already_fullscreen = self.window.as_ref().is_some_and(|w| w.fullscreen().is_some());
+        let can_enter = !self.args.hidden() && !self.renderer.as_ref().is_some_and(|r| r.xr_active());
+        if self.auto_fullscreen.race_started(enabled, already_fullscreen, can_enter) {
+            if let Some(w) = &self.window {
+                w.set_fullscreen(Some(Fullscreen::Borderless(None)));
+            }
+        }
         // A Random weather is picked here, before the build (menu_race.rs picks it the same way where none is given), so
         // the pipelines are prepared for the weather the race begins in (a dark one's pools: VISUALS.md "Cost").
         let mut req = req;
@@ -2213,5 +2263,32 @@ mod tests {
         assert_eq!(opening_route(Some(("ABC123".into(), "host".into())), Some("start"), true), Route::Rooms { invite: Some(("ABC123".into(), "host".into())) });
         assert!(matches!(menu_key(KeyCode::Escape, false), Some(Key::Escape)));
         assert_eq!(menu_key(KeyCode::Tab, true), Some(Key::ShiftTab));
+    }
+
+    #[test]
+    fn automatic_full_screen_enters_from_windowed_menus_and_leaves_after_the_race() {
+        let mut a = AutoFullscreen::default();
+        assert!(a.race_started(true, false, true), "windowed menu enters full screen");
+        assert!(!a.race_started(true, true, true), "a restart keeps the race's full screen");
+        assert!(a.left_race(true), "the first menu frame returns to a window");
+        assert_eq!(a, AutoFullscreen::default());
+
+        // Off: the manual Fullscreen button and F11 are left alone.
+        let mut a = AutoFullscreen::default();
+        assert!(!a.race_started(false, false, true));
+        assert!(!a.left_race(true));
+
+        // Already full screen in the menus: the race stays full screen and leaving it does too.
+        let mut a = AutoFullscreen::default();
+        assert!(!a.race_started(true, true, true));
+        assert!(!a.left_race(true));
+        assert_eq!(a, AutoFullscreen::default());
+
+        // Hidden or headset runs never enter, and a race that left manually is not left again.
+        let mut a = AutoFullscreen::default();
+        assert!(!a.race_started(true, false, false));
+        assert!(a.race_started(true, false, true));
+        assert!(!a.left_race(false), "already windowed by hand");
+        assert_eq!(a, AutoFullscreen::default());
     }
 }

@@ -579,6 +579,7 @@ impl OptionsPanel {
         let fov_hint = t.s("How wide the external cameras see, in degrees across a 4:3 screen; 90 is Monster Truck Madness 2's lens. The cockpit keeps the game's");
         slider(ui, &t.s("Field of view"), &mut s.chase_fov, FOV_ACROSS_MIN, FOV_ACROSS_MAX, 5.0, &|v| t.a("<<1>> degrees", &[&v.round().to_string()]), Some(&fov_hint));
         toggle(ui, &t.s("V-sync"), &mut s.vsync, Some(&t.s("Draw with the display's refresh. Off draws as fast as the machine allows")));
+        toggle(ui, &t.s("Automatic full screen"), &mut s.auto_fullscreen, Some(&t.s("Enter full screen when a race starts, and return to a window after it, unless it was already full screen before the race. Off, full screen is only switched by hand. From the next race")));
         // One list: picking a rate switches the limit on.
         let mut limit = if s.fps_limit { s.fps_limit_value } else { 0 };
         let mut rates: Vec<(u32, String)> = vec![(0, t.s("Off"))];
