@@ -63,7 +63,8 @@ struct View {
     // min.xyz and its lamps, max.xyz and its colour (1 red, 2 green); how many in `gantry_bar_count.x`.
     gantry_bars: array<vec4<f32>, 16>,
     gantry_bar_count: vec4<f32>,
-    // OMC: a backdrop's shade where the sun does not light it, by the weather (light_rig.rs `backdrop_shade`): rgb.
+    // OMC: a backdrop's weather tint in rgb and its share of its own colour in w (light_rig.rs `backdrop_look`,
+    // track-scene.js `BACKDROP_WEATHER`).
     backdrop: vec4<f32>,
     // The track's own light tint (its .TXV's `lightTint`; weather-scene.js `applyLight`), rgb, 1 without one: the white
     // sun and ambient light without Natural light and the classic look's unlit ground take it here (the Natural light
