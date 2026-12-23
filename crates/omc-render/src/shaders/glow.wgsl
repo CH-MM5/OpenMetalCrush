@@ -1,6 +1,7 @@
 // The trucks' lamps as the base look draws them (render/truck-object.js `createLamps`, render/light-beam.js): light
-// added to the view, not writing depth. A lens is a camera-facing sprite in its own bitmap at its opacity (three.js
-// `SpriteMaterial`, additive); a beam is an open cone with its fuzz texture repeated around and along it, brightest at
+// added to the view, not writing depth. A truck's lens is a flat decal on its body in its own bitmap at its opacity
+// (the game's decal, MONSTER_EXE_ANALYSIS.md 11b; the start gantry's glows and track lights stay camera-facing); a beam
+// is an open cone with its fuzz texture repeated around and along it, brightest at
 // the lamp and fading to nothing at the rim and toward its edges as seen (`beamMaterial`). At the default settings the
 // fog does not dim them (render/atmosphere.js `classicFogDims` with "Volumetric weather" off). As three.js draws them,
 // the colour is encoded to sRGB here (`colorspace_fragment`) and added to the picture in gamma space: the pass draws

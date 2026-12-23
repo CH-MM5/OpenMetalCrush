@@ -1,7 +1,9 @@
 //! A truck's lamps, the switch and the base look's rules, ported from OpenMTM2 `src/game/truck-lights.js`
 //! (MONSTER_EXE_ANALYSIS.md 11b, 0x579f10 and 0x57a080): `lampsAtStart`, `toggleLamps`, `lightIntensity`, `blinkOn`,
 //! `lampHeading`, `freshKnock`, `knockLamp`, `beamShows`, `lensFacesViewer`, and the base look's lens and beam as
-//! src/render/truck-object.js `createLamps` draws them (`lampDirection`, the lens's fade toward the eye and its pull).
+//! src/render/truck-object.js `createLamps` draws them (`lampDirection`, the lens's fade toward the eye). OMC draws a
+//! lens where the game does (MONSTER_EXE_ANALYSIS.md 11b): a flat decal on the body at the lamp's position, not pulled
+//! toward the eye as OpenMTM2's camera-facing sprite is.
 //! The port's own enhanced lamps (`lampLevel`, `lensGlow`, `headlightPool`, `placeHeadlightPools`, the start gantry). Pure.
 
 /// The lamp switch the truck starts a race with: on (2) when the weather lights the lamps.
@@ -214,19 +216,20 @@ fn smoothstep(a: f64, b: f64, v: f64) -> f64 {
     t * t * (3.0 - 2.0 * t)
 }
 
-/// The base look's lens (truck-object.js `createLamps`): a sprite `radius * 2` across in the lamp's own bitmap, added
-/// to the view, drawn while the lamp is lit and the viewer is not in this truck's cockpit. Where it is drawn: its
-/// opacity (full when the lamp faces the eye, gone when it faces away) and its centre, pulled toward the eye a little so
-/// the body it sits on does not cut it in half. Body axes, feet; `at` the lamp's place now (knocked), `dir` its aim
-/// (`lamp_direction`), `viewer` the eye.
+/// A lamp's lens as the rules give it: its brightness (the base look's opacity, or "Truck lamps"' glow against white)
+/// and its centre, the lamp's place on the body (body axes, feet). The renderer draws it as the game's flat bitmap
+/// decal there, turned with the lamp's aim and mirrored for lamps on the body's right (`x > 0`), so it rolls with the
+/// truck instead of billboarding to the eye (MONSTER_EXE_ANALYSIS.md 11b; an OMC departure from OpenMTM2's sprite).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Lens {
     pub opacity: f64,
     pub centre: [f64; 3],
 }
 
-/// `None` where the base look draws no lens (`level` 0, or the viewer in the cockpit).
-pub fn base_lens(radius: f64, level: f64, cockpit: bool, at: [f64; 3], dir: [f64; 3], viewer: [f64; 3]) -> Option<Lens> {
+/// The base look's lens (truck-object.js `createLamps`): drawn while the lamp is lit and the viewer is not in this
+/// truck's cockpit, its opacity full when the lamp faces the eye and gone when it faces away. Body axes, feet; `at`
+/// the lamp's place now (knocked), `dir` its aim (`lamp_direction`), `viewer` the eye.
+pub fn base_lens(level: f64, cockpit: bool, at: [f64; 3], dir: [f64; 3], viewer: [f64; 3]) -> Option<Lens> {
     if level <= 0.0 || cockpit {
         return None;
     }
@@ -237,8 +240,7 @@ pub fn base_lens(radius: f64, level: f64, cockpit: bool, at: [f64; 3], dir: [f64
     }
     let t = toward.map(|v| v / distance);
     let facing = dir[0] * t[0] + dir[1] * t[1] + dir[2] * t[2];
-    let pull = (radius * 0.6).min(distance * 0.5);
-    Some(Lens { opacity: level * smoothstep(-0.2, 0.35, facing), centre: std::array::from_fn(|k| at[k] + t[k] * pull) })
+    Some(Lens { opacity: level * smoothstep(-0.2, 0.35, facing), centre: at })
 }
 
 /// A beam's intensity at full level (render/light-beam.js `BEAM_INTENSITY`): the base look's cone at `level` is drawn
@@ -306,8 +308,7 @@ pub fn lens_glow(light: &Lamp, level: f64, daylight: f64) -> f64 {
 }
 
 /// The lens with "Truck lamps" (truck-object.js `createRichLamps`): its glow (`lens_glow`, full when the lamp faces
-/// the eye, gone when it faces away) and its centre, pulled toward the eye by up to half its radius; none in the cockpit
-/// or below a hundredth.
+/// the eye, gone when it faces away), at the lamp's place on the body (`at`); none in the cockpit or below a hundredth.
 pub fn rich_lens(light: &Lamp, level: f64, daylight: f64, cockpit: bool, at: [f64; 3], dir: [f64; 3], viewer: [f64; 3]) -> Option<Lens> {
     let toward: [f64; 3] = std::array::from_fn(|k| viewer[k] - at[k]);
     let mut distance = (toward[0] * toward[0] + toward[1] * toward[1] + toward[2] * toward[2]).sqrt();
@@ -320,8 +321,7 @@ pub fn rich_lens(light: &Lamp, level: f64, daylight: f64, cockpit: bool, at: [f6
     if glow <= 0.01 || cockpit {
         return None;
     }
-    let pull = (light.radius * 0.5).min(distance * 0.5);
-    Some(Lens { opacity: glow, centre: std::array::from_fn(|k| at[k] + t[k] * pull) })
+    Some(Lens { opacity: glow, centre: at })
 }
 
 /// How much there is in the air to show a beam, by weather (`BEAM_AIR`).
@@ -745,17 +745,16 @@ mod tests {
     }
 
     #[test]
-    fn the_base_lens_fades_away_from_the_eye_and_is_pulled_toward_it() {
+    fn the_base_lens_fades_away_from_the_eye_and_stays_on_the_body() {
         let dir = lamp_direction(0.0, 0.0);
         assert_eq!(dir, [0.0, 0.0, 1.0]);
-        let ahead = base_lens(0.5, 1.0, false, [0.0, 3.0, 8.0], dir, [0.0, 3.0, 30.0]).unwrap();
+        let ahead = base_lens(1.0, false, [0.0, 3.0, 8.0], dir, [0.0, 3.0, 30.0]).unwrap();
         assert_eq!(ahead.opacity, 1.0);
-        assert!((ahead.centre[2] - 8.3).abs() < 1e-9, "pulled 0.6 of its radius toward the eye");
-        assert_eq!(base_lens(0.5, 1.0, false, [0.0, 3.0, 8.0], dir, [0.0, 3.0, -30.0]).unwrap().opacity, 0.0);
-        assert!(base_lens(0.5, 1.0, true, [0.0, 3.0, 8.0], dir, [0.0, 3.0, 30.0]).is_none(), "not from the cockpit");
-        assert!(base_lens(0.5, 0.0, false, [0.0, 3.0, 8.0], dir, [0.0, 3.0, 30.0]).is_none());
-        // Close to the eye the pull is at most half the way.
-        assert!((base_lens(4.0, 1.0, false, [0.0; 3], dir, [0.0, 0.0, 2.0]).unwrap().centre[2] - 1.0).abs() < 1e-9);
+        assert_eq!(ahead.centre, [0.0, 3.0, 8.0], "at the lamp's body position, not pulled toward the eye");
+        assert_eq!(rich_lens(&Lamp { kind: 0, ..Default::default() }, 1.0, 0.0, false, [1.0, 2.0, 3.0], dir, [1.0, 2.0, 30.0]).unwrap().centre, [1.0, 2.0, 3.0]);
+        assert_eq!(base_lens(1.0, false, [0.0, 3.0, 8.0], dir, [0.0, 0.0, -30.0]).unwrap().opacity, 0.0);
+        assert!(base_lens(1.0, true, [0.0, 3.0, 8.0], dir, [0.0, 3.0, 30.0]).is_none(), "not from the cockpit");
+        assert!(base_lens(0.0, false, [0.0, 3.0, 8.0], dir, [0.0, 3.0, 30.0]).is_none());
     }
 
     #[test]

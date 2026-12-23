@@ -108,6 +108,24 @@ fixes are done.
   Foggy, Dense Fog and Snow (race_looks.rs `RichLamps::in_weather`). Ported to OpenMTM2 (2026-12-20: `truck-lights.js` `weatherLamps`, `beamContrast`). Test:
   `a_beam_is_seen_by_what_is_in_the_air_and_the_pools_as_the_day_lets_them` (extended).
 
+### Truck lamp lenses are decals on the body (OMC only)
+
+- **The game and OpenMTM2:** MONSTER_EXE_ANALYSIS.md 11b has a lit lamp's lens as a flat bitmap decal at its body
+  position, rotated by its heading and mirrored for lamps with x > 0. OpenMTM2 instead draws each lens as a three.js
+  `Sprite` facing the camera (`src/render/truck-object.js` `createLamps`, `createRichLamps`), pulled toward the eye.
+- **What players see:** the lens bitmaps stay upright and screen-aligned as the truck rolls or is seen obliquely, and
+  a truck with a left-right asymmetric lamp bitmap (the ~RX7~ car's RX7REAR.RAW) shows the same unmirrored image on both
+  sides. With the sprites pulled toward the eye they can also read as floating off the body.
+- **OMC (2026-12-19, the user's report):** both looks draw every truck's lens as the game's flat decal on its body
+  (`glow.rs` `lens_decal`, `decal_axes`, including the ray-traced `Glare` and `Toned` kinds): at the lamp's position,
+  its face aimed by the lamp's heading and pitch, its right axis `body_up x aim` and flipped for lamps with x > 0,
+  carried by the body's matrix so it rolls and tips with the truck, upright, and is foreshortened as the eye moves
+  round it. Only a 0.03 ft stand-off along the aim keeps it off the panel. `truck_lights::base_lens` and `rich_lens`
+  keep the lens at the lamp's body position (no pull toward the eye), and `LampDraw.lens` carries the position, aim,
+  strength and mirror flag (`LensDraw`). The rear-view mirror draws the same quad; the start gantry's glows and track
+  lights stay camera-facing. Tests: `a_lens_decal_lies_on_its_body_mirrored_on_the_right_and_turns_with_the_truck`,
+  `truck_lenses_are_decals_on_the_body_mirrored_on_the_right`, `the_base_lens_fades_away_from_the_eye_and_stays_on_the_body`.
+
 ### Wet and dirty trucks (OMC only)
 
 - **The game and OpenMTM2:** a truck stays as clean and dry as its art whatever it drives through: mud, dust, snow,

@@ -880,15 +880,14 @@ impl Renderer {
                             crate::glow::push_run(&mut beam_runs, &mut beam_verts, fuzz.array as usize + 1, &verts);
                         }
                     }
-                    let Some((centre, strength)) = l.lens.filter(|_| lamp.radius > 0.0) else { continue };
+                    let Some(lens) = l.lens.filter(|_| lamp.radius > 0.0) else { continue };
                     let (kind, half, array, layer) = match (lamp.lens, l.rich) {
                         (Some(tex), false) => (crate::glow::LensKind::Base, lamp.radius, tex.array as usize + 1, tex.layer),
                         (Some(tex), true) => (crate::glow::LensKind::Bitmap, lamp.radius, tex.array as usize + 1, tex.layer),
                         (None, true) => (crate::glow::LensKind::Soft(l.tone), lamp.radius * 1.3, 0, 0),
                         (None, false) => continue,
                     };
-                    let world = body.transform_point3(scene_local(centre));
-                    let quad = crate::glow::lens_quad(world, half, right, up_axis, strength, layer, kind);
+                    let quad = crate::glow::lens_decal(body, scene_local(lens.at), scene_local(lens.aim), half, lens.strength, layer, kind, lens.mirror);
                     crate::glow::push_run(&mut lens_runs, &mut lens_verts, array, &quad);
                 }
                 for g in &gantry.glows {
