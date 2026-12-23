@@ -1214,7 +1214,7 @@ pub fn location_of(route: &Route) -> Option<i32> {
         Route::Races | Route::Tournament | Route::DragEvent => 3,
         Route::Garage => 4,
         Route::NetConnect | Route::Rooms { .. } | Route::Multiplayer => 5,
-        Route::Hall => 6,
+        Route::Hall { .. } => 6,
         Route::Results => 7,
         _ => return None,
     })

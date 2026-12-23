@@ -2,6 +2,10 @@
 
 ## v0.8.2
 
+### Classic menus
+
+- **Hall of Fame from the Winner's Circle:** the Hall of Fame button opens the track's board on the place the race just took and highlights it, scrolling it into view, instead of always highlighting the first entry.
+
 ### Destructible trucks
 
 - **MTM2.2 trucks (`TRUCK\<name>.TR2`):** hoods, bumpers, beds and cabs hang from their hinges and come off wherever

@@ -169,7 +169,7 @@ fn route_named(name: &str) -> Option<Route> {
         "drivers" => Route::Drivers,
         "race-select" | "races" => Route::Races,
         "garage" => Route::Garage,
-        "hall" => Route::Hall,
+        "hall" => Route::Hall { track: None, selected: None },
         "about" => Route::About,
         "manual" => Route::Manual { topic: None },
         "tournament" => Route::Tournament,
@@ -1151,7 +1151,7 @@ impl Game {
             PanelAction::Go(s) => {
                 let route = match s {
                     PanelScreen::WinnersCircle => Route::Results,
-                    PanelScreen::HallOfFame => Route::Hall,
+                    PanelScreen::HallOfFame => Route::Hall { track: None, selected: None },
                     PanelScreen::Start => Route::Start,
                     PanelScreen::About => Route::About,
                 };
@@ -1599,10 +1599,12 @@ impl Game {
                 for row in rows.iter_mut().filter(|row| row.player) {
                     row.left = left_race;
                 }
-                let mut res = RaceResults { request: r.request.clone(), rows, replay: self.side.last_replay.is_some(), note: None };
+                let mut res = RaceResults { request: r.request.clone(), rows, replay: self.side.last_replay.is_some(), note: None, hall: None };
                 if let Some(data) = self.data.as_mut() {
                     let today = crate::storage::iso_now()[..10].to_string();
-                    res.note = take_results(data, &self.catalog, &res, &today);
+                    let taken = take_results(data, &self.catalog, &res, &today);
+                    res.note = taken.note;
+                    res.hall = taken.hall;
                 }
                 self.save_data();
                 self.results = Some(res);
@@ -2168,7 +2170,7 @@ mod tests {
     #[test]
     fn screens_by_name() {
         assert_eq!(route_named("race-select"), Some(Route::Races));
-        assert_eq!(route_named("hall"), Some(Route::Hall));
+        assert_eq!(route_named("hall"), Some(Route::Hall { track: None, selected: None }));
         assert_eq!(route_named("nope"), None);
         assert!(matches!(menu_key(KeyCode::Escape, false), Some(Key::Escape)));
         assert_eq!(menu_key(KeyCode::Tab, true), Some(Key::ShiftTab));
