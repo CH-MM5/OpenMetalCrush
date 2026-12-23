@@ -76,11 +76,6 @@ fn f32s(v: [f64; 3]) -> [f32; 3] {
     v.map(|x| x as f32)
 }
 
-/// One truck's lamps this frame (render/truck-object.js `createLamps` `update`): each lit lamp's lens on its body at
-/// the lamp's place and aim (a flat decal the renderer turns with the truck, mirrored for lamps with x > 0:
-/// MONSTER_EXE_ANALYSIS.md 11b) and its beam in the dark, both aims knocked by the dents. `index` is the truck's place
-/// in the frame's list, `eye` the camera (world feet), `clock_ms` the lamps' blink and spin clock.
-///
 /// "Truck lamps" in a weather (truck-object.js `createRichLamps`'s `state`): how light it is (`daylight`, game/weather.js
 /// `light`) and how much there is in the air to show a beam (`air`, `beam_air`).
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -97,39 +92,34 @@ impl RichLamps {
     }
 }
 
-/// `rich`: "Truck lamps" (truck-object.js `createRichLamps`): a tail lamp runs dim and brakes bright (`lamp_level`), a
-/// lens glows several times white in its colour (`rich_lens`, a soft round glow where the lamp has no bitmap), and a
-/// headlight's beam is light in the air, seen by what the weather puts in it (`SHAFT_INTENSITY * level * air`).
-#[allow(clippy::too_many_arguments)]
-pub fn truck_lamps(index: usize, pose: &TruckPose, list: &[tl::Lamp], state: &LampState, knocks: &[Knock], eye: [f64; 3], clock_ms: f64, rich: Option<RichLamps>) -> Vec<LampDraw> {
+/// Record lamp output once. The renderer evaluates direction for the main camera, mirror and headset.
+pub fn truck_lamps(index: usize, list: &[tl::Lamp], state: &LampState, knocks: &[Knock], clock_ms: f64, rich: Option<RichLamps>) -> Vec<LampDraw> {
     let mut out = Vec::new();
-    let viewer = to_body(pose, eye);
-    let seconds = clock_ms / 1000.0;
     for (k, lamp) in list.iter().enumerate() {
-        let lit = if rich.is_some() { tl::lamp_level(lamp, state) } else { tl::light_intensity(lamp, state) };
-        let level = if tl::blink_on(lamp, clock_ms) { lit } else { 0.0 };
-        if level <= 0.0 {
-            continue;
-        }
         let knock = knocks.get(k).copied().unwrap_or_default();
-        if knock.gone {
-            continue;
-        }
-        let dir = knock.aim(tl::lamp_direction(tl::lamp_heading(lamp, seconds) + knock.heading, lamp.pitch + knock.pitch));
-        let at = knock.place(lamp);
-        let lens = match rich {
-            Some(r) => tl::rich_lens(lamp, level, r.daylight, state.cockpit, at, dir, viewer),
-            None => tl::base_lens(level, state.cockpit, at, dir, viewer),
-        }
-        .map(|l| LensDraw { at: f32s(l.centre), aim: f32s(dir), strength: l.opacity as f32, mirror: lamp.pos[0] > 0.0 });
+        let Some(phase) = tl::lamp_phase(lamp, state, knock, clock_ms, rich.is_some()) else { continue };
+        let level = phase.level;
+        let dir = phase.aim;
+        let at = phase.at;
+        let beacon = lamp.beacon_tone.map(|_| lamp.spin.abs() > 1e-6);
+        let lens = (!state.cockpit).then(|| {
+            let strength = if beacon.is_some() {
+                let daylight = rich.map_or(if state.night { 0.0 } else { 1.0 }, |r| r.daylight);
+                tl::BEACON_EMISSION * level * (1.0 - 0.55 * daylight.clamp(0.0, 1.0))
+            } else {
+                rich.map_or(level, |r| tl::lens_glow(lamp, level, r.daylight))
+            };
+            LensDraw { at: f32s(at), aim: f32s(dir), strength: strength as f32, mirror: lamp.pos[0] > 0.0 }
+        });
         let beam = match rich {
+            Some(_) if beacon.is_some() => None,
             Some(r) => (tl::throws_beam(lamp) && r.air > 0.01).then(|| (f32s(at), f32s(dir), (tl::SHAFT_INTENSITY * level * r.air) as f32)),
             None => tl::beam_shows(lamp, level, state.night).then(|| (f32s(at), f32s(dir), (tl::BEAM_INTENSITY * level) as f32)),
         };
         if lens.is_some() || beam.is_some() {
             // A lamp's own colour (`lampTone`); a kind without one glows white (`artTone` of no bitmap).
-            let tone = tl::lamp_tone(lamp).map(f32s).unwrap_or([1.0; 3]);
-            out.push(LampDraw { truck: index, lamp: k, roof: lamp.kind == 3, lens, beam, rich: rich.is_some(), tone, on: None });
+            let tone = lamp.beacon_tone.or_else(|| tl::lamp_tone(lamp)).map(f32s).unwrap_or([1.0; 3]);
+            out.push(LampDraw { truck: index, lamp: k, roof: lamp.kind == 3, beacon, lens, beam, rich: rich.is_some(), tone, on: None });
         }
     }
     out
@@ -171,10 +161,10 @@ fn lamps(cx: &LooksCx) -> (Vec<LampDraw>, Vec<LampGlow>) {
             night,
         };
         let rich = cx.settings.truck_lamps.then(|| RichLamps::in_weather(cx.weather));
-        out.extend(truck_lamps(i, pose, list, &state, cx.knocks.get(i).copied().unwrap_or(&[]), cx.camera.position, cx.lamp_clock_ms, rich));
+        out.extend(truck_lamps(i, list, &state, cx.knocks.get(i).copied().unwrap_or(&[]), cx.lamp_clock_ms, rich));
         // Its parts just off: their lenses alone, where they lie, the truck's own switch and brakes lighting them.
         for g in cx.glowing.iter().filter(|g| g.truck == i) {
-            out.extend(loose_lamps(g, list, &LampState { cockpit: false, ..state }, cx.camera.position, cx.lamp_clock_ms, rich));
+            out.extend(loose_lamps(g, list, &LampState { cockpit: false, ..state }, cx.lamp_clock_ms, rich));
         }
         if let Some(g) = cx.slot_models.get(i).and_then(|m| cx.looks.truck_glows.get(*m)).filter(|g| !g.is_empty()) {
             glows.extend(evo_glows(i, pose, list, g, &state, cx.camera.position, cx.lamp_clock_ms));
@@ -186,8 +176,8 @@ fn lamps(cx: &LooksCx) -> (Vec<LampDraw>, Vec<LampGlow>) {
 /// The lenses of a part that came off (truck-object.js `looseLens`), without their beams. Departure: OpenMTM2 keeps each
 /// lens as bright as it last shone, seen from anywhere; here it is drawn as the truck's lamps are, by their switch now
 /// and by how it faces the eye.
-fn loose_lamps(g: &crate::loose_parts::Glowing, list: &[tl::Lamp], state: &LampState, eye: [f64; 3], clock_ms: f64, rich: Option<RichLamps>) -> Vec<LampDraw> {
-    let mut lamps = truck_lamps(g.truck, &g.pose, list, state, &[], eye, clock_ms, rich);
+fn loose_lamps(g: &crate::loose_parts::Glowing, list: &[tl::Lamp], state: &LampState, clock_ms: f64, rich: Option<RichLamps>) -> Vec<LampDraw> {
+    let mut lamps = truck_lamps(g.truck, list, state, &[], clock_ms, rich);
     lamps.retain(|l| g.lights.contains(&l.lamp) && l.lens.is_some());
     for l in &mut lamps {
         l.beam = None;
@@ -310,6 +300,7 @@ pub fn ground_pools(trucks: &[tl::PoolTruck], rich: bool, weather: i32, camera: 
             vehicle: true,
             roof_only: s.roof_only,
             cabin_blocked: s.cabin_blocked,
+            beacon_up: [0.0; 3],
             position: f32s(s.position),
             target: f32s(s.target),
             angle: s.angle as f32,
@@ -348,72 +339,53 @@ pub struct BeaconLamp {
 
 const BEACON_STRENGTH: f64 = tl::POOL_STRENGTH * 0.5;
 const BEACON_RANGE_FT: f32 = 95.0;
-const BEACON_SLOTS: usize = 4;
+const BEACON_SLOTS: usize = 8;
 
 /// Project the original beacon phases onto surrounding terrain, models and other trucks using the
 /// same surface-light and optional ray-traced visibility path as the headlights. Do not change the
-/// original sprites or beams, or invent a phase when a lamp is off.
+/// authored phases; each emitter retains its own colour, direction and constant energy share.
 pub fn beacon_pools(pose: &TruckPose, list: &[tl::Lamp], beacons: &[BeaconLamp], state: &LampState, knocks: &[Knock], daylight: f64, clock_ms: f64) -> Vec<omc_render::renderer::PoolLight> {
     let m = &pose.matrix;
     let turn = |v: [f64; 3]| -> [f64; 3] { std::array::from_fn(|r| m[r * 3] * v[0] + m[r * 3 + 1] * v[1] + m[r * 3 + 2] * v[2]) };
     let state = LampState { cockpit: false, ..*state };
-    let active: Vec<_> = beacons.iter().filter_map(|b| {
+    // Use a fixed per-emitter share: when a beacon blinks off the remaining lights must not jump brighter.
+    let count = beacons.len().max(1) as f64;
+    beacons.iter().filter_map(|b| {
         let lamp = list.get(b.lamp)?;
-        let level = tl::lamp_level(lamp, &state);
-        // Not one that went with its part.
-        (!knocks.get(b.lamp).is_some_and(|k| k.gone) && level > 0.0 && tl::blink_on(lamp, clock_ms)).then_some((b, lamp, level))
-    }).collect();
-    let count = active.len().max(1) as f64;
-    let individual = active.into_iter().map(|(b, lamp, level)| {
         let knock = knocks.get(b.lamp).copied().unwrap_or_default();
-        // The ray-traced emitter is a little above the lens to avoid the cab roof occluding it.
-        let mut local = knock.place(lamp);
-        local[1] += 1.2;
-        let at = turn(local).map(|v| v * pose.scale);
+        let phase = tl::lamp_phase(lamp, &state, knock, clock_ms, true)?;
+        let level = phase.level;
+        // The same emitter and rotation as the visible flash. A rotating reflector sweeps in azimuth;
+        // elevation is handled by the receiving surface, not by a second down-tilted spotlight.
+        let at = turn(phase.at).map(|v| v * pose.scale);
         let spinning = lamp.spin.abs() > 1e-6;
         let aim = if spinning {
-            knock.aim(tl::lamp_direction(tl::lamp_heading(lamp, clock_ms / 1000.0) + knock.heading, (lamp.pitch + knock.pitch).min(-0.35)))
+            let [x, _, z] = phase.aim;
+            let length = x.hypot(z);
+            if length <= 1e-9 { return None; }
+            [x / length, 0.0, z / length]
         } else {
             [0.0, -1.0, 0.0]
         };
+        let up = if spinning { turn([0.0, 1.0, 0.0]) } else { [0.0; 3] };
         let dir = turn(aim);
         let pos: [f64; 3] = std::array::from_fn(|j| pose.pos[j] + at[j]);
         let target: [f64; 3] = std::array::from_fn(|j| pos[j] + dir[j] * 10.0);
-        omc_render::renderer::PoolLight {
+        Some(omc_render::renderer::PoolLight {
             vehicle: true,
             roof_only: false,
             cabin_blocked: false,
+            beacon_up: f32s([up[0], up[1], -up[2]]),
             position: f32s([pos[0], pos[1], -pos[2]]),
             target: f32s([target[0], target[1], -target[2]]),
-            angle: if spinning { 1.35 } else { 2.35 },
-            penumbra: if spinning { 1.0 } else { 0.6 },
+            angle: if spinning { tl::BEACON_HALF_ANGLE as f32 } else { std::f32::consts::PI },
+            penumbra: if spinning { 1.0 } else { 0.01 },
             distance: BEACON_RANGE_FT,
             decay: 0.0,
             intensity: (BEACON_STRENGTH * level * tl::headlight_reach(daylight) / count) as f32,
             colour: f32s(b.colour),
-        }
-    });
-    // Merge matching colour and aim into one light. The retail truck has seven rotors but only
-    // three distinct beams; this preserves all colours without seven separate GPU light queries.
-    let mut groups: Vec<omc_render::renderer::PoolLight> = Vec::new();
-    for light in individual {
-        let same = |a: &omc_render::renderer::PoolLight| {
-            let delta2: f32 = (0..3).map(|i| ((a.target[i] - a.position[i]) - (light.target[i] - light.position[i])).powi(2)).sum();
-            a.colour == light.colour && a.angle == light.angle && delta2 < 1.0
-        };
-        if let Some(group) = groups.iter_mut().find(|a| same(a)) {
-            let total = group.intensity + light.intensity;
-            let share = light.intensity / total;
-            for i in 0..3 {
-                group.position[i] += (light.position[i] - group.position[i]) * share;
-                group.target[i] += (light.target[i] - group.target[i]) * share;
-            }
-            group.intensity = total;
-        } else {
-            groups.push(light);
-        }
-    }
-    groups
+        })
+    }).collect()
 }
 
 /// Keep a bounded number of beacon lights, prioritising those nearest the camera.
@@ -448,6 +420,7 @@ pub fn rear_pools(pose: &TruckPose, list: &[tl::Lamp], state: &LampState, knocks
             vehicle: true,
             roof_only: false,
             cabin_blocked: false,
+            beacon_up: [0.0; 3],
             position: f32s([position[0], position[1], -position[2]]),
             target: f32s([target[0], target[1], -target[2]]),
             angle: 1.35, penumbra: 1.0, distance, decay: 0.0,
@@ -484,7 +457,7 @@ mod tests {
         assert_eq!(on.len(), 2);
         assert_eq!(on[0].colour, [1.0, 0.0, 0.0]);
         assert_eq!(on[1].colour, [0.0, 0.0, 1.0]);
-        assert!(on.iter().all(|l| l.vehicle && l.position[1] > 8.0 && l.position[2] == -12.0));
+        assert!(on.iter().all(|l| l.vehicle && l.position[1] == 8.0 && l.position[2] == -12.0));
         assert!((on.iter().map(|l| f64::from(l.intensity)).sum::<f64>() - BEACON_STRENGTH).abs() < 1e-6);
         assert!(beacon_pools(&p, &lamps, &beacons, &state, &[], 0.0, 300.0).is_empty());
         assert!(beacon_pools(&p, &lamps, &beacons, &LampState::default(), &[], 0.0, 0.0).is_empty());
@@ -494,19 +467,99 @@ mod tests {
     }
 
     #[test]
-    fn truck_lenses_are_decals_on_the_body_mirrored_on_the_right() {
+    fn beacon_lens_and_pool_share_phase_without_brightening_other_emitters() {
+        let red = [1.0, 0.0, 0.0];
+        let blue = [0.0, 0.0, 1.0];
+        let lamp = tl::Lamp { kind: 4, pos: [1.0, 8.0, 2.0], spin: std::f64::consts::TAU, ms_on: 300.0, ms_off: 700.0, beacon_tone: Some(red), ..Default::default() };
+        let lamps = [lamp, tl::Lamp { pos: [-1.0, 8.0, 2.0], ms_on: 100.0, ms_off: 900.0, beacon_tone: Some(blue), ..lamp }];
+        let beacons = [BeaconLamp { lamp: 0, colour: red }, BeaconLamp { lamp: 1, colour: blue }];
+        let state = LampState { lamps: 2, night: true, ..Default::default() };
+        let p = pose(0.0);
+        let rich = Some(RichLamps { daylight: 0.0, air: 1.0 });
+        let both = beacon_pools(&p, &lamps, &beacons, &state, &[], 0.0, 0.0);
+        let pools = beacon_pools(&p, &lamps, &beacons, &state, &[], 0.0, 250.0);
+        let lenses = truck_lamps(0, &lamps, &state, &[], 250.0, rich);
+        assert_eq!(both.len(), 2);
+        assert_eq!(pools.len(), 1);
+        assert_eq!(lenses.len(), 1);
+        let l = lenses[0].lens.unwrap();
+        assert_eq!(lenses[0].beacon, Some(true));
+        assert_eq!(pools[0].colour, lenses[0].tone);
+        assert_eq!(pools[0].intensity, both[0].intensity);
+        assert_eq!(l.strength, tl::BEACON_EMISSION as f32);
+        assert!(l.aim[0] > 0.999 && pools[0].target[0] > pools[0].position[0]);
+        assert!(lenses[0].beam.is_none(), "do not add a duplicate headlight beam");
+        assert!(truck_lamps(0, &lamps, &state, &[], 400.0, rich).is_empty());
+        assert!(beacon_pools(&p, &lamps, &beacons, &state, &[], 0.0, 400.0).is_empty());
+    }
+
+    #[test]
+    fn beacon_budget_keeps_the_eight_nearest_emitters() {
+        // The camera uses game coordinates. A pool uses the opposite sign for scene Z.
+        let pools = (0..10).map(|i| omc_render::renderer::PoolLight {
+            position: [0.0, 8.0, -(i as f32)],
+            ..Default::default()
+        }).collect();
+        let selected = nearest_beacon_pools(pools, [0.0, 0.0, 10.0]);
+        assert_eq!(selected.len(), 8);
+        assert_eq!(selected[0].position[2], -9.0);
+        assert_eq!(selected[7].position[2], -2.0);
+    }
+
+    #[test]
+    fn beacon_tracks_scaled_damaged_truck_and_goes_out_on_detachment() {
+        let colour = [0.0, 0.0, 1.0];
+        let lamps = [tl::Lamp { kind: 4, pos: [1.0, 8.0, 2.0], spin: 1.0, beacon_tone: Some(colour), ..Default::default() }];
+        let beacons = [BeaconLamp { lamp: 0, colour }];
+        let state = LampState { lamps: 2, ..Default::default() };
+        let rich = Some(RichLamps { daylight: 1.0, air: 1.0 });
+        // A half-scale truck on its side, with the lamp's panel turned a quarter turn.
+        let p = TruckPose { scale: 0.5, matrix: [0.0, -1.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0], ..pose(10.0) };
+        let hung = tl::Hung { pivot: lamps[0].pos, turn: [0.0, 0.0, 1.0, 0.0, 1.0, 0.0, -1.0, 0.0, 0.0] };
+        let k = Knock { shift: [0.0, 0.0, 1.0], hung: Some(hung), ..Default::default() };
+        let lens = truck_lamps(0, &lamps, &state, &[k], 0.0, rich)[0].lens.unwrap();
+        assert_eq!(lens.at, [2.0, 8.0, 2.0]);
+        assert_eq!(lens.aim, [1.0, 0.0, 0.0]);
+        let pool = beacon_pools(&p, &lamps, &beacons, &state, &[k], 1.0, 0.0)[0];
+        assert_eq!(pool.position, [-4.0, 1.0, -11.0]);
+        assert_eq!(pool.target, [-4.0, 11.0, -11.0]);
+        assert_eq!(pool.beacon_up, [-1.0, 0.0, 0.0]);
+        let gone = [Knock { gone: true, ..k }];
+        assert!(truck_lamps(0, &lamps, &state, &gone, 0.0, rich).is_empty());
+        assert!(beacon_pools(&p, &lamps, &beacons, &state, &gone, 1.0, 0.0).is_empty());
+    }
+
+    #[test]
+    fn cockpit_hides_own_lens_but_loose_lamp_uses_part_transform_without_a_beam() {
+        let lamps = [tl::Lamp { kind: 0, cone_length: 75.0, ..Default::default() }; 2];
+        let lit = LampState { lamps: 2, night: true, ..Default::default() };
+        let on = omc_render::Mat4::from_translation(omc_render::Vec3::X);
+        let part = crate::loose_parts::Glowing { truck: 0, on, lights: vec![1] };
+        for rich in [None, Some(RichLamps { daylight: 0.0, air: 1.0 })] {
+            let cab = truck_lamps(0, &lamps, &LampState { cockpit: true, ..lit }, &[], 0.0, rich);
+            assert_eq!(cab.len(), 2);
+            assert!(cab.iter().all(|l| l.lens.is_none() && l.beam.is_some()));
+            let loose = loose_lamps(&part, &lamps, &lit, 0.0, rich);
+            assert_eq!(loose.len(), 1);
+            assert_eq!((loose[0].lamp, loose[0].on), (1, Some(on)));
+            assert!(loose[0].lens.is_some() && loose[0].beam.is_none());
+            assert!(loose_lamps(&part, &lamps, &LampState::default(), 0.0, rich).is_empty());
+        }
+    }
+
+    #[test]
+    fn truck_lenses_keep_their_body_anchors_and_mirror_on_the_right() {
         let left = tl::Lamp { kind: 1, pos: [-2.68, 2.55, -8.59], radius: 0.85, heading: 3.0, ..Default::default() };
         let right = tl::Lamp { pos: [2.68, 2.55, -8.59], ..left };
         let state = LampState { lamps: 2, ..Default::default() };
-        // Both tail lamps face the eye behind the truck.
         for rich in [None, Some(RichLamps { daylight: 0.0, air: 1.0 })] {
-            let drawn = truck_lamps(0, &pose(0.0), &[left, right], &state, &[], [0.0, 3.0, -30.0], 0.0, rich);
+            let drawn = truck_lamps(0, &[left, right], &state, &[], 0.0, rich);
             assert_eq!(drawn.len(), 2);
             let (l, r) = (drawn[0].lens.expect("left lens"), drawn[1].lens.expect("right lens"));
             assert!(!l.mirror && r.mirror, "only a lamp on the body's right (x > 0) is mirrored");
             assert_eq!(l.at, [-2.68, 2.55, -8.59], "at the lamp's body position, not pulled toward the eye");
             assert_eq!(r.at, [2.68, 2.55, -8.59]);
-            assert_eq!(l.aim, r.aim, "the TRK's aim, which the renderer turns the decal by");
+            assert_eq!(l.aim, r.aim, "both lenses keep their TRK aim");
             assert!(l.strength > 0.0 && r.strength == l.strength);
         }
     }
@@ -539,7 +592,7 @@ mod tests {
         let blue = tl::Lamp { beam_tone: Some([0.0, 0.0, 1.0]), ..head };
         let p = pose(40.0);
         let state = LampState { lamps: 2, night: true, ..Default::default() };
-        let draws = truck_lamps(0, &p, &[red, blue, head], &state, &[], [0.0, 0.0, 100.0], 0.0, Some(RichLamps { daylight: 0.0, air: 1.0 }));
+        let draws = truck_lamps(0, &[red, blue, head], &state, &[], 0.0, Some(RichLamps { daylight: 0.0, air: 1.0 }));
         assert_eq!(draws.len(), 3);
         assert!(draws.iter().all(|d| d.beam.is_some()));
         assert_eq!(draws[0].tone, [1.0, 0.0, 0.0]);

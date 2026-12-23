@@ -291,7 +291,7 @@ pub struct LensDraw {
 }
 
 /// A lamp of truck `truck` (its place in `FrameInput::trucks`), lamp `lamp` of its model's, as the base look draws it
-/// this frame (render/truck-object.js `createLamps`), body feet in the game's axes: the lens decal and opacity, the
+/// this frame (render/truck-object.js `createLamps`), body feet in the game's axes: the lens and its brightness, the
 /// beam's start, aim and intensity.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct LampDraw {
@@ -299,6 +299,8 @@ pub struct LampDraw {
     pub lamp: usize,
     /// A TRK kind-3 driving lamp, separate from the main headlights and flashing beacons.
     pub roof: bool,
+    /// For an animated beacon, whether its reflector rotates. None for an ordinary lamp.
+    pub beacon: Option<bool>,
     pub lens: Option<LensDraw>,
     pub beam: Option<([f32; 3], [f32; 3], f32)>,
     /// "Truck lamps" (truck-object.js `createRichLamps`): the lens glows in its colour (`lens.strength` its glow against
@@ -310,7 +312,7 @@ pub struct LampDraw {
     pub on: Option<Mat4>,
 }
 
-/// Up to four headlights, four beacon pools, four rear lights, eight track lights, the gantry and spark.
+/// Up to four headlights, four roof banks, eight beacon pools, four rear lights, eight track lights, the gantry and spark.
 /// Match every pool array in view.wgsl. Only the active entries are evaluated by the shaders.
 pub const POOL_LIGHTS: usize = 32;
 
@@ -333,6 +335,8 @@ pub struct PoolLight {
     pub roof_only: bool,
     /// Own roof lamp, blocked for direct illumination of the 3D cockpit only.
     pub cabin_blocked: bool,
+    /// Rotating beacon: normal of the reflector's sweep plane, in scene axes; zero for an ordinary spot.
+    pub beacon_up: [f32; 3],
 }
 
 /// Use fallback pools only when individual lamps cannot be mapped (including non-RT).
@@ -586,6 +590,7 @@ struct ViewUniform {
     pool_at: [[f32; 4]; POOL_LIGHTS],
     pool_way: [[f32; 4]; POOL_LIGHTS],
     pool_cone: [[f32; 4]; POOL_LIGHTS],
+    pool_beacon_up: [[f32; 4]; POOL_LIGHTS],
     pool_colour: [[f32; 4]; POOL_LIGHTS],
     pools: [f32; 4],
     // The start gantry with "Truck lamps" (start_lamps.rs, world.wgsl `START_LAMPS`): the red and the green bar's face
@@ -660,6 +665,16 @@ fn pool_uniform(pools: &[PoolLight], ground_lit: bool, model_glow: f32) -> ([[f3
         colour[i] = [p.colour[0], p.colour[1], p.colour[2], p.cabin_blocked as u32 as f32];
     }
     (at, way, cone, colour, [pools.len().min(POOL_LIGHTS) as f32, ground_lit as u32 as f32, model_glow, 0.0])
+}
+
+/// The rotating reflector sweeps in its own truck's horizontal plane in every view.
+fn beacon_up_uniform(pools: &[PoolLight]) -> [[f32; 4]; POOL_LIGHTS] {
+    let mut up = [[0.0; 4]; POOL_LIGHTS];
+    for (i, p) in pools.iter().take(POOL_LIGHTS).enumerate() {
+        let n = Vec3::from(p.beacon_up).normalize_or_zero();
+        up[i] = [n.x, n.y, n.z, if n == Vec3::ZERO { 0.0 } else { 1.0 }];
+    }
+    up
 }
 
 #[repr(C)]
@@ -2590,6 +2605,7 @@ impl Renderer {
             pool_at: pool_u.0,
             pool_way: pool_u.1,
             pool_cone: pool_u.2,
+            pool_beacon_up: beacon_up_uniform(&pools),
             pool_colour: pool_u.3,
             pools: pool_u.4,
             gantry_face: gantry.faces,
@@ -3107,9 +3123,8 @@ impl Renderer {
         });
         let mirror_draws = mirror.is_some_and(|m| m.redraw || self.mirror.as_ref().is_none_or(|t| t.size != m.size));
 
-        // The lamps (render/truck-object.js `createLamps`): the beams, then the lenses as flat decals on each truck's
-        // body, aimed by the lamp and mirrored on the body's right (MONSTER_EXE_ANALYSIS.md 11b), in the frame's view
-        // and again in the mirror's.
+        // The beams, then one glow per lamp. A lamp can face the mirror and point away from the main camera,
+        // so each view needs its own lens vertices (render/truck-object.js `createLamps`).
         // Each kind in its own list, so a run is one texture array's lamps of that kind (a draw each).
         let (mut beam_verts, mut lens_verts, mut mirror_verts) = (Vec::new(), Vec::new(), Vec::new());
         let (mut beam_runs, mut lens_runs, mut mirror_lens_runs) = (Vec::new(), Vec::new(), Vec::new());
@@ -3128,7 +3143,7 @@ impl Renderer {
         if let Some(t) = &self.track {
             let axes = |v: &Mat4| (Vec3::new(v.x_axis.x, v.y_axis.x, v.z_axis.x), Vec3::new(v.x_axis.y, v.y_axis.y, v.z_axis.y));
             let (right, up_axis) = axes(&view);
-            let mirror_axes = mirror_view.filter(|_| mirror_draws).map(|(_, _, v, _)| axes(&v));
+            let mirror_axes = mirror_view.filter(|_| mirror_draws).map(|(me, _, v, _)| (me, axes(&v)));
             let scene_local = |p: [f32; 3]| Vec3::new(p[0], p[1], -p[2]);
             for l in f.race.lamps {
                 // The truck the cockpit view sits in: only its lamps' lights, where they are lights (`race_pools`).
@@ -3175,36 +3190,14 @@ impl Renderer {
                 if inside {
                     continue;
                 }
-                // The lens: the base look's bitmap at its opacity; "Truck lamps"' bitmap glowing, as large as the TRK
-                // makes it, or without one a soft round glow 2.6 radii across in the lamp's tone (`createRichLamps`). It
-                // is a flat decal on the body (MONSTER_EXE_ANALYSIS.md 11b), turned by the lamp's aim and mirrored on
-                // the body's right, so it rolls with the truck and the mirror sees the same quad as the frame.
                 let Some(lens) = l.lens.filter(|_| lamp.radius > 0.0) else { continue };
-                let (kind, half, array, layer) = match (lamp.lens, l.rich) {
-                    (Some(tex), false) => (crate::glow::LensKind::Base, lamp.radius, tex.array as usize + 1, tex.layer),
-                    (Some(tex), true) => (crate::glow::LensKind::Bitmap, lamp.radius, tex.array as usize + 1, tex.layer),
-                    (None, true) => (crate::glow::LensKind::Soft(l.tone), lamp.radius * 1.3, 0, 0),
-                    (None, false) => continue,
-                };
-                // With ray-traced lamp shadows, "Truck lamps"' lens as its lamp's light shows it (docs/RAY_TRACING.md,
-                // "Lamps"): a lamp with a beam its lit glass and glare, as wide as the lens its light leaves by (glow.rs
-                // `lamp_glare`), any other its bitmap's shape in its own colour (a kind with none, white, keeps its art's).
-                let traced_lens = traced_lamps && l.rich;
-                let own_tone = l.tone != [1.0; 3];
-                let (kind, half, strength, array, layer) = match (l.beam.zip(lamp.beam), kind) {
-                    (Some(((_, _, _), beam)), _) if traced_lens && own_tone => {
-                        let at = body.transform_point3(scene_local(lens.at));
-                        let aim = body.transform_vector3(scene_local(lens.aim));
-                        let g = crate::glow::lamp_glare(&beam, at, lens.strength, Some(aim), eye);
-                        (crate::glow::LensKind::Glare(l.tone), g.half, g.strength, 0, 0)
-                    }
-                    (_, crate::glow::LensKind::Bitmap) if traced_lens && own_tone => (crate::glow::LensKind::Toned(l.tone), half, lens.strength, array, layer),
-                    _ => (kind, half, lens.strength, array, layer),
-                };
-                let quad = crate::glow::lens_decal(body, scene_local(lens.at), scene_local(lens.aim), half, strength, layer, kind, lens.mirror);
-                crate::glow::push_run(&mut lens_runs, &mut lens_verts, array, &quad);
-                if mirror_axes.is_some() {
-                    crate::glow::push_run(&mut mirror_lens_runs, &mut mirror_verts, array, &quad);
+                crate::glow::append_vehicle_lens(&mut lens_runs, &mut lens_verts, body,
+                    scene_local(lens.at), scene_local(lens.aim), eye, right, up_axis, lamp,
+                    lens.strength, l.tone, l.beacon, lens.mirror, l.rich);
+                if let Some((me, (mr, mu))) = mirror_axes {
+                    crate::glow::append_vehicle_lens(&mut mirror_lens_runs, &mut mirror_verts, body,
+                        scene_local(lens.at), scene_local(lens.aim), me, mr, mu, lamp,
+                        lens.strength, l.tone, l.beacon, lens.mirror, l.rich);
                 }
             }
             // A combined roof bank uses one shaft and one mapped surface source, still in the
@@ -3222,7 +3215,7 @@ impl Renderer {
             for g in &gantry.glows {
                 let quad = crate::glow::lens_quad(Vec3::from(g.centre), g.half, right, up_axis, g.glow, 0, crate::glow::LensKind::Soft(g.tone));
                 crate::glow::push_run(&mut lens_runs, &mut lens_verts, 0, &quad);
-                if let Some((mr, mu)) = mirror_axes {
+                if let Some((_, (mr, mu))) = mirror_axes {
                     let quad = crate::glow::lens_quad(Vec3::from(g.centre), g.half, mr, mu, g.glow, 0, crate::glow::LensKind::Soft(g.tone));
                     crate::glow::push_run(&mut mirror_lens_runs, &mut mirror_verts, 0, &quad);
                 }
@@ -5973,7 +5966,7 @@ mod present_mode_tests {
 
     #[test]
     fn roof_combination_is_per_truck_and_never_combines_headlights() {
-        let lamp = LampDraw { truck: 0, lamp: 0, roof: false, lens: None, beam: Some(([0.0; 3], [0.0, 0.0, 1.0], 1.0)), rich: true, tone: [1.0; 3], on: None };
+        let lamp = LampDraw { truck: 0, lamp: 0, roof: false, beacon: None, lens: None, beam: Some(([0.0; 3], [0.0, 0.0, 1.0], 1.0)), rich: true, tone: [1.0; 3], on: None };
         let roof = LampDraw { roof: true, ..lamp };
         let lens_only = LampDraw { beam: None, ..roof };
         let lamps = [lamp, lamp, roof, roof, roof, LampDraw { truck: 1, ..roof }, LampDraw { truck: 1, ..roof }, lens_only];
@@ -6022,10 +6015,19 @@ mod present_mode_tests {
     }
 
     #[test]
+    fn only_rotating_beacons_supply_a_sweep_plane_in_pool_order() {
+        let tilted = PoolLight { beacon_up: [0.0, 3.0, 4.0], ..Default::default() };
+        let up = beacon_up_uniform(&[PoolLight::default(), tilted, PoolLight::default()]);
+        assert_eq!(up[0], [0.0; 4]);
+        assert_eq!(up[1], [0.0, 0.6, 0.8, 1.0]);
+        assert!(up[2..].iter().all(|&n| n == [0.0; 4]));
+    }
+
+    #[test]
     fn pool_arrays_fit_all_lights_and_match_the_shader() {
-        assert!(POOL_LIGHTS >= 26);
+        assert!(POOL_LIGHTS >= 30);
         let shader = include_str!("shaders/view.wgsl");
-        for name in ["pool_at", "pool_way", "pool_cone", "pool_colour", "pool_owner"] {
+        for name in ["pool_at", "pool_way", "pool_cone", "pool_beacon_up", "pool_colour", "pool_owner"] {
             assert!(shader.contains(&format!("{name}: array<vec4<f32>, {POOL_LIGHTS}>")));
         }
     }

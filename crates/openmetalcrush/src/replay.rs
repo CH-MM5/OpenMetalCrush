@@ -838,7 +838,7 @@ impl ReplayView {
         let mut beacons = Vec::new();
         for (k, (i, pose)) in poses.iter().enumerate().filter_map(|(i, p)| p.as_ref().map(|p| (i, p))).enumerate() {
             let Some(list) = self.slot_models.get(i).and_then(|m| s.lamps.get(*m)) else { continue };
-            lamps.extend(crate::race_looks::truck_lamps(k, pose, list, &lamp_state, self.bodies.knocks(i), camera.position, self.clock * 1000.0, s.rich_lamps));
+            lamps.extend(crate::race_looks::truck_lamps(k, list, &lamp_state, self.bodies.knocks(i), self.clock * 1000.0, s.rich_lamps));
             if let Some((rich, b)) = s.rich_lamps.zip(self.slot_models.get(i).and_then(|m| s.beacons.get(*m))).filter(|(_, b)| !b.is_empty()) {
                 beacons.extend(crate::race_looks::beacon_pools(pose, list, b, &lamp_state, self.bodies.knocks(i), rich.daylight, self.clock * 1000.0));
             }

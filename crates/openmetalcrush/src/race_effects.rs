@@ -1069,6 +1069,7 @@ impl RaceEffects {
             vehicle: false,
             roof_only: false,
             cabin_blocked: false,
+            beacon_up: [0.0; 3],
             position: at,
             target: [at[0], at[1] - 1.0, at[2]],
             angle: std::f32::consts::PI,

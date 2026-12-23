@@ -52,6 +52,7 @@ struct View {
     pool_at: array<vec4<f32>, 32>,
     pool_way: array<vec4<f32>, 32>,
     pool_cone: array<vec4<f32>, 32>,
+    pool_beacon_up: array<vec4<f32>, 32>,
     // rgb: lamp colour; w: 1 if its own cockpit is shielded.
     pool_colour: array<vec4<f32>, 32>,
     pools: vec4<f32>,

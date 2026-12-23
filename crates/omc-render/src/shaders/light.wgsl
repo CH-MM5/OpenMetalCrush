@@ -106,6 +106,21 @@ fn pools_light(world: vec3<f32>, n: vec3<f32>) -> vec3<f32> {
     return pools_light_of(world, n, false, false, false);
 }
 
+// Both the visual beacon flash and its projected light use the same azimuthal lobe. The
+// projected direction is measured relative to the tilted truck, not a separate downward cone.
+fn pool_spot(i: u32, toward: vec3<f32>) -> f32 {
+    let cone = view.pool_cone[i];
+    let up = view.pool_beacon_up[i];
+    let aim = view.pool_way[i].xyz;
+    if up.w > 0.5 {
+        let horizontal = toward - up.xyz * dot(toward, up.xyz);
+        let len = length(horizontal);
+        if len < 1e-5 { return 0.0; }
+        return smoothstep(cone.x, cone.y, dot(horizontal / len, aim));
+    }
+    return smoothstep(cone.x, cone.y, dot(toward, aim));
+}
+
 // `pools_light` on a model (`model`: the lamps' light levels off, lamps.wgsl `LAMP_KNEE`), or a camera-facing card
 // (`card`): its rays leave the cards out, as the sun's do (view.wgsl
 // `sun_shadow_of`), for its own tree stands turned to the sun in the scene the rays see and crosses it down its middle.
@@ -123,7 +138,7 @@ fn pools_light_of(world: vec3<f32>, n: vec3<f32>, card: bool, model: bool, cockp
         let l = to / d;
         let cone = view.pool_cone[i];
         // three.js `getSpotAttenuation` and `getDistanceAttenuation`.
-        let spot = smoothstep(cone.x, cone.y, dot(-l, view.pool_way[i].xyz));
+        let spot = pool_spot(i, -l);
         var fall = 1.0;
         if cone.z > 0.0 {
             fall = 1.0 / max(pow(d, cone.z), 0.01);
