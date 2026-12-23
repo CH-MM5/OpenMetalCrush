@@ -138,7 +138,7 @@ fixes are done.
   sand, grass and gravel lay a thin film over a minute or more (wheels at most 0.36 to 0.6, the body 0.14 to 0.36; every rate and most raised 30% and 20% on the user's word, 2026-12-08), snow
   packs white, a road in the rain throws a thin grey film; the colours greyed and darker than the ground's. Rain wets a
   truck in seconds and rinses the cover (45 s), deep water (`Sound::in_water`) washes the wheels in 1.5 s and the body
-  in 6 s, a wet truck dries in about a minute out of the rain and stays damp in Snow; a race starts clean, wet in the
+  in 6 s, a fully wet truck dries in 15 s outside rain and water and stays damp in Snow; a race starts clean, wet in the
   rain. The app steps it each frame from the simulation's tire surfaces (app.rs) and the renderer packs it in the truck
   parts' spare instance words (`TruckGrime::words`: flag 8 every part of a truck with grime, 16 a wheel, 32 a wheel
   whose inner side is its +x). world.wgsl lays the cover as a soft film over the art, whose pattern shows through
