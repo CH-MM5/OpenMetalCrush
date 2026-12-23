@@ -1429,6 +1429,14 @@ impl App {
         }
     }
 
+    /// Keys physically held as the race takes the window: drive keys already down start held, without firing their
+    /// one-shot actions.
+    pub(crate) fn hold_keys(&mut self, codes: &[String]) {
+        for code in codes {
+            self.keyboard.hold(code);
+        }
+    }
+
     /// End the race now: the results so far (the pause menu's End race).
     fn end_race(&mut self) {
         if self.finish_sent {
@@ -3057,7 +3065,15 @@ impl ApplicationHandler for App {
         let mouse = matches!(event, WindowEvent::CursorMoved { .. } | WindowEvent::CursorEntered { .. } | WindowEvent::CursorLeft { .. } | WindowEvent::MouseInput { .. });
         let taken = !(headset && mouse) && self.run.as_ref().is_some_and(|r| self.shell.on_window_event(&r.window, &event, self.modifiers));
         if taken && matches!(event, WindowEvent::KeyboardInput { .. } | WindowEvent::MouseInput { .. } | WindowEvent::MouseWheel { .. } | WindowEvent::CursorMoved { .. }) {
-            self.keyboard.blur();
+            // A key event egui took releases that key, not every key the player still holds. A mouse event over a
+            // panel or the FPS counter is not the keyboard's: the throttle held through it must stay held.
+            if self.shell.blocks_game_input() {
+                self.keyboard.blur();
+            } else if let WindowEvent::KeyboardInput { event: key, .. } = &event {
+                if let PhysicalKey::Code(code) = key.physical_key {
+                    self.keyboard.key_up(&key_code_name(code));
+                }
+            }
             // A button let go over a panel is no longer held on the picture.
             if let WindowEvent::MouseInput { state: ElementState::Released, .. } = event {
                 self.mouse_held = 0;

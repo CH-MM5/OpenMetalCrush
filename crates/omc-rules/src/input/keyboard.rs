@@ -52,10 +52,16 @@ impl KeyboardInput {
         &self.bindings
     }
 
-    /// A key went down. A repeat or a combination reserved by the caller is ignored. Unclaimed Ctrl inputs in a
-    /// normal race are passed as ordinary keys. Returns whether the key drives the truck (the browser's `preventDefault`).
+    /// A key went down. A repeat re-holds a held key the window lost track of (a focus change or a panel taking
+    /// events) without firing its press again. A combination reserved by the caller is ignored. Unclaimed Ctrl inputs
+    /// in a normal race are passed as ordinary keys. Returns whether the key drives the truck (the browser's
+    /// `preventDefault`).
     pub fn key_down(&mut self, code: &str, repeat: bool, combination: bool) -> bool {
-        if repeat || combination {
+        if combination {
+            return false;
+        }
+        if repeat {
+            self.down.insert(code.to_string());
             return false;
         }
         self.down.insert(code.to_string());
@@ -67,6 +73,11 @@ impl KeyboardInput {
         let drives = ["accelerate", "brake", "left", "right", "handbrake"].iter().any(|a| b.is(a, code));
         for (action, pressed) in pulses { if pressed { self.press_action(action); } }
         drives
+    }
+
+    /// Mark a key as still held across a screen change, without firing its press.
+    pub fn hold(&mut self, code: &str) {
+        self.down.insert(code.to_string());
     }
 
     /// Button-triggered actions do not require a keyboard binding.
@@ -202,6 +213,34 @@ mod tests {
         assert!(!input.sample().accelerate);
         input.key_down("KeyW", false, false);
         input.blur();
+        assert!(!input.sample().accelerate);
+    }
+
+    #[test]
+    fn a_repeat_restores_a_held_key_after_blur_without_firing_a_press() {
+        let mut input = KeyboardInput::new(None);
+        input.key_down("ArrowUp", false, false);
+        input.key_down("KeyQ", false, false);
+        input.sample();
+        input.blur();
+        assert!(!input.sample().accelerate);
+        input.key_down("ArrowUp", true, false);
+        input.key_down("KeyQ", true, false);
+        let held = input.sample();
+        assert!(held.accelerate);
+        assert!(!held.shift_up, "a repeat must not fire a one-shot press");
+        assert!(!input.key_down("ArrowUp", true, true), "a reserved combination is still ignored");
+    }
+
+    #[test]
+    fn held_keys_carried_across_a_screen_change_do_not_fire_presses() {
+        let mut input = KeyboardInput::new(None);
+        input.hold("ArrowUp");
+        input.hold("KeyQ");
+        let held = input.sample();
+        assert!(held.accelerate);
+        assert!(!held.shift_up);
+        input.key_up("ArrowUp");
         assert!(!input.sample().accelerate);
     }
 }
