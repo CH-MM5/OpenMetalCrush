@@ -1130,15 +1130,15 @@ fn build_mtm_track(vfs: &PodSet, level: Level, opts: &BuildOptions, mut clock: C
     // against and which the ground maps read without Smooth terrain.
     let mut drawn_ground = relief_heights.map(|h| omc_rules::terrain_relief::create_relief(h, None));
     // What stands over the ground and keeps the rain and the snow off it (track-build.js `visuals.cover`,
-    // game/ground-maps.js `buildCoverMap`, `buildShelterMap`): the ground boxes, and every placed model that stays where
-    // it is and is wide enough to be a roof. Camera-facing pictures are not.
+    // game/ground-maps.js `buildCoverMap`, `buildShelterMap`): a coarse map, one sample per 32 ft terrain cell, from the
+    // ground boxes' own cell tops and the bounding boxes of large static models. No triangle scan.
     let mut cover: Option<omc_rules::ground_maps::Cover> = None;
     if let (true, Some(ground)) = (visuals.cover, drawn_ground.as_ref()) {
-        use omc_rules::ground_maps::{build_cover_map, build_shelter_map, CoverShape, COVER_MIN_WIDTH_FT, GROUND_MAP_SIDE};
-        let mut shapes: Vec<CoverShape> = Vec::new();
-        if let Some(b) = render.ground_boxes.as_ref() {
-            shapes.push(CoverShape { positions: &b.positions, indices: Some(&b.indices), matrix: None });
-        }
+        use omc_rules::ground_maps::{build_cover_map, build_shelter_map, CoverBox, GroundBoxCells, COVER_MIN_WIDTH_FT, COVER_SIDE};
+        let gb = level.ground_boxes.ra0.as_ref().zip(level.ground_boxes.ra1.as_ref()).map(|(ra0, ra1)| GroundBoxCells {
+            ra0, ra1, step_ft: level.ground_boxes.step_ft, base_ft: level.ground_boxes.base_ft,
+        });
+        let mut boxes: Vec<CoverBox> = Vec::new();
         for (name, o) in &objects {
             let ObjectKind::Box(kind) = o.kind else { continue };
             if o.billboard || kind == 10 || kind as f64 == BOX_MOVING {
@@ -1150,15 +1150,11 @@ fn build_mtm_track(vfs: &PodSet, level: Level, opts: &BuildOptions, mut clock: C
                 continue;
             }
             let matrix: [f64; 16] = std::array::from_fn(|k| o.matrix[k] as f64);
-            for part in &model.meshes {
-                shapes.push(CoverShape { positions: &part.positions, indices: None, matrix: Some(matrix) });
-            }
+            boxes.push(CoverBox { min: bounds.min, max: bounds.max, matrix });
         }
-        if !shapes.is_empty() {
-            let top = build_cover_map(&shapes, GROUND_MAP_SIDE);
-            if let Some(shelter) = build_shelter_map(&top, |x, z| ground.height_at(x, z), GROUND_MAP_SIDE) {
-                cover = Some(omc_rules::ground_maps::Cover { side: GROUND_MAP_SIDE, top, shelter });
-            }
+        let top = build_cover_map(gb, |x, z| ground.height_at(x, z), &boxes, COVER_SIDE);
+        if let Some(shelter) = build_shelter_map(&top, |x, z| ground.height_at(x, z), COVER_SIDE) {
+            cover = Some(omc_rules::ground_maps::Cover { side: COVER_SIDE, top, shelter });
         }
         clock.lap("cover");
     }

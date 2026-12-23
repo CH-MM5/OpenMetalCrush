@@ -11,6 +11,17 @@
 - **Trucks' own engine sounds** (Options, Advanced, OMTM2; `truckEngineSounds`, on by default): off, every truck keeps
   MTM2's engine. It works at once, in a race too.
 
+### Weather
+
+- **Classic rain and snow stop under cover** (`omc-render` `precipitation`, `precipitation.wgsl`; ported from
+  OpenMTM2's `weather-scene.js` `fall`): the game's rain sprites, streaks and snow points are hidden below the ground,
+  the cover map and the water as the fields are. The cover map is built wherever rain or snow may fall (`omc-rules`
+  `visuals::track_visuals`), whatever the graphics preset draws, so Off and Low no longer rain or snow under bridges,
+  ground boxes, tunnels and large models.
+- **The cover map is coarse** (`omc-rules` `ground_maps::build_cover_map`): one sample a 32 ft terrain cell, from the
+  ground boxes' `.RA0`/`.RA1` cells and the bounding boxes of static models at least 32 ft across, with no triangle
+  scan; only huge cover shelters, not poles, signs or truck-sized props. Without a ground map the cover alone is bound
+  as one 256 x 256 half-float texture.
 ## v0.8.2
 
 ### Classic menus

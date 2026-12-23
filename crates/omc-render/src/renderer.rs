@@ -5308,7 +5308,7 @@ fn build_parts(i: &PartsInput) -> Parts {
             // The ground map the weather's part carries (render/scenery.js builds one for the water and the weather).
             ground: scene.weather.ground_map.as_ref().filter(|g| g.side > 0 && g.heights.len() == (g.side * g.side) as usize).map(|g| (g.side as usize, g.heights.as_slice())),
             reference_ft: scene.weather.ground_map.as_ref().map(|g| g.reference_ft).or(scene.water.as_ref().and_then(|w| w.level_ft)).unwrap_or(0.0),
-            // One ground map: the weather's where it made one (precipitation.rs, with the volume on).
+            // One ground map: the weather's where it made one (precipitation.rs, with or without the volume).
             shared_ground: precipitation.as_ref().and_then(|p| p.ground_view.as_ref()),
             detail: scene.water.as_ref().and_then(|w| w.detail.as_ref()),
             cloud: i.cloud.as_ref(),
