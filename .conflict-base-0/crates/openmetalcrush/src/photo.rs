@@ -1,104 +1,48 @@
-//! Turning a frame of the race replay into a Mudroom poster photo (OMC only): the caller's frame is cropped to
-//! the flyer's hero picture (203 x 112, stored at 2x: 406 x 224), resampled, and encoded as a PNG data URL.
+//! Turning a frame of the race replay into a Mudroom poster photo (OMC only): the whole camera view is scaled into
+//! a 4:3 picture (`480 x 360`), centered and aspect-preserved, and encoded as a PNG data URL. Every poster view and
+//! the 456 x 620 poster PNG draw it aspect-preserved (cover), so it is never stretched or squashed.
 
 use base64::Engine;
+use omc_rules::mudroom::MudroomPhotoChoice;
 
-/// The flyer hero's photo size at 2x the 203 x 112 picture.
-pub const PHOTO_W: usize = 406;
-pub const PHOTO_H: usize = 224;
-/// The hero picture's aspect (203 / 112).
-#[cfg(test)]
-pub const PHOTO_ASPECT: f32 = 203.0 / 112.0;
+/// Every poster screenshot is 4:3 (`480 x 360`), whatever the window's shape.
+pub const PHOTO_W: usize = 480;
+pub const PHOTO_H: usize = 360;
+pub const PHOTO_ASPECT: f32 = 4.0 / 3.0;
 
-/// The flyer's sheet size in stage pixels (its layout coordinates).
-pub const SHEET_W: f32 = 228.0;
-pub const SHEET_H: f32 = 310.0;
 /// The warm manila paper the posters use (matches the server's `PAPER`).
 pub const PAPER_RGB: [u8; 3] = [239, 227, 200];
 
-/// The photo picker's poster sheet on a `w` x `h` screen: `(x, y, scale)` for the 228 x 310 sheet. It sits on the
-/// wall above the controls' bar, with the hero picture at the poster's own photo slot.
-pub fn sheet_rect(w: f32, h: f32) -> (f32, f32, f32) {
-    if w <= 0.0 || h <= 0.0 {
-        return (0.0, 0.0, 0.1);
-    }
-    // A narrow (small-point) window wraps the controls onto two rows: leave room for both and a smaller sheet.
-    let narrow = w < 560.0;
-    let bar = if narrow { (h * 0.24).clamp(40.0, 72.0) } else { (h * 0.11).clamp(34.0, 56.0) };
-    let frac = if narrow { 0.66 } else { 0.82 };
-    let ps = ((h * frac) / SHEET_H).min((w * 0.52) / SHEET_W).max(0.1);
-    let sw = SHEET_W * ps;
-    let sh = SHEET_H * ps;
-    let x = (w - sw) / 2.0;
-    let y = ((h - bar - sh) * 0.5).max(4.0);
-    (x, y, ps)
+/// What the auto screenshot capture needs from the poster being edited: its camera and whether the presenter's
+/// camera is locked (a competitor's run uses the presenter's chosen angle).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PhotoCapture {
+    pub cam: u8,
+    pub locked: bool,
 }
 
-/// The poster's hero picture slot for the photo picker: `(x, y, w, h)` on a `w` x `h` screen (203 x 112 at 1x).
-pub fn hero_rect(w: f32, h: f32) -> (f32, f32, f32, f32) {
-    let (sx, sy, ps) = sheet_rect(w, h);
-    (sx + 12.0 * ps, sy + 16.0 * ps, 203.0 * ps, 112.0 * ps)
-}
-
-/// The photo area of racetrack index `index` (`racers[1..]`) on the poster: `(x, y, w, h)` on a `w` x `h` screen.
-pub fn racer_slot_rect(w: f32, h: f32, slots: u8, index: usize) -> Option<(f32, f32, f32, f32)> {
-    if index == 0 {
-        return Some(hero_rect(w, h));
-    }
-    let slots = slots.clamp(2, 8) as usize;
-    let mid = (slots - 1).min(3);
-    let i = index - 1;
-    let (sx, sy, ps) = sheet_rect(w, h);
-    let lx = |v: f32| sx + v * ps;
-    let ly = |v: f32| sy + v * ps;
-    if i < mid {
-        let cell_w = (204.0 - 8.0) / 3.0;
-        let x = 16.0 + i as f32 * (cell_w + 4.0);
-        Some((lx(x), ly(206.0), cell_w * ps, 44.0 * ps))
-    } else {
-        let j = i - mid;
-        if j >= slots - 1 - mid {
-            return None;
-        }
-        let scw = (204.0 - 12.0) / 4.0;
-        let x = 16.0 + j as f32 * (scw + 4.0);
-        Some((lx(x), ly(286.0), 18.0 * ps, 18.0 * ps))
-    }
-}
-
-/// The photo picker's window inside a `w` x `h` screen for the chosen live slot (`None`: the poster hero): the scene
-/// shows through this slot on the actual poster and the saved photo is this crop.
-pub fn picker_rect(w: f32, h: f32, slots: u8, live_slot: Option<usize>) -> (f32, f32, f32, f32) {
-    match live_slot {
-        Some(index) => racer_slot_rect(w, h, slots, index).unwrap_or_else(|| hero_rect(w, h)),
-        None => hero_rect(w, h),
-    }
-}
-
-/// The centered crop rectangle `(x, y, w, h)` of a frame that fills the poster hero's aspect: the photo window.
-#[cfg(test)]
-pub fn crop_rect(w: usize, h: usize) -> (usize, usize, usize, usize) {
-    crop_rect_for(w, h, 2, None)
-}
-
-/// The crop rectangle `(x, y, w, h)` for the live slot (`None`: hero; `Some(index)`: a lineup photo area).
-pub fn crop_rect_for(w: usize, h: usize, slots: u8, live_slot: Option<usize>) -> (usize, usize, usize, usize) {
+/// The centered 4:3 crop rectangle of a `w` x `h` camera view: the whole view's height (or width, when narrower than
+/// 4:3) is kept and scaled into the 4:3 poster screenshot, never stretched.
+pub fn crop_4x3_rect(w: usize, h: usize) -> (usize, usize, usize, usize) {
     if w == 0 || h == 0 {
         return (0, 0, 0, 0);
     }
-    let (x, y, vw, vh) = picker_rect(w as f32, h as f32, slots, live_slot);
-    let cw = (vw.round() as usize).clamp(1, w);
-    let ch = (vh.round() as usize).clamp(1, h);
-    let cx = (x.round() as usize).min(w - cw);
-    let cy = (y.round() as usize).min(h - ch);
-    (cx, cy, cw, ch)
+    let (fw, fh) = (w as f32, h as f32);
+    let (cw, ch) = if fw / fh > PHOTO_ASPECT {
+        ((fh * PHOTO_ASPECT).round(), fh)
+    } else {
+        (fw, (fw / PHOTO_ASPECT).round())
+    };
+    let cw = (cw as usize).clamp(1, w);
+    let ch = (ch as usize).clamp(1, h);
+    ((w - cw) / 2, (h - ch) / 2, cw, ch)
 }
 
-/// Crops the frame to the hero aspect and resamples it to `PHOTO_W` x `PHOTO_H` RGBA (bilinear).
+/// Crops the frame to 4:3 and resamples it to `PHOTO_W` x `PHOTO_H` RGBA (bilinear).
 #[cfg(test)]
 pub fn crop_and_resize(w: usize, h: usize, rgba: &[u8]) -> Vec<u8> {
-    let (cx, cy, cw, ch) = crop_rect(w, h);
-    crop_and_resize_rect(w, h, rgba, (cx, cy, cw, ch))
+    let rect = crop_4x3_rect(w, h);
+    crop_and_resize_rect(w, h, rgba, rect)
 }
 
 /// Crops `rgba` to `(cx, cy, cw, ch)` and resamples it to `PHOTO_W` x `PHOTO_H` RGBA (bilinear).
@@ -172,29 +116,25 @@ pub fn data_url(png: &[u8]) -> String {
     format!("data:image/png;base64,{}", base64::engine::general_purpose::STANDARD.encode(png))
 }
 
-/// What the post-race photo replay hands back: the chosen photo (None when skipped), the race replay as text for
-/// soft ghosts, and the truck file the replay was recorded with.
+/// What the automatic post-race screenshot capture hands back: the default chosen photo, every captured 4:3
+/// screenshot candidate (for the big poster's photo editor), the race replay as text for soft ghosts and the truck
+/// file the replay was recorded with.
 #[derive(Clone, Debug, Default)]
 pub struct PhotoResult {
     pub data_url: Option<String>,
+    pub choices: Vec<MudroomPhotoChoice>,
     pub replay_text: String,
     pub truck: String,
-    /// The Mudroom camera index of the chosen frame (0 RIGHT, 1 COCKPIT, 2 RACE CAM).
+    /// The Mudroom camera index of the default chosen frame (0 RIGHT, 1 COCKPIT, 2 RACE CAM).
     pub cam: u8,
 }
 
-/// A frame's pixels as the poster photo data URL (None when the frame is empty or encoding fails).
-#[cfg(test)]
+/// A frame's pixels scaled into a 4:3 poster screenshot data URL (None when the frame is empty or encoding fails).
 pub fn photo_from_frame(w: usize, h: usize, rgba: &[u8]) -> Option<String> {
-    photo_from_frame_at(w, h, rgba, 2, None)
-}
-
-/// A frame's pixels cropped at the actual poster slot (`live_slot`: `None` hero, `Some(index)` lineup slot).
-pub fn photo_from_frame_at(w: usize, h: usize, rgba: &[u8], slots: u8, live_slot: Option<usize>) -> Option<String> {
     if w == 0 || h == 0 || rgba.len() < w * h * 4 {
         return None;
     }
-    let rect = crop_rect_for(w, h, slots, live_slot);
+    let rect = crop_4x3_rect(w, h);
     let scaled = crop_and_resize_rect(w, h, rgba, rect);
     let png = encode_png(PHOTO_W, PHOTO_H, &scaled).ok()?;
     Some(data_url(&png))
@@ -205,24 +145,18 @@ mod tests {
     use super::*;
 
     #[test]
-    fn crop_fits_the_hero_aspect_and_centres() {
-        // The crop is the actual poster hero slot on the Mudroom wall (on the sheet the picker shows).
-        let (x, y, w, h) = crop_rect(1280, 720);
-        assert_eq!((x, y, w, h), (446, 67, 387, 213));
+    fn screenshots_are_4_by_3_and_preserve_the_whole_view() {
+        assert_eq!((PHOTO_W, PHOTO_H), (480, 360));
+        assert!((PHOTO_W as f32 / PHOTO_H as f32 - PHOTO_ASPECT).abs() < 1e-6);
+        // A 16:9 camera view keeps its full height and is scaled to 4:3 (no squashing, truck fully in frame).
+        let (x, y, w, h) = crop_4x3_rect(960, 540);
+        assert_eq!((x, y, w, h), (120, 0, 720, 540));
         assert!((w as f32 / h as f32 - PHOTO_ASPECT).abs() < 0.01);
-        assert!(x > 0 && x + w < 1280 && y > 0 && y + h < 720);
-        let (x, y, w, h) = crop_rect(720, 1280);
-        assert!(x > 0 && y > 0 && x + w < 720 && y + h < 1280);
-        assert!((w as f32 / h as f32 - PHOTO_ASPECT).abs() < 0.01);
-        assert_eq!(crop_rect(0, 0), (0, 0, 0, 0));
-        // A lineup slot is inside the poster sheet, to the right/below the hero.
-        let (hx, hy, hw, hh) = hero_rect(1280.0, 720.0);
-        let (_, sy0, ps) = sheet_rect(1280.0, 720.0);
-        let (sx, sy, sw, sh) = racer_slot_rect(1280.0, 720.0, 8, 1).unwrap();
-        assert!(sx >= hx && sy > hy + hh && sx + sw <= hx + hw + 1.0 && sy + sh < sy0 + 310.0 * ps);
-        let (_, _, ssw, ssh) = racer_slot_rect(1280.0, 720.0, 8, 4).unwrap();
-        assert!(ssw < 40.0 && ssh < 40.0, "small lineup slot stays compact");
-        assert!(racer_slot_rect(1280.0, 720.0, 4, 4).is_none());
+        // A 4:3 view is the whole frame; a tall view keeps its full width.
+        assert_eq!(crop_4x3_rect(640, 480), (0, 0, 640, 480));
+        let (x, y, w, h) = crop_4x3_rect(480, 800);
+        assert_eq!((x, y, w, h), (0, 220, 480, 360));
+        assert_eq!(crop_4x3_rect(0, 0), (0, 0, 0, 0));
     }
 
     #[test]
@@ -239,7 +173,7 @@ mod tests {
     }
 
     #[test]
-    fn a_frame_becomes_a_406_by_224_png_data_url() {
+    fn a_frame_becomes_a_480_by_360_png_data_url() {
         let (w, h) = (64, 48);
         let mut rgba = vec![0u8; w * h * 4];
         for y in 0..h {
@@ -261,5 +195,24 @@ mod tests {
         let url = photo_from_frame(w, h, &rgba).unwrap();
         assert!(url.starts_with("data:image/png;base64,"));
         assert!(photo_from_frame(0, 0, &[]).is_none());
+        // A centered truck on a wide view stays in the captured frame.
+        let (w, h) = (128, 72);
+        let mut rgba = vec![40u8; w * h * 4];
+        for y in 0..h {
+            for x in 0..w {
+                let o = (y * w + x) * 4;
+                rgba[o + 3] = 255;
+                if (40..88).contains(&x) && (10..62).contains(&y) {
+                    rgba[o] = 220;
+                    rgba[o + 1] = 160;
+                    rgba[o + 2] = 30;
+                }
+            }
+        }
+        let url = photo_from_frame(w, h, &rgba).unwrap();
+        let png = base64::engine::general_purpose::STANDARD.decode(url.strip_prefix("data:image/png;base64,").unwrap()).unwrap();
+        assert_eq!(&png[..8], &[0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+        assert_eq!(u32::from_be_bytes([png[16], png[17], png[18], png[19]]), PHOTO_W as u32);
+        assert_eq!(u32::from_be_bytes([png[20], png[21], png[22], png[23]]), PHOTO_H as u32);
     }
 }

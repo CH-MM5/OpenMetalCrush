@@ -118,6 +118,11 @@ impl Mudroom {
     }
 
     fn set_view(&mut self, ctx: &mut MenuContext, view: View) {
+        // Leaving the editor with a recorded time saves the event (and any edits) before switching away.
+        if self.view == View::Make && ctx.data.mudroom.draft.has_time() {
+            let name = player_name(ctx);
+            ctx.data.mudroom.save_draft(&name, now_unix_ms());
+        }
         ctx.data.mudroom.photo_editing = false;
         ctx.data.mudroom.open = match &view {
             View::Wall => MudroomOpen::Wall,
@@ -757,10 +762,18 @@ impl Mudroom {
         }
         if let Some(c) = picked {
             ctx.data.mudroom.choose_photo(c.camera, c.image);
+            if matches!(self.view, View::Make) {
+                let name = player_name(ctx);
+                ctx.data.mudroom.sync_saved_draft(&name, now_unix_ms());
+            }
             ctx.data.dirty.mudroom = true;
         }
         let done = ui.button("mudroom.photo_done", [px + 10.0, py + ph - 34.0, pw - 20.0, 26.0], "USE THIS PHOTO ✓", ButtonStyle::Primary, true);
         if done {
+            if matches!(self.view, View::Make) && ctx.data.mudroom.draft.has_time() {
+                let name = player_name(ctx);
+                ctx.data.mudroom.save_draft(&name, now_unix_ms());
+            }
             ctx.data.mudroom.photo_editing = false;
             ctx.data.dirty.mudroom = true;
         }
@@ -1002,7 +1015,6 @@ impl Mudroom {
             return Nav::Back;
         }
         ui.fill([0.0, 0.0, 640.0, 432.0], [6, 10, 8, 168]);
-        let now = ctx.now_ms;
         // A draft with no time yet takes its track, laps and weather from the Races screen's current setup.
         if !ctx.data.mudroom.draft.has_time() {
             sync_draft_to_races(ctx);
@@ -1056,9 +1068,9 @@ impl Mudroom {
         let mut do_shuffle = false;
         let mut do_race_again = false;
         let mut do_set_time = false;
-        let mut do_post = false;
         let mut do_back = false;
         let mut do_photo = false;
+        let mut draft_changed = false;
         let label_f = FontKind::ArialPx(8, true);
         let label_c = [200, 196, 184, 255];
         let has_time = draft.has_time();
@@ -1068,13 +1080,11 @@ impl Mudroom {
         ui.text_clipped(label_f, px + 10.0, py + 14.0, "EVENT NAME", label_c, None);
         if ui.text_field_styled("mudroom.title", title_r, &mut mud.draft.title, 24, FontKind::ArialPx(11, true), [27, 23, 20, 255], [242, 183, 5, 255], 4.0) {
             mud.draft.title = draft_title(&mud.draft.title);
+            draft_changed = true;
         }
         if ui.button("mudroom.shuffle", [px + pw - 64.0, py + 8.0, 54.0, 22.0], "SHUFFLE", ButtonStyle::Normal, true) {
             do_shuffle = true;
         }
-        // The POST EVENT button and its hint react to the title being typed before the field is committed.
-        let live_title = ui.editing_text("mudroom.title").map(draft_title);
-        let title_now = live_title.as_deref().unwrap_or(&mud.draft.title);
         // Photo row: the poster picture is always a frame captured from the race, chosen here on the big poster.
         if has_time {
             ui.text_clipped(label_f, px + 10.0, py + 38.0, "PHOTO", label_c, None);
@@ -1103,18 +1113,21 @@ impl Mudroom {
         ui.text_clipped(label_f, px + 10.0, py + 86.0, "SLOTS", label_c, None);
         if ui.select("mudroom.slots", [px + 48.0, py + 80.0, 46.0, 22.0], &slots_opts, &mut slots_i, true) {
             mud.draft.slots = SLOT_OPTS[slots_i];
+            draft_changed = true;
         }
         let attempts_opts: Vec<String> = vec!["1".into(), "2".into(), "3".into(), "∞".into()];
         let mut attempts_i = match mud.draft.attempts { 1 => 0, 2 => 1, 3 => 2, _ => 3 };
         ui.text_clipped(label_f, px + 104.0, py + 86.0, "ATTEMPTS", label_c, None);
         if ui.select("mudroom.attempts", [px + 162.0, py + 80.0, 46.0, 22.0], &attempts_opts, &mut attempts_i, true) {
             mud.draft.attempts = match attempts_i { 0 => 1, 1 => 2, 2 => 3, _ => -1 };
+            draft_changed = true;
         }
         let ghost_opts: Vec<String> = GHOSTS.iter().map(|g| g.to_uppercase()).collect();
         let mut ghost_i = if mud.draft.ghost == "hard" { 1 } else { 0 };
         ui.text_clipped(label_f, px + 216.0, py + 86.0, "GHOST", label_c, None);
         if ui.select("mudroom.ghost", [px + 258.0, py + 80.0, 66.0, 22.0], &ghost_opts, &mut ghost_i, true) {
             mud.draft.ghost = if ghost_i == 1 { "hard".into() } else { "soft".into() };
+            draft_changed = true;
         }
         // Track, laps and weather come from the Races screen (never edited on the Mudroom page).
         let lap_word = if mud.draft.laps == 1 { "1 LAP".to_string() } else { format!("{} LAPS", mud.draft.laps) };
@@ -1122,32 +1135,26 @@ impl Mudroom {
         ui.text_clipped(label_f, px + 10.0, py + 112.0, "RACES SCREEN", label_c, None);
         let spx = fit_font(ui, &setup, pw - 114.0, 9, 6, true);
         ui.text_clipped(FontKind::ArialPx(spx, true), px + 102.0, py + 112.0, &setup, [236, 232, 220, 255], None);
-        // RACE AGAIN (recorded draft only).
+        // Racing is the host's primary action. A timed draft is already saved on the wall by default, so there is
+        // no Post Event button: SET A TIME starts the first attempt, RACE AGAIN makes another.
         let mut y = py + 138.0;
         if has_time {
             let can = mud.draft.can_run();
             let label = mud.draft.race_again_label();
-            if ui.button("mudroom.again", [px + 10.0, y, pw - 20.0, 26.0], &label, ButtonStyle::Normal, can) {
+            if ui.button("mudroom.again", [px + 10.0, y, pw - 20.0, 34.0], &label, ButtonStyle::Primary, can) {
                 do_race_again = true;
             }
-            y += 32.0;
-        }
-        if has_time {
-            let enabled = title_now.trim().chars().count() >= 2;
-            if ui.button("mudroom.post", [px + 10.0, y, pw - 20.0, 32.0], "POST EVENT ▶", ButtonStyle::Primary, enabled) {
-                do_post = true;
-            }
-            if !enabled {
-                ui.text_clipped(FontKind::ArialPx(7, true), px + 10.0, y + 36.0, "TYPE AN EVENT NAME (2+ CHARACTERS) TO POST.", [200, 196, 184, 255], None);
-            }
-            y += 46.0;
+            y += 42.0;
+            ui.text_clipped(FontKind::ArialPx(8, true), px + 10.0, y, "SAVED ON THE WALL ✓", [150, 220, 150, 255], None);
+            ui.text_clipped(FontKind::ArialPx(7, true), px + 10.0, y + 12.0, "YOUR FIRST RACE SAVED IT — RACE AGAIN TO UPDATE YOUR ATTEMPT.", [190, 186, 176, 255], None);
+            y += 28.0;
         } else {
             let can = mud.draft.can_run();
             let label = if can { "SET A TIME ▶".to_string() } else { mud.draft.race_again_label() };
-            if ui.button("mudroom.set_time", [px + 10.0, y, pw - 20.0, 32.0], &label, ButtonStyle::Primary, can) {
+            if ui.button("mudroom.set_time", [px + 10.0, y, pw - 20.0, 34.0], &label, ButtonStyle::Primary, can) {
                 do_set_time = true;
             }
-            y += 40.0;
+            y += 42.0;
         }
         let _ = (y, server.as_str());
         // Footer: a full-width way back to the wall.
@@ -1156,19 +1163,25 @@ impl Mudroom {
         }
         let hint = match (has_time, mud.draft.source.as_str()) {
             (true, "copy") => "EDITING KEEPS THE RECORDED RUN LOCKED.",
-            (true, _) => "ATTEMPTS AND PHOTO STAY EDITABLE.",
-            (false, _) => "BUILD THE FLYER, THEN SET A TIME TO GET YOUR 4:3 RACE SHOT.",
+            (true, _) => "ATTEMPTS AND PHOTO STAY EDITABLE; YOUR EVENT IS SAVED AUTOMATICALLY.",
+            (false, _) => "BUILD THE FLYER, THEN SET A TIME TO SAVE IT AND GET YOUR 4:3 RACE SHOT.",
         };
         ui.text_clipped(FontKind::ArialPx(7, true), px + 10.0, py + ph - 50.0, hint, [170, 166, 156, 255], None);
-        let draft_edit_actions = (do_shuffle, do_race_again, do_set_time, do_post, do_back, do_photo);
+        let draft_edit_actions = (do_shuffle, do_race_again, do_set_time, do_back, do_photo);
         // Apply the simple control edits now that the borrow of ctx.data has ended.
-        let (shuffle, race_again, set_time, post, back, photo) = draft_edit_actions;
+        let (shuffle, race_again, set_time, back, photo) = draft_edit_actions;
         let mut toast_msg: Option<String> = None;
         if shuffle {
             let mud = &mut ctx.data.mudroom;
             let at = self.shuffle_at.map(|a| (a + 1) % SUGGEST.len()).unwrap_or(0);
             self.shuffle_at = Some(at);
             mud.draft.title = SUGGEST[at].to_string();
+            draft_changed = true;
+            ctx.data.dirty.mudroom = true;
+        }
+        if draft_changed && ctx.data.mudroom.draft.has_time() {
+            let name_now = player_name(ctx);
+            ctx.data.mudroom.sync_saved_draft(&name_now, now_unix_ms());
             ctx.data.dirty.mudroom = true;
         }
         if photo {
@@ -1182,17 +1195,6 @@ impl Mudroom {
             match self.start_draft_race(ctx, &name) {
                 Ok(()) => {}
                 Err(m) => toast_msg = Some(m),
-            }
-        }
-        if post {
-            let name_now = player_name(ctx);
-            let now_ms = now_unix_ms();
-            let mud = &mut ctx.data.mudroom;
-            if let Some(id) = mud.post_draft(&name_now, now_ms) {
-                mud.request_post = true;
-                ctx.data.dirty.mudroom = true;
-                self.set_view(ctx, View::Posted(id));
-                self.toast("Posted. Friends are grabbing slots.", now);
             }
         }
         if let Some(m) = toast_msg {
@@ -1477,7 +1479,7 @@ mod tests {
         // The new-poster editor has no "NEW POSTER / NO TIME YET / SLOT 4 OF 8" banner: the flyer on the left says it.
         assert!(!h.texts.iter().any(|t| t.contains("NO TIME YET") || t.contains("NEW POSTER") || t.contains("SLOT 4 OF 8")), "{:?}", h.texts);
 
-        // Fill a recorded draft (Flow B) and click POST EVENT.
+        // A recorded draft auto-saves to the wall: there is no Post Event button, and RACE AGAIN is the primary action.
         {
             let d = &mut h.data.mudroom.draft;
             d.title = "BLOCK PARTY BRAWL".into();
@@ -1490,16 +1492,25 @@ mod tests {
             d.wheels_lost = 2;
             d.runs = 1;
         }
+        let name = h.data.profiles.current_driver().name.clone();
+        h.data.mudroom.save_draft(&name, 5_000);
         let (_, _) = h.frame(&mut s2, &net, None, "", vec![]);
-        let (_, _) = h.frame(&mut s2, &net, Some([300.0, 244.0]), "", vec![]);
-        let own = h.data.mudroom.events.first().expect("posted event").clone();
+        assert!(h.texts.iter().any(|t| t.contains("RACE AGAIN")), "the host's attempt is the primary action: {:?}", h.texts);
+        assert!(h.texts.iter().any(|t| t.contains("SAVED ON THE WALL")), "{:?}", h.texts);
+        assert!(!h.texts.iter().any(|t| t.contains("POST EVENT")), "no Post Event button: {:?}", h.texts);
+        let own = h.data.mudroom.events.first().expect("auto-saved event").clone();
         assert_eq!(own.title, "BLOCK PARTY BRAWL");
         assert!(own.local);
         assert_eq!(own.rules.slots, 5);
         assert_eq!(own.racers.len(), 1);
         assert!(h.data.mudroom.request_post);
-        assert_eq!(h.data.mudroom.open, MudroomOpen::Posted { id: own.id.clone() });
-        let (_, _) = h.frame(&mut s2, &net, None, "", vec![]);
+        assert_eq!(h.data.mudroom.open, MudroomOpen::Make, "the editor stays on the big poster");
+
+        // The posted page view still works (dev/legacy) and has no Copy Event.
+        let id = h.data.mudroom.post_draft(&name, 6_000).expect("posted view");
+        assert_eq!(id, own.id);
+        let mut s3 = h.with(&net, |ctx| Mudroom::new(ctx)).0;
+        let _ = h.frame(&mut s3, &net, None, "", vec![]);
         assert!(!h.texts.iter().any(|t| t.contains("COPY EVENT")), "Copy Event is gone: {:?}", h.texts);
         assert!(h.texts.iter().any(|t| t.contains("BACK TO THE WALL")));
 
@@ -1512,7 +1523,7 @@ mod tests {
     }
 
     #[test]
-    fn the_event_name_updates_the_poster_and_post_button_while_typing() {
+    fn the_event_name_updates_the_poster_while_typing() {
         let mut h = Harness::new();
         let net = NetView::default();
         let (mut s, _) = h.with(&net, |ctx| {
@@ -1524,23 +1535,17 @@ mod tests {
             Mudroom::new(ctx)
         });
         let _ = h.frame(&mut s, &net, None, "", vec![]);
-        // One character is too short to post.
-        assert!(h.texts.iter().any(|t| t.contains("TYPE AN EVENT NAME")), "{:?}", h.texts);
 
-        // Focus the EVENT NAME box and type a second character.
+        // Focus the EVENT NAME box and type a second character: the poster follows while the box is still edited.
         let _ = h.frame(&mut s, &net, Some([400.0, 77.0]), "", vec![]);
         let _ = h.frame(&mut s, &net, None, "b", vec![]);
-        // The POST EVENT button enables in the same frame; the poster follows on the next frame while the box is
-        // still being edited (the draft title itself is not committed until the field loses focus).
-        assert!(!h.texts.iter().any(|t| t.contains("TYPE AN EVENT NAME")), "post enabled while typing: {:?}", h.texts);
         let _ = h.frame(&mut s, &net, None, "", vec![]);
         assert_eq!(h.data.mudroom.draft.title, "A", "not committed until the field is left");
         assert!(h.texts.iter().any(|t| t == "AB"), "poster shows the uppercase typed title: {:?}", h.texts);
         assert!(h.texts.iter().any(|t| t == "Ab"), "the input still shows its buffer: {:?}", h.texts);
 
-        // Deleting the second character disables the button right away and the poster drops back to "A".
+        // Deleting the second character drops the poster back to "A".
         let _ = h.frame(&mut s, &net, None, "", vec![crate::bitmap::ui::Key::Backspace]);
-        assert!(h.texts.iter().any(|t| t.contains("TYPE AN EVENT NAME")), "post disabled while typing: {:?}", h.texts);
         let _ = h.frame(&mut s, &net, None, "", vec![]);
         assert!(!h.texts.iter().any(|t| t == "AB"), "poster no longer shows the old title: {:?}", h.texts);
         assert_eq!(h.data.mudroom.draft.title, "A");
@@ -1710,7 +1715,7 @@ mod tests {
         let _ = h.frame(&mut s, &net, None, "", vec![]);
         assert!(h.texts.iter().any(|t| t.contains("CHOOSE YOUR POSTER PHOTO")), "{:?}", h.texts);
         assert!(h.texts.iter().any(|t| t.contains("RIGHT") && t.contains("00:42")), "{:?}", h.texts);
-        assert!(!h.texts.iter().any(|t| t.contains("POST EVENT")), "the picker replaces the normal panel: {:?}", h.texts);
+        assert!(h.texts.iter().any(|t| t.contains("CHOOSE YOUR POSTER PHOTO")), "{:?}", h.texts);
 
         // Click a 4:3 screenshot on the right panel: the big poster's photo and camera follow immediately.
         let _ = h.frame(&mut s, &net, Some([350.0, 150.0]), "", vec![]);
@@ -1725,8 +1730,11 @@ mod tests {
         // DONE returns to the normal editor panel on the same big poster.
         let _ = h.frame(&mut s, &net, Some([450.0, 377.0]), "", vec![]);
         assert!(!h.data.mudroom.photo_editing);
+        assert!(h.data.mudroom.request_post, "choosing the photo syncs the auto-saved event");
+        assert!(h.data.mudroom.events.iter().any(|e| e.title == "PHOTO TEST" && e.local), "the timed draft was saved");
         let _ = h.frame(&mut s, &net, None, "", vec![]);
-        assert!(h.texts.iter().any(|t| t.contains("POST EVENT")), "{:?}", h.texts);
+        assert!(h.texts.iter().any(|t| t.contains("RACE AGAIN")), "{:?}", h.texts);
+        assert!(!h.texts.iter().any(|t| t.contains("POST EVENT")), "{:?}", h.texts);
         assert!(h.texts.iter().any(|t| t.contains("4:3 RACE SHOT")), "{:?}", h.texts);
     }
 

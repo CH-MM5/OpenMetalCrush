@@ -50,7 +50,14 @@
   track's SIT file rides with the event as `trackFile`). Posters, the event page and the editor preview show the
   event's overall best time in red (`TIME TO BEAT`) and next to each racer only their split from that best (`+0.00`
   fastest, `+X.XX` slower, `NO TIME` if unset); wheels-lost and absolute racer times are not on posters. Posters use a
-  warmer manila paper (`#EFE3C8`) instead of near-white, in both the game and the uploaded PNG. The classic Main bar uses the high-resolution
+  warmer manila paper (`#EFE3C8`) instead of near-white, in both the game and the uploaded PNG. Poster lineups are now
+  an image-first tile wall (no "THE LINEUP" heading): every racer picture, including the 4th-row slots, is a full
+  thumbnail with a small paper name/split caption, and empty slots are inviting photo cards with a plus medallion.
+  The zoomed event page, editor and posted page all share one fixed big poster on the left (controls on the right);
+  the main wall flyers are the only smaller poster view. After a Mudroom race, twelve 4:3 screenshots are captured
+  silently from the whole camera view (the three poster cameras, or only the presenter's camera when locked) and
+  chosen on that big poster screen's photo panel in the menus; no screen-capture editing happens in the in-game
+  replay or over race music, and every screenshot and poster slot stays 4:3 / aspect-preserved (480 x 360). The classic Main bar uses the high-resolution
   generic blank keys (`GCLASBTN`, `GNAVBTN`, `GOVALBTN` PNGs from `mudroom-art/buttons/masters`) with crisp drawn labels
   (including GO) and sits at the same place on every screen, Mudroom included.
 

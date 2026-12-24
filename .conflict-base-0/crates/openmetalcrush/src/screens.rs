@@ -1214,6 +1214,9 @@ impl Game {
             }
         }
         let e2e = std::env::var_os("OMC_MUDROOM_E2E").is_some();
+        if e2e && mud.photo_editing {
+            mud.photo_editing = false;
+        }
         if e2e && matches!(mud.open, omc_rules::mudroom::MudroomOpen::Make) && mud.draft.photo_image.is_some() {
             if mud.draft.title.trim().chars().count() < 2 {
                 mud.draft.title = "E2E EVENT RACE".into();
@@ -1295,7 +1298,8 @@ impl Game {
                 });
             }
         }
-        if let Some(req) = mud.request_attempt.take() {
+        let pending_attempt = if mud.photo_editing { None } else { mud.request_attempt.take() };
+        if let Some(req) = pending_attempt {
             if !base.is_empty() && !mud.player_token.is_empty() && !req.event_id.is_empty() {
                 let ev = mud.event(&req.event_id).cloned();
                 let me = ev.as_ref().and_then(|e| e.racer(&mud.player_id)).cloned();
@@ -2161,9 +2165,13 @@ impl Game {
                         let _ = is_draft;
                         let wheels = mudroom_wheels;
                         let camera = photo_result.as_ref().map_or(0, |p| p.cam);
+                        let choices = photo_result.as_ref().map(|p| p.choices.clone()).unwrap_or_default();
                         let toast = data.mudroom.apply_run(
                             &pending, &pname, time_ms, wheels, photo, replay_text, ghost_truck, camera,
                         );
+                        // The captured 4:3 screenshots open on the big poster's photo editor in the menus.
+                        data.mudroom.photo_choices = choices;
+                        data.mudroom.photo_editing = !data.mudroom.photo_choices.is_empty();
                         data.mudroom.toast = Some(toast);
                     }
                     self.save_data();
@@ -2623,66 +2631,19 @@ fn menu_key(code: KeyCode, shift: bool) -> Option<Key> {
     })
 }
 
-/// The actual draft/event poster the post-race photo picker previews live: the replay shows in the slot the chosen
-/// photo will fill (the hero for a new poster or the host, the player's lineup slot when racing someone else's event).
-fn photo_poster_for(
+/// The camera settings for the post-race screenshot capture: the draft's camera, or the event's presenter camera
+/// (locked for everyone else, so a competitor's screenshots keep the presenter's chosen angle).
+fn photo_capture_for(
     mud: &omc_rules::mudroom::MudroomData,
     pending: &omc_rules::mudroom::MudroomPendingRace,
-    player_name: &str,
-) -> crate::replay_bar::PhotoPoster {
-    use crate::replay_bar::{PhotoPoster, PhotoRacer};
+) -> crate::photo::PhotoCapture {
     if pending.kind == "draft" || pending.event_id.is_empty() {
-        let d = &mud.draft;
-        let title = if d.title.trim().is_empty() { "NEW EVENT".to_string() } else { d.title.trim().to_uppercase() };
-        return PhotoPoster {
-            title,
-            host_name: player_name.to_string(),
-            rules: d.rules(),
-            time_ms: d.time_ms.unwrap_or(0),
-            racers: vec![PhotoRacer {
-                name: player_name.to_string(),
-                best_ms: d.time_ms.unwrap_or(0),
-                shot_image: d.photo_image.clone(),
-            }],
-            hero_image: d.photo_image.clone(),
-            live_slot: None,
-            cam: d.cam.min(2),
-            camera_locked: false,
-        };
+        return crate::photo::PhotoCapture { cam: mud.draft.cam.min(2), locked: false };
     }
     if let Some(ev) = mud.event(&pending.event_id) {
-        let mut racers: Vec<PhotoRacer> = ev
-            .racers
-            .iter()
-            .map(|r| PhotoRacer { name: r.name.clone(), best_ms: r.best_ms, shot_image: r.shot_image.clone() })
-            .collect();
-        let live_slot = if ev.host_id == mud.player_id {
-            None
-        } else if let Some(i) = ev.racers.iter().position(|r| r.id == mud.player_id) {
-            if i > 0 { Some(i) } else { None }
-        } else if racers.len() < ev.rules.slots as usize {
-            racers.push(PhotoRacer { name: player_name.to_string(), best_ms: 0, shot_image: None });
-            Some(racers.len() - 1)
-        } else {
-            None
-        };
-        return PhotoPoster {
-            title: ev.title.clone(),
-            host_name: ev.host_name.clone(),
-            rules: ev.rules.clone(),
-            time_ms: ev.best_ms(),
-            racers,
-            hero_image: ev.photo_image.clone(),
-            live_slot,
-            cam: ev.photo.cam.min(2),
-            camera_locked: ev.host_id != mud.player_id,
-        };
+        return crate::photo::PhotoCapture { cam: ev.photo.cam.min(2), locked: ev.host_id != mud.player_id };
     }
-    PhotoPoster {
-        host_name: player_name.to_string(),
-        racers: vec![PhotoRacer { name: player_name.to_string(), ..Default::default() }],
-        ..Default::default()
-    }
+    crate::photo::PhotoCapture::default()
 }
 
 impl ApplicationHandler for Game {
@@ -2716,14 +2677,10 @@ impl ApplicationHandler for Game {
                         if !r.app.photo_started() {
                             match r.app.last_replay() {
                                 Some(file) => {
-                                    let poster = self.data.as_ref().and_then(|d| d.mudroom.pending_race.as_ref().map(|p| {
-                                        let pname = {
-                                            let n = d.profiles.current_driver().name.trim().to_string();
-                                            if n.is_empty() { "Driver".to_string() } else { n }
-                                        };
-                                        photo_poster_for(&d.mudroom, p, &pname)
+                                    let capture = self.data.as_ref().and_then(|d| d.mudroom.pending_race.as_ref().map(|p| {
+                                        photo_capture_for(&d.mudroom, p)
                                     })).unwrap_or_default();
-                                    r.app.begin_photo_replay(&file, poster);
+                                    r.app.begin_photo_replay(&file, capture);
                                 }
                                 None => {
                                     self.end_race(over);

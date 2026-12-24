@@ -973,13 +973,8 @@ impl MudroomData {
         true
     }
 
-    /// Posts the draft as a new own event at the front of the wall, returning its id.
-    pub fn post_draft(&mut self, player_name: &str, now_ms: u64) -> Option<String> {
-        if !self.draft.can_post() {
-            return None;
-        }
-        let title = self.draft.title.trim().to_uppercase();
-        let rules = self.draft.rules();
+    /// How many attempts the draft's racer row records (at least one once it has a time).
+    fn draft_racer(&self, player_name: &str, now_ms: u64) -> MudroomRacer {
         let mut attempt_log = self.draft.attempt_log.clone();
         if attempt_log.is_empty() && self.draft.time_ms.is_some() {
             attempt_log.push(MudroomAttempt {
@@ -993,7 +988,7 @@ impl MudroomData {
                 at_ms: now_ms,
             });
         }
-        let me = MudroomRacer {
+        MudroomRacer {
             id: self.player_id.clone(),
             name: player_name.trim().to_string(),
             best_ms: self.draft.time_ms.unwrap_or(0),
@@ -1005,7 +1000,47 @@ impl MudroomData {
             ghost_replay: self.draft.ghost_replay.clone(),
             ghost_truck: self.draft.ghost_truck.clone(),
             mine: true,
-        };
+        }
+    }
+
+    /// Saves the draft as an own event on the local wall (creating it at the front, or updating the event it is
+    /// editing in place while keeping the other racers in its lineup) and links the draft to it (`edit_id`).
+    /// Does not change the open view or ask for a server post: `save_draft` does both.
+    fn save_draft_event(&mut self, player_name: &str, now_ms: u64) -> Option<String> {
+        if !self.draft.has_time() {
+            return None;
+        }
+        if self.draft.title.trim().chars().count() < 2 {
+            self.draft.title = "MUDROOM EVENT".into();
+        }
+        let title = self.draft.title.trim().to_uppercase();
+        let rules = self.draft.rules();
+        let me = self.draft_racer(player_name, now_ms);
+        if let Some(edit) = self.draft.edit_id.clone() {
+            if let Some(i) = self.events.iter().position(|e| e.id == edit) {
+                let old = self.events[i].clone();
+                let mut racers = vec![me];
+                racers.extend(old.racers.iter().skip(1).cloned());
+                self.events[i] = MudroomEvent {
+                    id: old.id,
+                    slug: old.slug,
+                    title,
+                    host_id: old.host_id,
+                    host_name: player_name.trim().to_string(),
+                    rules,
+                    photo: self.draft.shot(),
+                    racers,
+                    created_ms: old.created_ms,
+                    local: true,
+                    photo_image: self.draft.photo_image.clone(),
+                    poster_image: None,
+                    ghost_replay: self.draft.ghost_replay.clone(),
+                    ghost_truck: self.draft.ghost_truck.clone(),
+                };
+                self.draft.edit_id = Some(edit.clone());
+                return Some(edit);
+            }
+        }
         self.local_seq += 1;
         let id = format!("local-{}-{}", self.player_id, self.local_seq);
         let mut slug = slugify(&title);
@@ -1028,15 +1063,31 @@ impl MudroomData {
             ghost_replay: self.draft.ghost_replay.clone(),
             ghost_truck: self.draft.ghost_truck.clone(),
         };
-        // Editing an own event replaces it where it stands; a new event goes in after the newest.
-        if let Some(edit) = self.draft.edit_id.clone() {
-            if let Some(i) = self.events.iter().position(|e| e.id == edit) {
-                self.events[i] = MudroomEvent { id: edit.clone(), slug: self.events[i].slug.clone(), local: true, ..ev };
-                self.open = MudroomOpen::Posted { id: edit.clone() };
-                return Some(edit);
-            }
-        }
         self.events.insert(0, ev);
+        self.draft.edit_id = Some(id.clone());
+        Some(id)
+    }
+
+    /// Auto-saves the draft once it has a time (a race set it): the event appears on the wall by default and is
+    /// queued for the server. No separate Post action is needed.
+    pub fn save_draft(&mut self, player_name: &str, now_ms: u64) -> Option<String> {
+        let id = self.save_draft_event(player_name, now_ms)?;
+        self.request_post = true;
+        Some(id)
+    }
+
+    /// Saves only the local wall copy of a timed draft while its text/settings are being edited (no server request
+    /// yet; leaving the editor or choosing the photo asks for the sync).
+    pub fn sync_saved_draft(&mut self, player_name: &str, now_ms: u64) -> Option<String> {
+        self.save_draft_event(player_name, now_ms)
+    }
+
+    /// Posts the draft as a new own event at the front of the wall, returning its id.
+    pub fn post_draft(&mut self, player_name: &str, now_ms: u64) -> Option<String> {
+        if !self.draft.can_post() {
+            return None;
+        }
+        let id = self.save_draft_event(player_name, now_ms)?;
         self.open = MudroomOpen::Posted { id: id.clone() };
         Some(id)
     }
@@ -1635,6 +1686,65 @@ mod tests {
         assert_eq!(e2e.draft.time_ms, draft_before.time_ms);
         assert_eq!(e2e.draft.title, draft_before.title);
         assert_eq!(e2e.draft.photo_image, draft_before.photo_image);
+    }
+
+    #[test]
+    fn racing_a_new_event_saves_it_by_default_and_keeps_updating_it() {
+        let mut data = MudroomData::default();
+        data.player_id = "me".into();
+        data.ensure_seeded("SAM");
+        data.new_draft();
+        let png1 = Some("data:image/png;base64,AAAA".to_string());
+        let png2 = Some("data:image/png;base64,BBBB".to_string());
+        let pending = MudroomPendingRace { kind: "draft".into(), event_id: String::new() };
+        data.apply_run(&pending, "Sam", 99_000, 1, png1.clone(), Some("REPLAY 1".into()), Some("BIGFOOT.TRK".into()), 1);
+        assert_eq!(data.open, MudroomOpen::Make);
+        let id = data.save_draft("Sam", 5_000).expect("a timed draft auto-saves");
+        assert_eq!(data.open, MudroomOpen::Make, "the host stays on the big poster editor");
+        assert_eq!(data.draft.edit_id.as_deref(), Some(id.as_str()));
+        assert!(data.request_post);
+        let ev = data.event(&id).unwrap().clone();
+        assert_eq!(ev.title, "MUDROOM EVENT", "a blank title gets a default so the event is not lost");
+        assert!(ev.local);
+        assert_eq!(ev.host_name, "Sam");
+        assert_eq!(ev.best_ms(), 99_000);
+        assert_eq!(ev.photo.cam, 1);
+        assert_eq!(ev.photo_image.as_deref(), Some("data:image/png;base64,AAAA"));
+        assert_eq!(ev.racers.len(), 1);
+        assert_eq!(ev.racers[0].attempt_log.len(), 1);
+        assert_eq!(ev.racers[0].attempt_log[0].time_ms, 99_000);
+
+        // An unnamed/titled edit and another race update that same event: no duplicate wall entry, no Post click.
+        data.draft.title = "SUNDAY SUNDAY".into();
+        data.save_draft("Sam", 5_500);
+        let n = data.events.len();
+        data.apply_run(&pending, "Sam", 97_000, 0, png2.clone(), Some("REPLAY 2".into()), Some("BIGFOOT.TRK".into()), 2);
+        let id2 = data.save_draft("Sam", 6_000).unwrap();
+        assert_eq!(id2, id);
+        assert_eq!(data.events.len(), n);
+        let ev = data.event(&id).unwrap();
+        assert_eq!(ev.title, "SUNDAY SUNDAY");
+        assert_eq!(ev.best_ms(), 97_000);
+        assert_eq!(ev.photo.cam, 2);
+        assert_eq!(ev.photo_image.as_deref(), Some("data:image/png;base64,BBBB"));
+        assert_eq!(ev.racers[0].attempts, 2);
+        assert_eq!(ev.racers[0].attempt_log.len(), 2);
+        assert_eq!(ev.ghost_replay.as_deref(), Some("REPLAY 2"));
+
+        // Racer lineup additions stay on the saved event when the host edits its text/settings/photo.
+        data.event_mut(&id).unwrap().racers.push(MudroomRacer {
+            id: "rabbit".into(), name: "Rabbit".into(), best_ms: 98_500, wheels_lost: 0, shot: None,
+            attempts: 1, attempt_log: vec![MudroomAttempt { time_ms: 98_500, ..Default::default() }],
+            shot_image: None, ghost_replay: None, ghost_truck: None, mine: false,
+        });
+        data.draft.title = "SUNDAY SUNDAY SUNDAY".into();
+        data.draft.slots = 5;
+        data.sync_saved_draft("Sam", 6_500);
+        let ev = data.event(&id).unwrap();
+        assert_eq!(ev.title, "SUNDAY SUNDAY SUNDAY");
+        assert_eq!(ev.rules.slots, 5);
+        assert_eq!(ev.racers.len(), 2);
+        assert_eq!(ev.racers[1].name, "Rabbit");
     }
 
     #[test]

@@ -226,10 +226,6 @@ pub enum KeyResult {
     FreeLook(bool),
     /// The free camera's C key: its scheme, kept as Options' `flyControls`.
     FlyScheme(omc_rules::settings::FlyControls),
-    /// Use this frame as the Mudroom poster photo (the photo replay's button).
-    UsePhoto,
-    /// Skip the photo and go on to the editor (the photo replay's button or Escape).
-    SkipPhoto,
 }
 
 /// A key as the replay takes it (replay.js `onKey`): its code, Shift, whether it repeats, whether Ctrl, Alt or Cmd is
@@ -504,24 +500,26 @@ impl ReplayView {
         self.playing = false;
     }
 
-    /// The photo replay opens paused at a lively part of the race so the first frame shows the truck in motion.
-    pub fn photo_pause(&mut self) {
-        self.playing = false;
-        self.clock = (self.playback.duration * 0.62).clamp(0.0, self.playback.duration);
-    }
-
     /// Keeps the photo replay paused while the slider chooses a frame.
     pub fn hold_paused(&mut self) {
         self.playing = false;
     }
 
-    /// The photo picker's camera index for the current replay view (0 RIGHT, 1 COCKPIT, 2 RACE CAM).
-    pub fn photo_camera_index(&self) -> u8 {
-        match self.rig.view {
-            0 => 1,
-            4 => 2,
-            _ => 0,
-        }
+    /// The length of the film, seconds.
+    pub fn photo_duration(&self) -> f64 {
+        self.playback.duration
+    }
+
+    /// Moves the paused film to `t` seconds for a screenshot capture.
+    pub fn photo_seek(&mut self, t: f64) {
+        self.playing = false;
+        self.clock = t.clamp(0.0, self.playback.duration);
+    }
+
+    /// Puts the camera on poster camera index `cam` (0 RIGHT, 1 COCKPIT, 2 RACE CAM).
+    pub fn photo_camera(&mut self, cam: u8) {
+        let view = crate::replay_bar::PHOTO_CAMERAS[(cam as usize).min(2)].0;
+        let _ = self.act(crate::replay_bar::ReplayAction::Camera(view));
     }
 
     /// A message for the caption bar (`say`), two seconds unless said otherwise.
@@ -614,8 +612,6 @@ impl ReplayView {
             A::Save => self.save(false),
             A::SaveClassic => self.save(true),
             A::Close => return KeyResult::Close,
-            A::UsePhoto => return KeyResult::UsePhoto,
-            A::SkipPhoto => return KeyResult::SkipPhoto,
         }
         KeyResult::Handled
     }
@@ -1189,13 +1185,6 @@ mod tests {
         let mut v = view();
         assert_eq!(v.rig.view, 2);
         assert_eq!(v.bar_state(false).trucks, ["1. Mark, Bigfoot", "2. Ann, GRAVE"]);
-        // The poster cameras keep RIGHT / COCKPIT / RACE CAM indices for the round trip to the photo picker.
-        v.rig.view = 0;
-        assert_eq!(v.photo_camera_index(), 1, "cockpit is poster camera 1");
-        v.rig.view = 4;
-        assert_eq!(v.photo_camera_index(), 2, "race cam is poster camera 2");
-        v.rig.view = 7;
-        assert_eq!(v.photo_camera_index(), 0, "right is poster camera 0");
     }
 
     #[test]

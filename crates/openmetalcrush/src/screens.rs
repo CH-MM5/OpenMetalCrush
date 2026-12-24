@@ -56,6 +56,7 @@ fn next_art_id() -> u64 {
 
 /// The menus' art, read from the mounted archives once and kept (the `images` cache of OpenMTM2's `ui/frame.js`).
 struct ArtCache {
+    menu_hd: Option<PathBuf>,
     vfs: PodSet,
     images: HashMap<String, Option<Image>>,
     texts: HashMap<String, Option<String>>,
@@ -63,7 +64,7 @@ struct ArtCache {
 
 impl ArtCache {
     fn new(vfs: PodSet) -> ArtCache {
-        ArtCache { vfs, images: HashMap::new(), texts: HashMap::new() }
+        ArtCache { menu_hd: None, vfs, images: HashMap::new(), texts: HashMap::new() }
     }
 
     fn image(&mut self, key: String, load: impl FnOnce(&PodSet) -> Option<omc_assets::image::Image>) -> Option<Image> {
@@ -84,9 +85,28 @@ impl ArtCache {
     }
 }
 
+fn restored_menu_image(dir: &Path, name: &str) -> Option<omc_assets::image::Image> {
+    let key = name.to_ascii_uppercase();
+    let sheet = match key.as_str() {
+        "START" | "DRIVER" | "RACES" | "GARAGE" | "NETWORK" | "HALLFAME" => false,
+        "GCLASBTN" | "GNAVBTN" | "GOVALBTN" => true,
+        _ => return None,
+    };
+    let bytes = std::fs::read(dir.join(format!("{key}.png"))).ok()?;
+    let img = omc_assets::image::decode_png_rgba(&bytes).ok()?;
+    let (w, h) = (img.width, img.height);
+    let valid = if sheet { w >= 690 && h >= 960 && (w * 32).abs_diff(h * 23) <= 64 } else { w >= 640 && w * 3 == h * 4 };
+    valid.then_some(img)
+}
+
 impl Art for ArtCache {
     fn ui_image(&mut self, name: &str) -> Option<Image> {
+        let dir = self.menu_hd.clone();
         self.image(format!("ui:{}", name.to_uppercase()), |v| {
+            // OMC extension: optional local restorations. Keep POD files and bundled defaults intact.
+            if let Some(image) = dir.as_deref().and_then(|d| restored_menu_image(d, name)) {
+                return Some(image);
+            }
             // Our bundled high-resolution menu art wins over the low-res BMPs in an installed UI.POD.
             let mut image = bundled_ui_image(name).or_else(|| ui_art::ui_image(v, name));
             // Prefer custom POD strips, with built-in art for the extra window controls.
@@ -1235,7 +1255,7 @@ impl Game {
                 );
             }
         }
-        if mud.request_post {
+        if mud.request_post && mud.status != "POSTING…" {
             if base.is_empty() {
                 mud.request_post = false;
                 mud.toast = Some("Saved on this PC — set a Mudroom server to share.".into());
@@ -1256,7 +1276,12 @@ impl Game {
                     _ => String::new(),
                 };
                 let temp_id = if temp_id.is_empty() {
-                    mud.events.iter().find(|e| e.local).map(|e| e.id.clone()).unwrap_or_default()
+                    mud.draft
+                        .edit_id
+                        .clone()
+                        .filter(|id| mud.event(id).is_some())
+                        .or_else(|| mud.events.iter().find(|e| e.local).map(|e| e.id.clone()))
+                        .unwrap_or_default()
                 } else {
                     temp_id
                 };

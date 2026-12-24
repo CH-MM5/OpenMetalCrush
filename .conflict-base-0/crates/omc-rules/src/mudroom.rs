@@ -299,6 +299,51 @@ pub fn fmt_time(ms: u32) -> String {
     format!("{m:02}:{s:02}.{cs:02}")
 }
 
+/// The poster's lineup grid on its 228 x 310 sheet: the lineup is a mostly-picture tile wall under the hero photo.
+/// Each cell is `[x, y, w, h]`; cells fill rows greedily and partial last rows are centred. `slots` counts the
+/// presenter too, so the grid has `slots - 1` racer pictures.
+pub const LINEUP_X: f32 = 12.0;
+pub const LINEUP_Y: f32 = 196.0;
+pub const LINEUP_W: f32 = 203.0;
+pub const LINEUP_H: f32 = 106.0;
+pub const LINEUP_GAP: f32 = 4.0;
+
+/// The lineup picture cells for an event with `slots` (2..=8) trucks, in sheet coordinates.
+pub fn lineup_cells(slots: u8) -> Vec<[f32; 4]> {
+    let n = slots.clamp(2, 8) as usize - 1;
+    let (cols, rows) = match n {
+        1 => (1, 1),
+        2 => (2, 1),
+        3 => (3, 1),
+        4 => (2, 2),
+        5 | 6 => (3, 2),
+        _ => (4, 2),
+    };
+    let w = (LINEUP_W - LINEUP_GAP * (cols as f32 - 1.0)) / cols as f32;
+    let h = (LINEUP_H - LINEUP_GAP * (rows as f32 - 1.0)) / rows as f32;
+    (0..n)
+        .map(|i| {
+            let row = i / cols;
+            let col = i % cols;
+            let in_row = (n - row * cols).min(cols);
+            let row_w = in_row as f32 * w + (in_row as f32 - 1.0) * LINEUP_GAP;
+            let offset = (LINEUP_W - row_w) / 2.0;
+            [LINEUP_X + offset + col as f32 * (w + LINEUP_GAP), LINEUP_Y + row as f32 * (h + LINEUP_GAP), w, h]
+        })
+        .collect()
+}
+
+/// The paper caption strip at the bottom of a lineup picture cell (name and split sit on it); the picture fills the
+/// rest, so even the 4th-row slots stay real thumbnails instead of tiny icons.
+pub fn lineup_footer_h(cell_h: f32) -> f32 {
+    if cell_h >= 80.0 { 17.0 } else { 15.0 }
+}
+
+/// The picture area of a lineup cell (the full cell less its caption strip).
+pub fn lineup_picture(cell: [f32; 4]) -> [f32; 4] {
+    [cell[0], cell[1], cell[2], cell[3] - lineup_footer_h(cell[3])]
+}
+
 /// A racer's split from the best time: `+0.00` for the fastest, `+1.25` slower, `NO TIME` for no finish.
 pub fn split_text(racer_best_ms: u32, best_ms: u32) -> String {
     if racer_best_ms == 0 || best_ms == 0 {
@@ -663,6 +708,17 @@ impl MudroomDraft {
     }
 }
 
+/// One candidate poster screenshot captured from a finished Mudroom race, chosen on the zoomed poster screen.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct MudroomPhotoChoice {
+    /// The poster camera index (0 RIGHT, 1 COCKPIT, 2 RACE CAM).
+    pub camera: u8,
+    /// The moment in the replay, milliseconds.
+    pub time_ms: u32,
+    /// The 4:3 PNG data URL.
+    pub image: String,
+}
+
 /// What the app should do after a race that a Mudroom flow started.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -746,6 +802,12 @@ pub struct MudroomData {
     /// A player-identification request is already in flight (runtime).
     #[serde(skip)]
     pub connecting: bool,
+    /// Screenshots captured from the race just finished, offered on the big poster's photo editor (runtime).
+    #[serde(skip)]
+    pub photo_choices: Vec<MudroomPhotoChoice>,
+    /// The big poster is showing the screenshot picker instead of its usual right-hand panel (runtime).
+    #[serde(skip)]
+    pub photo_editing: bool,
 }
 
 impl Default for MudroomData {
@@ -767,6 +829,8 @@ impl Default for MudroomData {
             request_post: false,
             request_attempt: None,
             connecting: false,
+            photo_choices: Vec::new(),
+            photo_editing: false,
         }
     }
 }
@@ -975,6 +1039,37 @@ impl MudroomData {
         self.events.insert(0, ev);
         self.open = MudroomOpen::Posted { id: id.clone() };
         Some(id)
+    }
+
+    /// Chooses one of the race's captured screenshots on the big poster screen (`view` is the current open screen):
+    /// a draft's photo, or the player's racer row on an event (also the event hero and camera when they host it).
+    pub fn choose_photo(&mut self, camera: u8, image: String) {
+        let cam = camera.min(2);
+        match self.open.clone() {
+            MudroomOpen::Make => {
+                self.draft.cam = cam;
+                self.set_photo("", Some(image));
+            }
+            MudroomOpen::Detail { id } => {
+                let pid = self.player_id.clone();
+                if let Some(ev) = self.event_mut(&id) {
+                    if ev.host_id == pid {
+                        ev.photo.cam = cam;
+                    }
+                }
+                self.set_photo(&id, Some(image));
+            }
+            MudroomOpen::Posted { id } => {
+                let pid = self.player_id.clone();
+                if let Some(ev) = self.event_mut(&id) {
+                    if ev.host_id == pid {
+                        ev.photo.cam = cam;
+                    }
+                }
+                self.set_photo(&id, Some(image));
+            }
+            MudroomOpen::Wall => {}
+        }
     }
 
     /// Records a finished draft run (Flow B or RACE AGAIN) in the draft; returns the toast line.

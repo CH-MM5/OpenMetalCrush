@@ -267,7 +267,10 @@
   the main wall flyers are the only smaller poster view. After a Mudroom race, twelve 4:3 screenshots are captured
   silently from the whole camera view (the three poster cameras, or only the presenter's camera when locked) and
   chosen on that big poster screen's photo panel in the menus; no screen-capture editing happens in the in-game
-  replay or over race music, and every screenshot and poster slot stays 4:3 / aspect-preserved (480 x 360). The classic Main bar uses the high-resolution
+  replay or over race music, and every screenshot and poster slot stays 4:3 / aspect-preserved (480 x 360). A timed
+  draft (set by racing) auto-saves to the wall and server by default: there is no **Post Event** button, racing is
+  the host's primary action (`SET A TIME`, then `RACE AGAIN`), later edits/photo choices update the same saved event
+  (keeping its lineup), and leaving the editor auto-saves. The classic Main bar uses the high-resolution
   generic blank keys (`GCLASBTN`, `GNAVBTN`, `GOVALBTN` PNGs from `mudroom-art/buttons/masters`) with crisp drawn labels
   (including GO) and sits at the same place on every screen, Mudroom included.
 
