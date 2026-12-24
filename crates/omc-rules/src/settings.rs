@@ -566,6 +566,9 @@ pub struct Settings {
     pub system_font: bool,
     /// Open Driver Check-in at launch instead of the Start screen. Off by default (Options, Advanced, OMTM2).
     pub skip_start_screen: bool,
+    /// Enter full screen when a race starts and return to a window after it, unless the menus were already full screen
+    /// (Options, Display; off by default).
+    pub auto_fullscreen: bool,
     /// OMC only (user, 2026-12-03; not in OpenMTM2): the race HUD's text size, percent (`options_lists::hud_text_scale`):
     /// the timing board, the gauges' figures, the drive mode and the loading board. The version mark keeps its size.
     pub hud_text_size: u32,
@@ -854,6 +857,7 @@ impl Default for Settings {
             name_transparency: 0.5,
             system_font: true,
             skip_start_screen: false,
+            auto_fullscreen: false,
             hud_text_size: 100,
             solo_chat: true,
             caption_bar: false,
@@ -2049,6 +2053,10 @@ mod tests {
         assert!(!old.skip_start_screen);
         assert!(load(json!({ "skipStartScreen": true })).skip_start_screen);
         assert!(Settings::from_json(&Settings { skip_start_screen: true, ..Default::default() }.to_json()).skip_start_screen);
+        assert!(!d.auto_fullscreen, "off by default");
+        assert!(!old.auto_fullscreen, "older saves leave it off");
+        assert!(load(json!({ "autoFullscreen": true })).auto_fullscreen);
+        assert!(Settings::from_json(&Settings { auto_fullscreen: true, ..Default::default() }.to_json()).auto_fullscreen);
     }
 
     #[test]
@@ -2098,7 +2106,7 @@ mod tests {
     #[test]
     fn the_json_keys_are_openmtm2s() {
         let v = Settings::default().to_value();
-        for key in ["aiYeeHaw", "cp4SubstepsOffline", "zModeZoom", "cockpit3d", "mtm1NoOverlap", "looseWheelsRepairS", "hdWeather", "fpsLimitValue", "replayFreeLook", "skipStartScreen", "omcMounts"] {
+        for key in ["aiYeeHaw", "cp4SubstepsOffline", "zModeZoom", "cockpit3d", "mtm1NoOverlap", "looseWheelsRepairS", "hdWeather", "fpsLimitValue", "replayFreeLook", "skipStartScreen", "autoFullscreen", "omcMounts"] {
             assert!(v.get(key).is_some(), "{key}");
         }
         assert_eq!(v["net"]["chatFadeS"], 8);
