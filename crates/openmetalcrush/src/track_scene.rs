@@ -1691,13 +1691,14 @@ pub fn adapt_with_pbr(r: &RenderData, look: Look, sky_shown: bool, reflections: 
         }
     }
     scene.textures = TextureSet { arrays: p.arrays, cp4_mips: p.cp4_mips.into_iter().collect(), clamp_v: p.backdrop_arrays.into_iter().collect() };
-    let truck_lamps = r.trucks.iter().map(rule_lamps).collect();
+    let truck_beacons: Vec<_> = r.trucks.iter().map(|t| beacon_lamps(r, t)).collect();
+    let truck_lamps = r.trucks.iter().zip(&truck_beacons).map(|(t, b)| rule_lamps_with_beacons(t, b)).collect();
     let truck_glows = r.trucks.iter().map(|t| evo_glow_groups(t).into_iter().map(|(_, lamp, passes)| (lamp, passes)).collect()).collect();
     let looks = RaceLooks {
         cockpit_layouts: r.cockpits.iter().map(|c| c.layout.clone()).collect(),
         truck_cockpits: r.trucks.iter().map(|t| t.cockpit).collect(),
         truck_lamps,
-        truck_beacons: r.trucks.iter().map(|t| beacon_lamps(r, t)).collect(),
+        truck_beacons,
         truck_glows,
         drag_tree: scene.drag_tree,
         drag_tree_colours: r.drag_tree_colours.clone().unwrap_or_default(),
@@ -1838,13 +1839,13 @@ fn beacon_colour(rgba: &[u8]) -> Option<[f64; 3]> {
     (peak > 0.0).then(|| rgb.map(|c| c / peak))
 }
 
-/// Only the named truck's existing rotating/blinking lamps emit beacon light. The TRK controls
+/// Explicit type-4 beacons and the named retail truck's animated auxiliary lamps emit beacon light. The TRK controls
 /// placement, switches, timing and rotation; no fixed red/blue sequence is superimposed.
 fn beacon_lamps(r: &RenderData, t: &TruckRender) -> Vec<crate::race_looks::BeaconLamp> {
     let name: String = t.name.chars().filter(|c| c.is_ascii_alphanumeric()).flat_map(char::to_lowercase).collect();
-    if !name.contains("monsterpatrol") { return Vec::new(); }
+    let patrol = name.contains("monsterpatrol");
     t.lights.iter().enumerate().filter_map(|(i, l)| {
-        if matches!(l.kind, 1 | 5) || !(l.spin.abs() > 1e-6 || (l.ms_on > 0.0 && l.ms_off > 0.0)) {
+        if (!patrol && l.kind != 4) || matches!(l.kind, 0 | 1 | 3 | 5) || !(l.spin.abs() > 1e-6 || (l.ms_on > 0.0 && l.ms_off > 0.0)) {
             return None;
         }
         let colour_from_name = |name: &str| {
@@ -1904,12 +1905,24 @@ fn filtered_headlight_pixels(pixels: &[u8], channel: usize) -> Vec<u8> {
     out
 }
 
+fn dedicated_lamp_art(source: &str) -> bool {
+    !source.is_empty() && !["HEADLITE.RAW", "BRAKLITE.RAW", "BRLITE.RAW"].iter().any(|name| source.eq_ignore_ascii_case(name))
+}
+
 /// A truck's TRK lamps as the rules read them.
 fn rule_lamps(t: &TruckRender) -> Vec<omc_rules::truck_lights::Lamp> {
     t.lights
         .iter()
-        .map(|l| omc_rules::truck_lights::Lamp { kind: l.kind, pos: l.pos, heading: l.heading, pitch: l.pitch, spin: l.spin, ms_on: l.ms_on, ms_off: l.ms_off, cone_length: l.cone_length, cone_base: l.cone_base, cone_rim: l.cone_rim, radius: l.radius, beam_tone: headlight_beam_tone(l) })
+        .map(|l| omc_rules::truck_lights::Lamp { kind: l.kind, pos: l.pos, heading: l.heading, pitch: l.pitch, spin: l.spin, ms_on: l.ms_on, ms_off: l.ms_off, cone_length: l.cone_length, cone_base: l.cone_base, cone_rim: l.cone_rim, radius: l.radius, beam_tone: headlight_beam_tone(l), beacon_tone: None })
         .collect()
+}
+
+fn rule_lamps_with_beacons(t: &TruckRender, beacons: &[crate::race_looks::BeaconLamp]) -> Vec<omc_rules::truck_lights::Lamp> {
+    let mut lamps = rule_lamps(t);
+    for b in beacons {
+        if let Some(l) = lamps.get_mut(b.lamp) { l.beacon_tone = Some(b.colour); }
+    }
+    lamps
 }
 
 /// A 4x4 Evolution truck's lens groups that glow (truck-object.js `createEvoLampGlow`, game/truck-lights.js
@@ -2037,14 +2050,14 @@ fn truck_model(p: &mut Packer<'_>, r: &RenderData, t: &TruckRender, look: Look) 
         bar: ribbon(p, s.bar_texture, &s.bar_texture_name),
         shock: ribbon(p, s.shock_texture, &s.shock_texture_name),
     });
-    // The lamps as the base look draws them (truck-object.js `createLamps`): a lens where the lamp has its bitmap and a
-    // radius, a beam where it has a cone (the base look's needs its fuzz too).
+    // Stock flare sprites carry no glass outline. Use the optical glow for those, and otherwise
+    // keep the original lamp bitmap, including its own falloff.
     let lamps = t
         .lights
         .iter()
         .map(|l| TruckLamp {
             main_headlight: l.kind == 0,
-            lens: l.source_texture.and_then(|id| p.texture(r, id)),
+            lens: l.source_texture.filter(|_| dedicated_lamp_art(&l.source)).and_then(|id| p.texture(r, id)),
             radius: l.radius as f32,
             beam: (l.cone_length > 0.0).then(|| Beam { length: l.cone_length as f32, base: l.cone_base as f32, rim: l.cone_rim as f32, fuzz: l.cone_texture_id.and_then(|id| {
                 if let Some(channel) = coloured_beam_channel(l).filter(|_| l.kind == 0) {
@@ -2118,7 +2131,15 @@ mod tests {
     use openphotex::model::bin::BinMaterial;
 
     #[test]
-    fn monster_patrol_only_uses_animated_original_lens_colours() {
+    fn only_dedicated_lamp_art_supplies_a_bitmap() {
+        for name in ["", "HEADLITE.RAW", "braklite.raw", "BrLite.RAW"] {
+            assert!(!dedicated_lamp_art(name));
+        }
+        assert!(dedicated_lamp_art("CUSTOM.RAW"));
+    }
+
+    #[test]
+    fn animated_beacons_use_the_original_lens_colours() {
         use omc_assets::render_data::{ArtSource, Texture, TruckLight};
         let r = RenderData { textures: vec![Texture { name: "RED.RAW".into(), width: 2, height: 1, rgba: vec![255, 0, 0, 255, 255, 255, 255, 0], source: ArtSource::Generated, has_alpha: true }], ..Default::default() };
         let mut truck = TruckRender {
@@ -2138,7 +2159,12 @@ mod tests {
         assert_eq!(beacon_colour(&[255, 255, 255, 255]), Some([1.0; 3]));
         assert!(beacon_colour(&[255, 255, 255, 0]).is_none());
         truck.name = "Another Truck".into();
-        assert!(beacon_lamps(&r, &truck).is_empty());
+        let other = beacon_lamps(&r, &truck);
+        assert_eq!(other.len(), 1, "explicit type-4 beacon also works on other trucks");
+        assert_eq!(other[0].lamp, 1);
+        let rules = rule_lamps_with_beacons(&truck, &other);
+        assert_eq!(rules[1].beacon_tone, Some([0.0, 0.0, 1.0]));
+        assert_eq!(rules[0].beacon_tone, None);
     }
 
     #[test]
@@ -2231,14 +2257,14 @@ mod tests {
         for (colour, count) in [([1.0, 0.0, 0.0], 4), ([0.0, 0.0, 1.0], 2), ([1.0; 3], 1)] {
             assert_eq!(b.iter().filter(|l| l.colour == colour).count(), count);
         }
-        let lamps = rule_lamps(&truck);
+        let lamps = rule_lamps_with_beacons(&truck, &b);
         let pose = omc_render::TruckPose { pos: [0.0; 3], matrix: [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0], axles: [(0.0, 0.0); 2], steer: 0.0, rear_steer: 0.0, tire_angles: [0.0; 4], scale: 1.0 };
         let lit = LampState { lamps: 2, night: true, ..Default::default() };
         for clock in [0.0, 250.0, 500.0, 750.0] {
             let pools = beacon_pools(&pose, &lamps, &b, &lit, &[], 0.0, clock);
-            assert_eq!(pools.len(), 3, "all colours represented at {clock}");
-            assert_eq!(pools.iter().filter(|p| p.colour == [1.0, 0.0, 0.0]).count(), 1);
-            assert_eq!(pools.iter().filter(|p| p.colour == [0.0, 0.0, 1.0]).count(), 1);
+            assert_eq!(pools.len(), 7, "all individual emitters represented at {clock}");
+            assert_eq!(pools.iter().filter(|p| p.colour == [1.0, 0.0, 0.0]).count(), 4);
+            assert_eq!(pools.iter().filter(|p| p.colour == [0.0, 0.0, 1.0]).count(), 2);
             assert_eq!(pools.iter().filter(|p| p.colour == [1.0; 3]).count(), 1);
             assert!((pools.iter().map(|p| f64::from(p.intensity)).sum::<f64>() - POOL_STRENGTH * 0.5).abs() < 1e-6);
             let red = pools.iter().find(|p| p.colour == [1.0, 0.0, 0.0]).unwrap();

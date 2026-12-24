@@ -66,6 +66,7 @@ pub(crate) fn pools(frame: &LightsFrame) -> impl Iterator<Item = PoolLight> + '_
         vehicle: false,
         roof_only: false,
         cabin_blocked: false,
+        beacon_up: [0.0; 3],
         position: scene(p.position).to_array(),
         target: scene(p.target).to_array(),
         angle: p.angle as f32,

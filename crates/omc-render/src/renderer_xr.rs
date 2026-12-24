@@ -536,6 +536,7 @@ impl Renderer {
             pool_at: pool_u.0,
             pool_way: pool_u.1,
             pool_cone: pool_u.2,
+            pool_beacon_up: beacon_up_uniform(&pools),
             pool_colour: pool_u.3,
             pools: pool_u.4,
             gantry_face: gantry.faces,
@@ -883,14 +884,9 @@ impl Renderer {
                         }
                     }
                     let Some(lens) = l.lens.filter(|_| lamp.radius > 0.0) else { continue };
-                    let (kind, half, array, layer) = match (lamp.lens, l.rich) {
-                        (Some(tex), false) => (crate::glow::LensKind::Base, lamp.radius, tex.array as usize + 1, tex.layer),
-                        (Some(tex), true) => (crate::glow::LensKind::Bitmap, lamp.radius, tex.array as usize + 1, tex.layer),
-                        (None, true) => (crate::glow::LensKind::Soft(l.tone), lamp.radius * 1.3, 0, 0),
-                        (None, false) => continue,
-                    };
-                    let quad = crate::glow::lens_decal(body, scene_local(lens.at), scene_local(lens.aim), half, lens.strength, layer, kind, lens.mirror);
-                    crate::glow::push_run(&mut lens_runs, &mut lens_verts, array, &quad);
+                    crate::glow::append_vehicle_lens(&mut lens_runs, &mut lens_verts, body,
+                        scene_local(lens.at), scene_local(lens.aim), eye, right, up_axis, lamp,
+                        lens.strength, l.tone, l.beacon, lens.mirror, l.rich);
                 }
                 for g in &gantry.glows {
                     let quad = crate::glow::lens_quad(Vec3::from(g.centre), g.half, right, up_axis, g.glow, 0, crate::glow::LensKind::Soft(g.tone));

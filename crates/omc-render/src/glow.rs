@@ -2,12 +2,9 @@
 //! `lensTexture`) and `src/render/light-beam.js` (`beamGeometry`, `beamMaterial`, and with "Truck lamps" `shaftGeometry`,
 //! `shaftMaterial`, `aimShaft`): the frame's lenses and beams as world-space triangles, drawn by `shaders/glow.wgsl`
 //! added to the picture. Which lamp is lit, how bright and where it aims are the app's (`omc_rules::truck_lights`); this
-//! only draws them. OMC departs from OpenMTM2's camera-facing lens sprites: a truck's lens is the game's flat bitmap
-//! decal on its body, aimed by the lamp and mirrored for lamps on the body's right (`x > 0`), so it rolls and tips with
-//! the truck (MONSTER_EXE_ANALYSIS.md 11b, `lens_decal`, `decal_axes`). With ray-traced lamp shadows (an OpenMetalCrush
-//! desktop addition, docs/RAY_TRACING.md) a beam is its lamp's light in the air instead (`lamp_shaft`, `lamp_strength`,
-//! lamps.wgsl), and "Truck lamps"' lenses are drawn as that light shows them (`lamp_glare`), as decals on the body too.
-//! The start gantry's glows stay camera-facing.
+//! only draws them. To keep asymmetric lamp art aligned as the truck rolls, each view projects the body's up axis
+//! onto the lens and mirrors right-side art. The lens keeps the same profile when ray-traced lamp shadows change.
+//! Beams keep their own world-space geometry.
 
 use crate::scene::Beam;
 use bytemuck::{Pod, Zeroable};
@@ -48,30 +45,25 @@ pub(crate) fn push_run(runs: &mut Vec<GlowRun>, out: &mut Vec<GlowVertex>, array
     }
 }
 
-/// How a lens is drawn (glow.wgsl `kind`): the base look's, its bitmap at an opacity; with "Truck lamps" its bitmap
-/// glowing past white, or for a lamp without one a soft round glow in its tone (truck-object.js `lensTexture`). With
-/// ray-traced lamp shadows besides (`lamp_glare`): a lamp with a beam its lit glass and glare in its tone (`Glare`), any
-/// other its bitmap's shape in its tone (`Toned`).
+/// Shader tags are shared with the beam and track-light passes in glow.wgsl.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) enum LensKind {
     Base,
     Soft([f32; 3]),
-    Bitmap,
-    Glare([f32; 3]),
     Toned([f32; 3]),
+    Beacon([f32; 3]),
 }
 
 /// A lens quad `half * 2` across in its own plane (`right`, `up` its axes in the scene) at `centre`, its bitmap at
 /// `strength` (the base look's opacity, "Truck lamps"' glow). Its bitmap's first row is at the top of the quad, so a
-/// decal on the body stands the right way up as the truck does (v = 0 is a texture's first row in WebGPU).
+/// rolled lamp stays upright relative to the truck (v = 0 is a texture's first row in WebGPU).
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn lens_quad(centre: Vec3, half: f32, right: Vec3, up: Vec3, strength: f32, layer: u32, kind: LensKind) -> [GlowVertex; 6] {
     let (kind, tone) = match kind {
         LensKind::Base => (0, [0.0, 1.0, 0.0]),
         LensKind::Soft(tone) => (2, tone),
-        LensKind::Bitmap => (3, [0.0, 1.0, 0.0]),
-        LensKind::Glare(tone) => (6, tone),
         LensKind::Toned(tone) => (7, tone),
+        LensKind::Beacon(tone) => (8, tone),
     };
     let corner = |sx: f32, sy: f32, uv: [f32; 2]| GlowVertex {
         pos: (centre + right * (sx * half) + up * (sy * half)).to_array(),
@@ -86,36 +78,62 @@ pub(crate) fn lens_quad(centre: Vec3, half: f32, right: Vec3, up: Vec3, strength
     [a, b, c, a, c, d]
 }
 
-/// How far a lens decal stands off its body along the lamp's aim, feet: a hair, to keep it off the panel's own depth
-/// without floating off the body as OpenMTM2's sprite pulled toward the eye did.
-const LENS_LIFT_FT: f32 = 0.03;
-
-/// A lens decal's axes in its body's scene frame (MONSTER_EXE_ANALYSIS.md 11b: rotated by its heading, mirrored for
-/// lamps with `x > 0`): `body_up` is the body's up axis, `aim` the lamp's aim (scene axes), `mirror` flips the quad left
-/// to right for a lamp on the body's right. The quad faces along `aim`; its right is the viewer's right seen from its
-/// front (`body_up x aim`), its up perpendicular in the lamp's vertical plane. None for a vertical or zero aim.
-pub(crate) fn decal_axes(body_up: Vec3, aim: Vec3, mirror: bool) -> Option<(Vec3, Vec3)> {
-    let n = aim.normalize_or_zero();
-    let right = body_up.cross(n);
-    let r = right.normalize_or_zero();
-    if r == Vec3::ZERO {
-        return None;
-    }
-    let up = n.cross(r);
-    Some((if mirror { -r } else { r }, up))
-}
-
-/// A lamp's lens as the game draws it: a flat bitmap decal on its body (MONSTER_EXE_ANALYSIS.md 11b), not a
-/// camera-facing sprite. `at` is the lamp's place in the body's scene frame, `aim` its aim there, `mirror` true for a
-/// lamp with body x > 0. It turns with the body's matrix, stands off the panel along its aim by `LENS_LIFT_FT`, and is
-/// laid out by `lens_quad`.
+/// Draw the lens once per view. TRK anchors are body-local. Only optical light
+/// faces the observer, and the offset along the sightline preserves its projection.
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn lens_decal(body: &Mat4, at: Vec3, aim: Vec3, half: f32, strength: f32, layer: u32, kind: LensKind, mirror: bool) -> [GlowVertex; 6] {
-    let local_aim = aim.normalize_or(Vec3::NEG_Z);
-    let (r, u) = decal_axes(Vec3::Y, local_aim, mirror).unwrap_or((Vec3::X, Vec3::Y));
-    let normal = body.transform_vector3(local_aim).normalize_or(Vec3::NEG_Z);
-    let centre = body.transform_point3(at) + normal * LENS_LIFT_FT;
-    lens_quad(centre, half, body.transform_vector3(r), body.transform_vector3(u), strength, layer, kind)
+pub(crate) fn append_vehicle_lens(
+    runs: &mut Vec<GlowRun>, verts: &mut Vec<GlowVertex>, body: &Mat4, at: Vec3, aim: Vec3,
+    eye: Vec3, right: Vec3, up: Vec3, lamp: &crate::scene::TruckLamp,
+    strength: f32, tone: [f32; 3], beacon: Option<bool>, mirror: bool, rich: bool,
+) {
+    let world = body.transform_point3(at);
+    let delta = eye - world;
+    let distance = delta.length();
+    // The model stores full-size radii. View axes are unit vectors, so carry the body's uniform scale explicitly.
+    let radius = lamp.radius * body.x_axis.truncate().length();
+    if distance <= 1e-5 || strength <= 0.0 || radius <= 0.0 { return; }
+    let toward = delta / distance;
+    let mut axes = (right, up);
+    let mut sweep = Vec3::ZERO;
+    let mut texture = None;
+    let (kind, glow, size, clearance) = if let Some(rotating) = beacon {
+        let local = body.inverse().transform_point3(eye) - at;
+        let flash = omc_rules::truck_lights::beacon_flash(
+            aim.to_array().map(f64::from), local.to_array().map(f64::from), rotating);
+        if rotating {
+            // Project the reflector onto the dome seen by this eye. Keep its
+            // optical centre within one quarter of the authored radius.
+            let horizontal = Vec3::new(aim.x, 0.0, aim.z);
+            let axis = body.transform_vector3(horizontal).normalize_or_zero();
+            sweep = (axis - toward * axis.dot(toward)) * 0.25;
+        }
+        (LensKind::Beacon(tone), strength * flash as f32, 1.25, 0.5)
+    } else {
+        let facing = body.transform_vector3(aim).normalize_or_zero().dot(toward);
+        if facing <= 0.0 { return; }
+        let level = strength.min(if rich { 3.5 } else { 1.0 });
+        if let Some(tex) = lamp.lens {
+            // The bitmap already contains the glow. Roll it with the truck and
+            // foreshorten the width without exposing an edge-on sheet of light.
+            let vertical = body.transform_vector3(Vec3::Y);
+            let roll = glam::Vec2::new(vertical.dot(right), vertical.dot(up)).normalize_or(glam::Vec2::Y);
+            let horizontal = right * roll.y - up * roll.x;
+            let width = 0.5 + 0.5 * facing;
+            axes = (horizontal * if mirror { -width } else { width }, right * roll.x + up * roll.y);
+            texture = Some(tex);
+            let art = if rich { LensKind::Toned(tone) } else { LensKind::Base };
+            (art, level * facing, 1.0, 0.18)
+        } else {
+            (LensKind::Soft(tone), level * 0.78 * facing.sqrt(), 1.05, 0.18)
+        }
+    };
+    if glow <= 0.0 { return; }
+    let pull = (radius * clearance).min(distance * 0.25);
+    let half = radius * size * (1.0 - pull / distance);
+    let (array, layer) = texture.map_or((0, 0), |tex| (tex.array as usize + 1, tex.layer));
+    let centre = world + toward * pull + sweep * (half / size);
+    let halo = lens_quad(centre, half, axes.0, axes.1, glow, layer, kind);
+    push_run(runs, verts, array, &halo);
 }
 
 /// A beam (`beamGeometry`): an open cone of 24 sides from `at` along `dir` (both in the body's scene frame), placed by
@@ -231,53 +249,6 @@ pub(crate) fn lamp_shaft(body: &Mat4, at: Vec3, dir: Vec3, beam: &Beam, eye: Vec
     let (lens, slope) = lamp_lens(beam);
     let reach = beam.length.max(1e-3) * AIR_REACH;
     shaft(body, at, dir, &Beam { length: reach, base: lens, rim: lens + reach * slope, fuzz: None }, eye, light)
-}
-
-/// With ray-traced lamp shadows, "Truck lamps"' lens of a lamp with a beam is drawn as its light shows it (glow.wgsl
-/// kind 6, `lamp_glare`): its lit glass, a disc within the lens its light leaves by (`lamp_lens`), and a glare about
-/// it, gone by the edge of a quad this many lenses out each way.
-pub(crate) const GLARE_SPAN: f32 = 3.0;
-/// Its glass's strength as a share of OpenMTM2's lens's glow: the glass fills much more of its quad than the lens's
-/// bitmap does, so as bright it would throw several times the light into the lens's glow (lens.rs) and wash out the
-/// picture about it.
-const GLARE_GLASS: f32 = 0.35;
-/// How much brighter its glass and glare are seen straight down its light than from beside its beam: they follow its
-/// light toward the eye (lamps.wgsl `lamp_profile`), on top of the lens's own fade as the lamp turns from the eye
-/// (truck_lights.rs `rich_lens`).
-const GLARE_IN_BEAM: f32 = 1.0;
-/// A lamp's glass and glare as drawn (`lamp_glare`): half its side (scene feet) and its strength against white.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub(crate) struct Glare {
-    pub half: f32,
-    pub strength: f32,
-}
-
-/// A lamp's light across its beam (lamps.wgsl `lamp_profile`): `u2` the square of the way's share of the widest way its
-/// light goes (`LAMP_OUTER` times its drawn cone's).
-fn lamp_profile(u2: f32) -> f32 {
-    const FLOOR: f32 = 0.034047455;
-    const BELL: f32 = 3.38;
-    ((-BELL * u2).exp() - FLOOR).max(0.0) / (1.0 - FLOOR)
-}
-
-/// A lamp's glass and glare (glow.wgsl kind 6), with ray-traced lamp shadows: at the lamp's place on the body `at`
-/// (scene), its glow `glow`, its aim `aim` (scene; none where its beam is not drawn this frame) and the eye `eye`.
-/// Sized by the lens its light leaves by (`lamp_lens`), `GLARE_GLASS` of its glow and stronger as the eye comes into
-/// its light (`GLARE_IN_BEAM`). It is a flat decal at the lamp (`lens_decal`), like every other truck lens.
-pub(crate) fn lamp_glare(beam: &Beam, at: Vec3, glow: f32, aim: Option<Vec3>, eye: Vec3) -> Glare {
-    let (lens, slope) = lamp_lens(beam);
-    let toward = eye - at;
-    let way = toward.normalize_or_zero();
-    // The way to the eye against the lamp's aim, as a share of the widest way its light goes (lamps.wgsl's `u2`).
-    let seen = aim.map_or(0.0, |a| {
-        let c = a.normalize_or_zero().dot(way);
-        if c <= 1e-3 {
-            0.0
-        } else {
-            lamp_profile((1.0 - c * c).max(0.0) / (c * c * slope * slope))
-        }
-    });
-    Glare { half: GLARE_SPAN * lens, strength: glow * GLARE_GLASS * (1.0 + GLARE_IN_BEAM * seen) }
 }
 
 /// A beam as light in the air (light-beam.js `shaftGeometry`, `aimShaft`): its frustum closed at both ends, from `at`
@@ -406,58 +377,119 @@ mod tests {
         assert!((lamp_back(&point) - LAMP_LENS / (LAMP_OUTER * 2.99 / 40.0)).abs() < 1e-3);
     }
 
-    /// With ray-traced lamp shadows a lamp's glass and glare are sized by the lens its light leaves by, stay at the
-    /// lamp's place on its body and are stronger with the eye in its light.
-    #[test]
-    fn a_lamps_glare_is_its_lens_and_brighter_down_its_light() {
-        let beam = Beam { length: 75.0, base: 0.5, rim: 10.0, fuzz: None };
-        let eye = Vec3::new(0.0, 0.0, -40.0);
-        let g = lamp_glare(&beam, Vec3::ZERO, 7.0, Some(Vec3::NEG_Z), eye);
-        // A quad three lenses out each way, sized by the lens its light leaves by.
-        assert!((g.half - 1.5).abs() < 1e-5);
-        // Beside its beam, or with no beam drawn: its share of its glow; straight down its light, more by
-        // `GLARE_IN_BEAM`.
-        let side = 7.0 * GLARE_GLASS;
-        assert!((lamp_glare(&beam, Vec3::ZERO, 7.0, Some(Vec3::X), eye).strength - side).abs() < 1e-5);
-        assert!((lamp_glare(&beam, Vec3::ZERO, 7.0, None, eye).strength - side).abs() < 1e-5);
-        assert!((g.strength - side * (1.0 + GLARE_IN_BEAM)).abs() < 1e-4);
-        // At twice its drawn cone's edge its light is about an eighth of its middle's.
-        let edge = lamp_glare(&beam, Vec3::ZERO, 7.0, Some(Vec3::new(19.0 / 75.0, 0.0, -1.0)), eye).strength / side - 1.0;
-        assert!(edge > 0.1 * GLARE_IN_BEAM && edge < 0.15 * GLARE_IN_BEAM, "{edge}");
-        // A cone from a point still has a lens.
-        let point = Beam { length: 40.0, base: 0.0, rim: 3.0, fuzz: None };
-        let far = lamp_glare(&point, Vec3::ZERO, 1.0, None, Vec3::new(0.0, 0.0, -100.0));
-        assert!((far.half - GLARE_SPAN * LAMP_LENS).abs() < 1e-4);
+    fn draw_lamp(art: bool, eye: Vec3, beacon: Option<bool>, strength: f32) -> Vec<GlowVertex> {
+        let lamp = crate::scene::TruckLamp {
+            lens: art.then_some(TextureRef { array: 1, layer: 2 }),
+            main_headlight: true, radius: 1.0, beam: None,
+        };
+        let mut verts = Vec::new();
+        let right = Vec3::Y.cross(eye).normalize_or_zero();
+        append_vehicle_lens(&mut Vec::new(), &mut verts, &Mat4::IDENTITY,
+            Vec3::ZERO, Vec3::Z, eye, right, Vec3::Y, &lamp,
+            strength, [1.0, 0.1, 0.1], beacon, false, true);
+        verts
     }
 
     #[test]
-    fn a_lens_decal_lies_on_its_body_mirrored_on_the_right_and_turns_with_the_truck() {
-        // A front lamp (scene aim -Z): its quad faces the front, its right the viewer's right there (-X).
-        let q = lens_decal(&Mat4::IDENTITY, Vec3::new(0.0, 5.0, 0.0), Vec3::NEG_Z, 1.0, 0.5, 3, LensKind::Bitmap, false);
-        assert!((q[0].pos[0] - 1.0).abs() < 1e-5 && (q[0].pos[1] - 4.0).abs() < 1e-5 && (q[0].pos[2] + LENS_LIFT_FT).abs() < 1e-5);
-        // Its bitmap is upright: the top corners sample the bitmap's first row (v = 0), the bottom its last (v = 1).
-        assert_eq!((q[0].uv, q[2].uv), ([0.0, 1.0], [1.0, 0.0]));
-        // Mirrored for x > 0: the right-hand lamp's quad is flipped left to right.
-        let m = lens_decal(&Mat4::IDENTITY, Vec3::new(0.0, 5.0, 0.0), Vec3::NEG_Z, 1.0, 0.5, 3, LensKind::Bitmap, true);
-        assert!((m[0].pos[0] + q[0].pos[0]).abs() < 1e-5 && (m[0].pos[1] - q[0].pos[1]).abs() < 1e-5, "mirrored right");
-        assert_eq!((q[0].kind, q[0].layer, q[0].strength), (3, 3, 0.5));
-        // Left and right tail lamps angled outward mirror each other: the left unmirrored, the right (x > 0) mirrored.
-        let h = 0.26f32;
-        let (lr, lu) = decal_axes(Vec3::Y, Vec3::new(-h.sin(), 0.0, -h.cos()), false).unwrap();
-        let (rr, ru) = decal_axes(Vec3::Y, Vec3::new(h.sin(), 0.0, -h.cos()), true).unwrap();
-        assert!((lr.x + rr.x).abs() < 1e-5 && (lr.y - rr.y).abs() < 1e-5 && (lr.z - rr.z).abs() < 1e-5, "mirrored right axis: {lr} {rr}");
-        assert!((lu - ru).length() < 1e-5);
-        // A body rolled and yawed carries the decal with it: its face is the body's turned aim.
-        let body = Mat4::from_rotation_translation(Quat::from_euler(glam::EulerRot::YXZ, 0.7, 0.0, 1.1), Vec3::new(10.0, 2.0, -4.0));
-        let aim = Vec3::new(0.2, -0.1, -0.97).normalize();
-        let rq = lens_decal(&body, Vec3::new(0.5, 3.0, 1.0), aim, 0.8, 1.0, 0, LensKind::Base, false);
-        let face = (Vec3::from(rq[1].pos) - Vec3::from(rq[0].pos)).cross(Vec3::from(rq[2].pos) - Vec3::from(rq[0].pos)).normalize();
-        let expect = body.transform_vector3(aim).normalize();
-        assert!((face - expect).length() < 1e-4, "the decal's face turns with the body: {face} vs {expect}");
-        assert_eq!(decal_axes(Vec3::Y, Vec3::Y, false), None, "a vertical aim has no heading");
-        let glare = lens_decal(&Mat4::IDENTITY, Vec3::ZERO, Vec3::NEG_Z, 1.0, 2.0, 0, LensKind::Glare([1.0, 0.92, 0.8]), false);
-        assert!(glare.iter().all(|v| v.kind == 6 && v.normal == [1.0, 0.92, 0.8] && v.strength == 2.0));
-        let toned = lens_decal(&Mat4::IDENTITY, Vec3::ZERO, Vec3::NEG_Z, 1.0, 2.0, 4, LensKind::Toned([1.0, 0.045, 0.02]), false);
-        assert!(toned.iter().all(|v| v.kind == 7 && v.layer == 4));
+    fn stock_flares_only_draw_soft_light_in_front() {
+        for eye in [Vec3::Z, Vec3::new(0.9, 0.0, 0.1)] {
+            let q = draw_lamp(false, eye * 10.0, None, 1.0);
+            assert_eq!(q.len(), 6);
+            assert!(q.iter().all(|v| v.kind == 2 && v.strength > 0.0));
+            let centre = (Vec3::from(q[0].pos) + Vec3::from(q[2].pos)) * 0.5;
+            assert!(centre.cross(eye).length() < 1e-5);
+        }
+        for eye in [Vec3::ZERO, Vec3::X, Vec3::NEG_Z] {
+            assert!(draw_lamp(false, eye, None, 1.0).is_empty());
+        }
+    }
+
+    #[test]
+    fn dedicated_art_is_the_only_glow_and_tracks_the_anchor() {
+        let front = draw_lamp(true, Vec3::Z * 10.0, None, 1.0);
+        let eye = Vec3::new(10.0, 0.0, 1.0);
+        let side = draw_lamp(true, eye, None, 1.0);
+        assert_eq!((front.len(), side.len()), (6, 6));
+        for v in front.iter().chain(&side) {
+            assert_eq!((v.kind, v.layer), (7, 2));
+        }
+        let centre = (Vec3::from(side[0].pos) + Vec3::from(side[2].pos)) * 0.5;
+        assert!(centre.cross(eye).length() < 1e-5);
+        assert!(side[0].strength < front[0].strength);
+        assert!(draw_lamp(true, Vec3::NEG_Z, None, 1.0).is_empty());
+        let brake = draw_lamp(true, Vec3::Z * 10.0, None, 2.25);
+        assert_eq!(brake.len(), 6);
+        assert!(brake[0].strength > front[0].strength);
+    }
+
+    #[test]
+    fn mirrored_art_rolls_with_the_truck_in_base_and_rich_modes() {
+        let lamp = crate::scene::TruckLamp {
+            lens: Some(TextureRef { array: 1, layer: 2 }),
+            main_headlight: false, radius: 1.0, beam: None,
+        };
+        let body = Mat4::from_rotation_z(std::f32::consts::FRAC_PI_2);
+        for rich in [false, true] {
+            for mirror in [false, true] {
+                let (mut runs, mut verts) = (Vec::new(), Vec::new());
+                append_vehicle_lens(&mut runs, &mut verts, &body, Vec3::ZERO, Vec3::Z,
+                    Vec3::Z * 8.0, Vec3::X, Vec3::Y, &lamp, 1.0, [1.0; 3], None, mirror, rich);
+                assert_eq!(runs, [GlowRun { array: 2, first: 0, count: 6 }]);
+                assert_eq!(verts[0].kind, if rich { 7 } else { 0 });
+                let axis = Vec3::from(verts[1].pos) - Vec3::from(verts[0].pos);
+                assert!(axis.x.abs() < 1e-5);
+                assert_eq!(axis.y < 0.0, mirror);
+            }
+        }
+    }
+
+    #[test]
+    fn beacon_sweep_stays_inside_the_dome_and_follows_the_eye() {
+        let offset = |eye: Vec3, rotating| {
+            let quad = draw_lamp(true, eye, Some(rotating), 6.0);
+            let centre = (Vec3::from(quad[0].pos) + Vec3::from(quad[2].pos)) * 0.5;
+            centre.dot(Vec3::Y.cross(eye).normalize())
+        };
+        let eye = Vec3::new(6.0, 0.0, 8.0);
+        let x = offset(eye, true);
+        assert!(x < -0.1 && x > -0.25);
+        assert!((x + offset(Vec3::new(-6.0, 0.0, 8.0), true)).abs() < 1e-5);
+        assert!(offset(eye, false).abs() < 1e-5);
+        assert!(offset(Vec3::Z * 10.0, true).abs() < 1e-5);
+    }
+
+    #[test]
+    fn lens_and_reflector_scale_with_the_truck() {
+        let lamp = crate::scene::TruckLamp {
+            lens: Some(TextureRef { array: 1, layer: 2 }),
+            main_headlight: false, radius: 1.0, beam: None,
+        };
+        let at = Vec3::new(1.0, 4.0, -2.0);
+        let eye = Vec3::new(6.0, 0.0, 8.0);
+        let right = Vec3::Y.cross(eye).normalize();
+        let body = Mat4::from_scale_rotation_translation(Vec3::splat(0.25),
+            Quat::from_euler(glam::EulerRot::YXZ, 0.4, 0.7, -0.2), Vec3::new(20.0, 4.0, -9.0));
+        for beacon in [None, Some(true)] {
+            let full = draw_lamp(true, eye, beacon, 1.0);
+            let mut tiny = Vec::new();
+            append_vehicle_lens(&mut Vec::new(), &mut tiny, &body, at, Vec3::Z,
+                body.transform_point3(at + eye), body.transform_vector3(right).normalize(),
+                body.transform_vector3(Vec3::Y).normalize(), &lamp, 1.0, [1.0, 0.1, 0.1], beacon, false, true);
+            assert_eq!((full.len(), tiny.len()), (6, 6));
+            for (v, t) in full.iter().zip(tiny) {
+                let expected = body.transform_point3(at + Vec3::from(v.pos));
+                assert!((Vec3::from(t.pos) - expected).length() < 1e-5);
+                assert!((v.strength - t.strength).abs() < 1e-5);
+            }
+        }
+    }
+
+    #[test]
+    fn rotating_beacons_keep_their_angular_flash() {
+        let front = draw_lamp(true, Vec3::Z * 10.0, Some(true), 6.0);
+        assert_eq!(front.len(), 6);
+        assert!(front.iter().all(|v| v.kind == 8 && v.strength == 6.0));
+        assert!(draw_lamp(true, Vec3::NEG_Z, Some(true), 6.0).is_empty());
+        assert_eq!(draw_lamp(true, Vec3::NEG_Z, Some(false), 6.0).len(), 6);
     }
 }

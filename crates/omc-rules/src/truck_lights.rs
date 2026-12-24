@@ -1,9 +1,8 @@
 //! A truck's lamps, the switch and the base look's rules, ported from OpenMTM2 `src/game/truck-lights.js`
 //! (MONSTER_EXE_ANALYSIS.md 11b, 0x579f10 and 0x57a080): `lampsAtStart`, `toggleLamps`, `lightIntensity`, `blinkOn`,
 //! `lampHeading`, `freshKnock`, `knockLamp`, `beamShows`, `lensFacesViewer`, and the base look's lens and beam as
-//! src/render/truck-object.js `createLamps` draws them (`lampDirection`, the lens's fade toward the eye). OMC draws a
-//! lens where the game does (MONSTER_EXE_ANALYSIS.md 11b): a flat decal on the body at the lamp's position, not pulled
-//! toward the eye as OpenMTM2's camera-facing sprite is.
+//! src/render/truck-object.js `createLamps` draws them. The renderer evaluates the lens facing for the main camera,
+//! mirror and headset. A beacon's optical flash and projected light share its phase.
 //! The port's own enhanced lamps (`lampLevel`, `lensGlow`, `headlightPool`, `placeHeadlightPools`, the start gantry). Pure.
 
 /// The lamp switch the truck starts a race with: on (2) when the weather lights the lamps.
@@ -57,6 +56,8 @@ pub struct Lamp {
     pub radius: f64,
     /// Explicit coloured headlight cone art; None preserves the standard warm-white beam and pool.
     pub beam_tone: Option<[f64; 3]>,
+    /// Colour from the beacon's cone or lens art, shared by its flash and surface light.
+    pub beacon_tone: Option<[f64; 3]>,
 }
 
 /// What a lamp's brightness depends on: the switch, the brakes, the gear, the viewer sitting in this truck's cockpit,
@@ -211,36 +212,44 @@ pub fn lamp_direction(heading: f64, pitch: f64) -> [f64; 3] {
     [heading.sin() * pitch.cos(), pitch.sin(), heading.cos() * pitch.cos()]
 }
 
+/// The complete animated lamp phase, in body coordinates. Both visual and projected lights use this same clock,
+/// switch, blink gate, damage position, heading and pitch. An off lamp has no phase.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct LampPhase {
+    pub level: f64,
+    pub at: [f64; 3],
+    pub aim: [f64; 3],
+}
+
+pub fn lamp_phase(light: &Lamp, state: &LampState, knock: Knock, clock_ms: f64, rich: bool) -> Option<LampPhase> {
+    let level = if rich { lamp_level(light, state) } else { light_intensity(light, state) };
+    if knock.gone || level <= 0.0 || !blink_on(light, clock_ms) { return None; }
+    Some(LampPhase {
+        level,
+        at: knock.place(light),
+        aim: knock.aim(lamp_direction(lamp_heading(light, clock_ms / 1000.0) + knock.heading, light.pitch + knock.pitch)),
+    })
+}
+
+/// Preserve the original wide surface cone. The visible rotating flash uses the same azimuthal angular profile.
+pub const BEACON_HALF_ANGLE: f64 = 1.35;
+/// A beacon's visible maximum emission, independent of the intensity of its projected light.
+pub const BEACON_EMISSION: f64 = 6.0;
+
+/// A rotating beacon flashes strongest as its reflector passes the viewer. Project the viewing
+/// direction and the reflector into the body's horizontal plane, as in light.wgsl `pool_spot`.
+pub fn beacon_flash(aim: [f64; 3], toward: [f64; 3], spinning: bool) -> f64 {
+    if !spinning { return 1.0; }
+    let denom = aim[0].hypot(aim[2]) * toward[0].hypot(toward[2]);
+    let facing = if denom > 1e-9 { (aim[0] * toward[0] + aim[2] * toward[2]) / denom } else { 0.0 };
+    // Match the surface shader's azimuthal profile exactly. The original dome art stays visible,
+    // but no artificial luminous hotspot remains when the reflector points away.
+    smoothstep(BEACON_HALF_ANGLE.cos(), 1.0, facing)
+}
+
 fn smoothstep(a: f64, b: f64, v: f64) -> f64 {
     let t = ((v - a) / (b - a)).clamp(0.0, 1.0);
     t * t * (3.0 - 2.0 * t)
-}
-
-/// A lamp's lens as the rules give it: its brightness (the base look's opacity, or "Truck lamps"' glow against white)
-/// and its centre, the lamp's place on the body (body axes, feet). The renderer draws it as the game's flat bitmap
-/// decal there, turned with the lamp's aim and mirrored for lamps on the body's right (`x > 0`), so it rolls with the
-/// truck instead of billboarding to the eye (MONSTER_EXE_ANALYSIS.md 11b; an OMC departure from OpenMTM2's sprite).
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct Lens {
-    pub opacity: f64,
-    pub centre: [f64; 3],
-}
-
-/// The base look's lens (truck-object.js `createLamps`): drawn while the lamp is lit and the viewer is not in this
-/// truck's cockpit, its opacity full when the lamp faces the eye and gone when it faces away. Body axes, feet; `at`
-/// the lamp's place now (knocked), `dir` its aim (`lamp_direction`), `viewer` the eye.
-pub fn base_lens(level: f64, cockpit: bool, at: [f64; 3], dir: [f64; 3], viewer: [f64; 3]) -> Option<Lens> {
-    if level <= 0.0 || cockpit {
-        return None;
-    }
-    let toward: [f64; 3] = std::array::from_fn(|k| viewer[k] - at[k]);
-    let mut distance = (toward[0] * toward[0] + toward[1] * toward[1] + toward[2] * toward[2]).sqrt();
-    if distance == 0.0 {
-        distance = 1.0;
-    }
-    let t = toward.map(|v| v / distance);
-    let facing = dir[0] * t[0] + dir[1] * t[1] + dir[2] * t[2];
-    Some(Lens { opacity: level * smoothstep(-0.2, 0.35, facing), centre: at })
 }
 
 /// A beam's intensity at full level (render/light-beam.js `BEAM_INTENSITY`): the base look's cone at `level` is drawn
@@ -305,23 +314,6 @@ pub fn lens_glow(light: &Lamp, level: f64, daylight: f64) -> f64 {
         _ => 3.0,
     };
     level * full * (1.0 - 0.55 * daylight.clamp(0.0, 1.0))
-}
-
-/// The lens with "Truck lamps" (truck-object.js `createRichLamps`): its glow (`lens_glow`, full when the lamp faces
-/// the eye, gone when it faces away), at the lamp's place on the body (`at`); none in the cockpit or below a hundredth.
-pub fn rich_lens(light: &Lamp, level: f64, daylight: f64, cockpit: bool, at: [f64; 3], dir: [f64; 3], viewer: [f64; 3]) -> Option<Lens> {
-    let toward: [f64; 3] = std::array::from_fn(|k| viewer[k] - at[k]);
-    let mut distance = (toward[0] * toward[0] + toward[1] * toward[1] + toward[2] * toward[2]).sqrt();
-    if distance == 0.0 {
-        distance = 1.0;
-    }
-    let t = toward.map(|v| v / distance);
-    let facing = dir[0] * t[0] + dir[1] * t[1] + dir[2] * t[2];
-    let glow = lens_glow(light, level, daylight) * smoothstep(-0.15, 0.4, facing);
-    if glow <= 0.01 || cockpit {
-        return None;
-    }
-    Some(Lens { opacity: glow, centre: at })
 }
 
 /// How much there is in the air to show a beam, by weather (`BEAM_AIR`).
@@ -714,8 +706,25 @@ mod tests {
         assert!(!lens_faces_viewer(&Lamp::default(), [0.0, 0.0, -5.0]));
     }
 
+    #[test]
+    fn rotating_beacon_shares_blink_gate_and_azimuth() {
+        let l = Lamp { kind: 4, pos: [1.0, 8.0, 2.0], spin: std::f64::consts::TAU, ms_on: 300.0, ms_off: 700.0, ..Default::default() };
+        let state = LampState { lamps: 2, ..Default::default() };
+        let k = Knock { pos: [0.2, 0.0, 0.0], heading: 0.1, pitch: 0.0, ..Default::default() };
+        let p = lamp_phase(&l, &state, k, 250.0, true).unwrap();
+        assert_eq!(p.at, [1.2, 8.0, 2.0]);
+        let dir = p.aim;
+        assert_eq!(dir, lamp_direction(std::f64::consts::FRAC_PI_2 + 0.1, 0.0));
+        assert!((beacon_flash(dir, dir, true) - 1.0).abs() < 1e-9);
+        assert!((beacon_flash(dir, dir.map(|x| -x), true) - 0.0).abs() < 1e-9);
+        assert_eq!(beacon_flash(dir, dir.map(|x| -x), false), 1.0);
+        assert!(lamp_phase(&l, &state, k, 300.0, true).is_none());
+        assert!(lamp_phase(&l, &LampState::default(), k, 0.0, true).is_none());
+        assert_eq!(lamp_phase(&l, &state, k, 250.0, false), Some(p));
+    }
+
     // tests/lamp-knock.test.mjs
-    const HEADLIGHT: Lamp = Lamp { kind: 0, pos: [1.0, 3.0, 8.0], heading: 0.0, pitch: 0.0, spin: 0.0, ms_on: 0.0, ms_off: 0.0, cone_length: 75.0, cone_base: 0.0, cone_rim: 0.0, radius: 0.5, beam_tone: None };
+    const HEADLIGHT: Lamp = Lamp { kind: 0, pos: [1.0, 3.0, 8.0], heading: 0.0, pitch: 0.0, spin: 0.0, ms_on: 0.0, ms_off: 0.0, cone_length: 75.0, cone_base: 0.0, cone_rim: 0.0, radius: 0.5, beam_tone: None, beacon_tone: None };
 
     #[test]
     fn a_lamp_near_the_zone_turns_and_moves_one_farther_is_left_alone() {
@@ -742,19 +751,6 @@ mod tests {
         knock_lamp(&mut tail, &lamp, [0.0, 3.0, -8.0], [0.0, 1.0, 0.0], &mut || 0.5);
         assert_eq!(tail.heading, 0.0);
         assert_eq!(tail.pos[1], 0.25);
-    }
-
-    #[test]
-    fn the_base_lens_fades_away_from_the_eye_and_stays_on_the_body() {
-        let dir = lamp_direction(0.0, 0.0);
-        assert_eq!(dir, [0.0, 0.0, 1.0]);
-        let ahead = base_lens(1.0, false, [0.0, 3.0, 8.0], dir, [0.0, 3.0, 30.0]).unwrap();
-        assert_eq!(ahead.opacity, 1.0);
-        assert_eq!(ahead.centre, [0.0, 3.0, 8.0], "at the lamp's body position, not pulled toward the eye");
-        assert_eq!(rich_lens(&Lamp { kind: 0, ..Default::default() }, 1.0, 0.0, false, [1.0, 2.0, 3.0], dir, [1.0, 2.0, 30.0]).unwrap().centre, [1.0, 2.0, 3.0]);
-        assert_eq!(base_lens(1.0, false, [0.0, 3.0, 8.0], dir, [0.0, 0.0, -30.0]).unwrap().opacity, 0.0);
-        assert!(base_lens(1.0, true, [0.0, 3.0, 8.0], dir, [0.0, 3.0, 30.0]).is_none(), "not from the cockpit");
-        assert!(base_lens(0.0, false, [0.0, 3.0, 8.0], dir, [0.0, 3.0, 30.0]).is_none());
     }
 
     #[test]
@@ -794,11 +790,6 @@ mod tests {
         assert!(lens_glow(&head, 1.0, 1.0) < lens_glow(&head, 1.0, 0.1));
         assert!(lens_glow(&tail, TAIL_RUNNING, 0.0) < lens_glow(&tail, 1.0, 0.0) / 3.0);
         assert_eq!(lens_glow(&head, 0.0, 0.0), 0.0);
-        // Facing away, or from the cockpit: no lens.
-        let r = Lamp { radius: 1.0, ..head };
-        assert!(rich_lens(&r, 1.0, 0.0, false, [0.0; 3], [0.0, 0.0, 1.0], [0.0, 0.0, 30.0]).is_some());
-        assert!(rich_lens(&r, 1.0, 0.0, false, [0.0; 3], [0.0, 0.0, 1.0], [0.0, 0.0, -30.0]).is_none());
-        assert!(rich_lens(&r, 1.0, 0.0, true, [0.0; 3], [0.0, 0.0, 1.0], [0.0, 0.0, 30.0]).is_none());
     }
 
     #[test]

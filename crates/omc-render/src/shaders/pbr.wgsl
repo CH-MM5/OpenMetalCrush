@@ -3,7 +3,7 @@
 enable wgpu_ray_query;
 #define_import_path omc::pbr
 #import omc::view::view
-#import omc::light::{sun_light, ambient_light, model_pools}
+#import omc::light::{sun_light, ambient_light, model_pools, pool_spot}
 #ifdef RT_LAMP_SHADOWS
 #import omc::rt::{rt_blocked, RT_MASK_ALL, RT_MASK_CARDS}
 #import omc::light::owner_exit
@@ -236,7 +236,7 @@ fn pbr_pools_light_of(s: PbrSurface, world: vec3<f32>, v: vec3<f32>, card: bool,
         let d = max(length(to), 1e-4);
         let l = to / d;
         let cone = view.pool_cone[i];
-        let spot = smoothstep(cone.x, cone.y, dot(-l, view.pool_way[i].xyz));
+        let spot = pool_spot(i, -l);
         var fall = 1.0;
         if cone.z > 0.0 {
             fall = 1.0 / max(pow(d, cone.z), 0.01);

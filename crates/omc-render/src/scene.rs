@@ -417,7 +417,7 @@ pub struct TruckPart {
     pub lights: Vec<usize>,
 }
 
-/// A lamp as the base look draws it: a flat lens decal `radius * 2` across in its own bitmap, and for a lamp with a
+/// A truck lamp with optional lens artwork, an authored radius, and for a lamp with a
 /// cone and its fuzz texture a beam (render/light-beam.js `beamGeometry`, `beamMaterial`).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct TruckLamp {
