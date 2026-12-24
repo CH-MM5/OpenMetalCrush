@@ -137,10 +137,12 @@ the particles and the lamps plug in here. Line numbers are as Wave A left them.
   uniform once a frame and `dispatch` works out the fog along every way before the world's pass (phase `weather`);
   the rain and snow are drawn at the end of `draw_world`, the sun's disc after the sky dome and the flare's layers
   over the finished frame. What the app hands it is `TrackScene::weather` (`WeatherScene`): the fog's floor, the game's
-  sprites, the flare's art, and `ground_map`, the drawn ground's heights and the cover map where rain and snow stop
-  (ground-textures.js `createGroundTexture`), taken from the build's `RenderData::ground_maps` (weather_art.rs). Its
-  texture (`precipitation.rs`, Rg16Float, heights against the water's level) is the one OpenMTM2's water reads too:
-  the water can be handed it rather than make its own.
+  sprites, the flare's art, `ground_map`, the drawn ground's heights when the water or the fields need them
+  (ground-textures.js `createGroundTexture`), and `cover`, the coarse 32 ft cover map where rain and snow stop under
+  bridges, tunnels and large models (`buildCoverMap`), both taken from the build's `RenderData::ground_maps`
+  (weather_art.rs). Its texture (`precipitation.rs`, Rg16Float, heights against the water's level, with the cover
+  packed into green when both exist, or the cover alone in red when there is no ground map) is the one OpenMTM2's
+  water reads too: the water can be handed it rather than make its own.
 - The sky is kept in every weather (track_scene.rs `adapt`): `draw_world` hides it where the weather shows fog alone
   and the volume is off (weather-scene.js `skyShown`).
 - Under water: the final pass reads `post.texel.w` (post.wgsl) as how far under the water the eye is; the water sets
@@ -173,9 +175,9 @@ the particles and the lamps plug in here. Line numbers are as Wave A left them.
   omc-audio `Emitter::fall`), heard within 1000 ft.
 - Dev checks (not stored): `--water-reflections`, `--truck-reflections`, `--normal-water`, `--puddles`.
 - The live level, bob and all, is `Water::level_now`: precipitation.rs stops the rain and snow there (`set_floor`).
-- The ground map: the water reads the weather's texture (precipitation.rs `ground_view`, Rg16Float, heights in red)
-  where it made one (the volume on), and makes its own R16Float copy only otherwise: one on the card either way. The
-  cloud noise is `Renderer::shared_noise`'s.
+- The ground map: the water reads the weather's texture (precipitation.rs `ground_view`, Rg16Float, heights in red,
+  cover in green when any) where a ground map was made, and makes its own R16Float copy only otherwise: one on the
+  card either way. The cloud noise is `Renderer::shared_noise`'s.
 - The ground's group 2 (water.rs `Bed`, `bed_layout`) is the ground's under "Reflective water" (`WATER_BED`: the bed,
   water-surface.js `dressBed`) and "Rain puddles" (`GROUND_RIPPLES`).
 - A weather change in a race (`Renderer::set_sky`) hands the water the new sky (`Water::set_sky`).
