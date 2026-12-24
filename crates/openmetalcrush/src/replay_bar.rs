@@ -344,16 +344,8 @@ pub struct PhotoUi {
     images: HashMap<u64, Option<egui::TextureHandle>>,
 }
 
-fn sprite_image(bytes: &[u8], keyed: bool) -> Option<omc_assets::image::Image> {
-    let mut img = omc_assets::ui_art::decode_bmp(bytes)?;
-    if keyed {
-        for px in img.rgba.chunks_exact_mut(4) {
-            if px[..3] == [255, 0, 255] {
-                px[3] = 0;
-            }
-        }
-    }
-    Some(img)
+fn sprite_image(bytes: &[u8]) -> Option<omc_assets::image::Image> {
+    omc_assets::image::decode_png_rgba(bytes).ok()
 }
 
 fn upload_image(ctx: &egui::Context, name: &str, img: omc_assets::image::Image) -> egui::TextureHandle {
@@ -364,7 +356,7 @@ fn upload_image(ctx: &egui::Context, name: &str, img: omc_assets::image::Image) 
 impl PhotoUi {
     fn wall_tex(&mut self, ctx: &egui::Context) -> Option<egui::TextureHandle> {
         if self.wall.is_none() {
-            let img = sprite_image(include_bytes!("../../../assets/mudroom/UI/MUDROOM.BMP"), false)?;
+            let img = sprite_image(include_bytes!("../../../assets/mudroom/MUDROOM.png"))?;
             self.wall = Some(upload_image(ctx, "omc-photo-wall", img));
         }
         self.wall.clone()
@@ -372,7 +364,7 @@ impl PhotoUi {
 
     fn paper_tex(&mut self, ctx: &egui::Context) -> Option<egui::TextureHandle> {
         if self.paper.is_none() {
-            let mut img = sprite_image(include_bytes!("../../../assets/mudroom/UI/PSTRBTN.BMP"), true)?;
+            let mut img = sprite_image(include_bytes!("../../../assets/mudroom/PSTRBTN.png"))?;
             crate::photo::tint_paper_image(&mut img);
             self.paper = Some(upload_image(ctx, "omc-photo-paper", img));
         }
@@ -381,12 +373,12 @@ impl PhotoUi {
 
     fn badge_tex(&mut self, ctx: &egui::Context, which: &str) -> Option<egui::TextureHandle> {
         let (slot, bytes): (&mut Option<egui::TextureHandle>, &[u8]) = match which {
-            "ghost" => (&mut self.ghost, include_bytes!("../../../assets/mudroom/UI/GHSTBTN.BMP")),
-            "open" => (&mut self.open_tag, include_bytes!("../../../assets/mudroom/UI/EOPENBTN.BMP")),
-            _ => (&mut self.full_tag, include_bytes!("../../../assets/mudroom/UI/EFULLBTN.BMP")),
+            "ghost" => (&mut self.ghost, include_bytes!("../../../assets/mudroom/GHSTBTN.png")),
+            "open" => (&mut self.open_tag, include_bytes!("../../../assets/mudroom/EOPENBTN.png")),
+            _ => (&mut self.full_tag, include_bytes!("../../../assets/mudroom/EFULLBTN.png")),
         };
         if slot.is_none() {
-            let img = sprite_image(bytes, true)?;
+            let img = sprite_image(bytes)?;
             *slot = Some(upload_image(ctx, &format!("omc-photo-{which}"), img));
         }
         slot.clone()

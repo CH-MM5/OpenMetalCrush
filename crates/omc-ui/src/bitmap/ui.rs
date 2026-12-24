@@ -1122,6 +1122,9 @@ impl<'a> Ui<'a> {
         // The Options strip contains four equal frames at higher resolution.
         let height = if style == ButtonStyle::Options || matches!(style, ButtonStyle::ClassicBlank { .. }) {
             sheet.map_or(r[3], |img| img.height as f32 / 4.0)
+        } else if style == ButtonStyle::Hotspot {
+            // A high-resolution 4-state sheet (the bundled Mudroom/New Event art) has frames taller than the stage rect.
+            sheet.map_or(r[3], |img| if img.height as f32 >= r[3] * 4.0 && img.width as f32 > r[2] * 1.5 { img.height as f32 / 4.0 } else { r[3] })
         } else {
             r[3]
         };
@@ -1185,7 +1188,9 @@ impl<'a> Ui<'a> {
                         self.image(img, [sx, y, sw, height], [r[0] + dx, r[1], dw, r[3]], true);
                     }
                 } else {
-                    self.image(img, [0.0, y, width, height], r, style == ButtonStyle::Options);
+                    // High-resolution sheets (our bundled blanks and New Event plate) downsample smoothly.
+                    let smooth = style == ButtonStyle::Options || img.width as f32 > r[2] * 1.5 || img.height as f32 > height * 4.0 * 1.5;
+                    self.image(img, [0.0, y, width, height], r, smooth);
                 }
             }
             ButtonStyle::Hotspot | ButtonStyle::AnimatedGo | ButtonStyle::ClassicBlank { .. } => {

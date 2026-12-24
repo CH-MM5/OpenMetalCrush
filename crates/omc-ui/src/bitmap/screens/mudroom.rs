@@ -271,7 +271,7 @@ fn draw_photo(ui: &mut Ui, ctx: &mut MenuContext, r: Rect, shot: &MudroomShot, r
 fn draw_badge_tag(ui: &mut Ui, ctx: &mut MenuContext, r: Rect, full: bool) {
     let name = if full { "EFULLBTN" } else { "EOPENBTN" };
     if let Some(img) = ctx.art.ui_image(name) {
-        ui.image(&img, [0.0, 0.0, img.width as f32, img.height as f32], r, false);
+        ui.image(&img, [0.0, 0.0, img.width as f32, img.height as f32], r, true);
     } else {
         let bg = if full { [176, 34, 34, 255] } else { [242, 205, 32, 255] };
         ui.fill(r, bg);
@@ -282,7 +282,7 @@ fn draw_badge_tag(ui: &mut Ui, ctx: &mut MenuContext, r: Rect, full: bool) {
 
 fn draw_ghost_badge(ui: &mut Ui, ctx: &mut MenuContext, r: Rect) {
     if let Some(img) = ctx.art.ui_image("GHSTBTN") {
-        ui.image(&img, [0.0, 0.0, img.width as f32, img.height as f32], r, false);
+        ui.image(&img, [0.0, 0.0, img.width as f32, img.height as f32], r, true);
     } else {
         ui.fill(r, [246, 214, 36, 255]);
         ui.frame_rect(r, [24, 24, 24, 255]);
@@ -394,7 +394,7 @@ fn draw_sheet(ui: &mut Ui, ctx: &mut MenuContext, s: &Sheet, ox: f32, oy: f32, s
     let fp = |px: f32| (px * scale).round().clamp(6.0, 48.0) as u8;
     // Paper and tape (PSTRBTN), or a code-drawn sheet.
     if let Some(img) = ctx.art.ui_image("PSTRBTN") {
-        ui.image(&img, [0.0, 0.0, img.width as f32, img.height as f32], rect, false);
+        ui.image(&img, [0.0, 0.0, img.width as f32, img.height as f32], rect, true);
     } else {
         ui.fill([lx(2.0), ly(4.0), 224.0 * scale, 304.0 * scale], [0, 0, 0, 90]);
         ui.fill(rect, PAPER);

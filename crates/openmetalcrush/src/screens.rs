@@ -87,7 +87,8 @@ impl ArtCache {
 impl Art for ArtCache {
     fn ui_image(&mut self, name: &str) -> Option<Image> {
         self.image(format!("ui:{}", name.to_uppercase()), |v| {
-            let mut image = ui_art::ui_image(v, name).or_else(|| bundled_ui_image(name))?;
+            // Our bundled high-resolution menu art wins over the low-res BMPs in an installed UI.POD.
+            let mut image = bundled_ui_image(name).or_else(|| ui_art::ui_image(v, name));
             // Prefer custom POD strips, with built-in art for the extra window controls.
             if let Some(bundled) = match name {
                 "MAXBTN" => Some(include_bytes!("../../../assets/ui/MAXBTN.png").as_slice()),
@@ -96,9 +97,10 @@ impl Art for ArtCache {
                 _ => None,
             } {
                 let custom = image.clone();
-                let ok = if name == "OPTNBTN" { custom.width >= 80 && custom.height >= 76 } else { custom.width == 20 && custom.height >= 80 };
-                image = ok.then_some(custom).or_else(|| omc_assets::image::decode_png_rgba(bundled).ok())?;
+                let ok = custom.as_ref().is_some_and(|i| if name == "OPTNBTN" { i.width >= 80 && i.height >= 76 } else { i.width == 20 && i.height >= 80 });
+                image = ok.then_some(custom).flatten().or_else(|| omc_assets::image::decode_png_rgba(bundled).ok());
             }
+            let mut image = image?;
             if name.eq_ignore_ascii_case("PSTRBTN") {
                 crate::photo::tint_paper_image(&mut image);
             }
@@ -163,31 +165,24 @@ fn copy_to_clipboard(text: &str) -> Result<(), String> {
     Err(last)
 }
 
-/// The bundled Mudroom Events art pack (`assets/mudroom/UI/*.BMP`, from `mudroom-art/`): used when no mounted archive
-/// supplies the name. The same bearing as the pack: 24-bit BMP, exact magenta keyed to alpha on `BTN` stems only.
+/// The bundled high-resolution menu art (PNG generated from `../mudroom-art/source` and `../mudroom-art/buttons/masters`):
+/// used for the Mudroom wall, flyers, badges and the blank classic menu keys even when an install's low-res `UI.POD` is
+/// mounted. All of it is RGBA with transparency already keyed in.
 fn bundled_ui_image(name: &str) -> Option<omc_assets::image::Image> {
     let bytes: &[u8] = match name.to_uppercase().as_str() {
-        "MUDROOM" => include_bytes!("../../../assets/mudroom/UI/MUDROOM.BMP"),
-        "PSTRBTN" => include_bytes!("../../../assets/mudroom/UI/PSTRBTN.BMP"),
-        "GHSTBTN" => include_bytes!("../../../assets/mudroom/UI/GHSTBTN.BMP"),
-        "EOPENBTN" => include_bytes!("../../../assets/mudroom/UI/EOPENBTN.BMP"),
-        "EFULLBTN" => include_bytes!("../../../assets/mudroom/UI/EFULLBTN.BMP"),
-        "NEWEVBTN" => include_bytes!("../../../assets/mudroom/UI/NEWEVBTN.BMP"),
-        "MUDRMBTN" => include_bytes!("../../../assets/mudroom/UI/MUDRMBTN.BMP"),
-        "GCLASBTN" => include_bytes!("../../../assets/ui/GCLASBTN.BMP"),
-        "GNAVBTN" => include_bytes!("../../../assets/ui/GNAVBTN.BMP"),
-        "GOVALBTN" => include_bytes!("../../../assets/ui/GOVALBTN.BMP"),
+        "MUDROOM" => include_bytes!("../../../assets/mudroom/MUDROOM.png"),
+        "PSTRBTN" => include_bytes!("../../../assets/mudroom/PSTRBTN.png"),
+        "GHSTBTN" => include_bytes!("../../../assets/mudroom/GHSTBTN.png"),
+        "EOPENBTN" => include_bytes!("../../../assets/mudroom/EOPENBTN.png"),
+        "EFULLBTN" => include_bytes!("../../../assets/mudroom/EFULLBTN.png"),
+        "NEWEVBTN" => include_bytes!("../../../assets/mudroom/NEWEVBTN.png"),
+        "MUDRMBTN" => include_bytes!("../../../assets/mudroom/MUDRMBTN.png"),
+        "GCLASBTN" => include_bytes!("../../../assets/ui/GCLASBTN.png"),
+        "GNAVBTN" => include_bytes!("../../../assets/ui/GNAVBTN.png"),
+        "GOVALBTN" => include_bytes!("../../../assets/ui/GOVALBTN.png"),
         _ => return None,
     };
-    let mut image = ui_art::decode_bmp(bytes)?;
-    if name.ends_with("BTN") {
-        for pixel in image.rgba.chunks_exact_mut(4) {
-            if pixel[..3] == [255, 0, 255] {
-                pixel[3] = 0;
-            }
-        }
-    }
-    Some(image)
+    omc_assets::image::decode_png_rgba(bytes).ok()
 }
 
 fn load_fonts(vfs: &PodSet) -> Fonts {

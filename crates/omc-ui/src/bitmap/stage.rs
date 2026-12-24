@@ -236,9 +236,10 @@ pub fn frame(ui: &mut Ui, ctx: &mut MenuContext, spec: &FrameSpec) -> FrameOut {
         };
         let sheet = if blank_main {
             match *button {
-                "go" => ctx.art.ui_image("GOVALBTN"),
-                _ => ctx.art.ui_image("GNAVBTN"),
-            }
+                "go" => Some("GOVALBTN"),
+                "mudroom" => Some("GNAVBTN"),
+                _ => Some("GCLASBTN"),
+            }.and_then(|name| ctx.art.ui_image(name))
         } else if art {
             match *button {
                 _ if ignition.is_some() => Some("SMREDBTN"),

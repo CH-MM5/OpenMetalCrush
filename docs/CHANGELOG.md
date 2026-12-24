@@ -219,8 +219,8 @@
   Races, Garage, Multiplayer, Mudroom Events, GO). The wall draws the `MUDROOM.POD` backdrop, the fixed `NEWEVBTN` plate,
   taped flyers (`PSTRBTN`) in a clipped, wheel and button scrolling row with track previews, `GHSTBTN`, one
   `EOPENBTN`/`EFULLBTN` tag, live title, presenter, time to beat, settings, and a lineup. The art pack is bundled as
-  `assets/mudroom/UI/*.BMP` (24-bit BMP, magenta keyed on `BTN` stems) and used when no mounted archive supplies the
-  name. An event opens on its detail page (`RACE` starts a real race on its track, `SHARE`). **NEW EVENT**
+  `assets/mudroom/*.png` (high-resolution PNGs generated from `mudroom-art/source`, transparency already keyed) and
+  used even when a mounted archive supplies only the low-resolution BMPs. An event opens on its detail page (`RACE` starts a real race on its track, `SHARE`). **NEW EVENT**
   opens the flyer editor: Flow B builds a no-time poster (title, slots, attempts and ghost editable; no photo;
   `SET A TIME`); Flow A seeds the recorded draft from a lap. Track, laps and weather come from the Races screen, not
   from extra Mudroom selects. Once a time is recorded, track, laps and weather lock while slots, attempts, ghost, title
@@ -253,9 +253,9 @@
   with the event as `trackFile`). The post-race photo picker previews the live replay in the actual poster on the
   actual `MUDROOM` wall (title, presenter, time, rules, lineup and the four Mudroom cameras RIGHT, COCKPIT, RACE CAM,
   BLIMP); the crop saved (406 x 224) is exactly the slot the photo fills. Posters use a warmer manila paper
-  (`#EFE3C8`) instead of near-white, in both the game and the server PNG. The classic Main bar uses the generic blank
-  `GNAVBTN`/`GOVALBTN` keys with crisp drawn labels (including GO) and sits at the same place on every screen, Mudroom
-  included.
+  (`#EFE3C8`) instead of near-white, in both the game and the server PNG. The classic Main bar uses the high-resolution
+  generic blank keys (`GCLASBTN`, `GNAVBTN`, `GOVALBTN` PNGs from `mudroom-art/buttons/masters`) with crisp drawn labels
+  (including GO) and sits at the same place on every screen, Mudroom included.
 
 ### Display
 
