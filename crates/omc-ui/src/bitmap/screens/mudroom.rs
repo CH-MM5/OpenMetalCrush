@@ -336,6 +336,11 @@ fn draw_image_cover(ui: &mut Ui, img: &crate::bitmap::draw::Image, r: Rect, smoo
     ui.clip_pop(old);
 }
 
+/// The draft/event title as typed: upper-case and at most 24 characters (the server and poster rule).
+fn draft_title(raw: &str) -> String {
+    raw.to_uppercase().chars().take(24).collect()
+}
+
 #[derive(Clone)]
 struct SheetRacer {
     name: String,
@@ -937,6 +942,9 @@ impl Mudroom {
         }
         let name = player_name(ctx);
         let server = ctx.data.mudroom.server.clone();
+        // While the EVENT NAME box is still focused, the flyer follows the text being typed, not only the value
+        // committed when the field loses focus.
+        let typed_title = ui.editing_text("mudroom.title").map(draft_title);
         // Snapshot the draft for drawing the preview; edit the real draft through controls.
         let draft = ctx.data.mudroom.draft.clone();
         let editing_racers: Vec<SheetRacer> = draft
@@ -958,7 +966,7 @@ impl Mudroom {
         // run until other racers exist, and an edit preview matches the posted event's overall best).
         let preview_best = racers.iter().filter(|r| r.best_ms > 0).map(|r| r.best_ms).min().or(draft.time_ms);
         let preview = Sheet {
-            title: draft.title.clone(),
+            title: typed_title.unwrap_or_else(|| draft.title.clone()),
             host_name: name.clone(),
             rules: draft.rules(),
             photo: draft.shot(),
@@ -1005,8 +1013,11 @@ impl Mudroom {
         let title_r = [px + 96.0, 100.0, 214.0, 22.0];
         ui.text_clipped(label_f, px + 8.0, 106.0, "EVENT NAME", label_c, None);
         if ui.text_field_styled("mudroom.title", title_r, &mut mud.draft.title, 24, FontKind::ArialPx(11, true), [27, 23, 20, 255], [242, 183, 5, 255], 4.0) {
-            mud.draft.title = mud.draft.title.to_uppercase().chars().take(24).collect();
+            mud.draft.title = draft_title(&mud.draft.title);
         }
+        // The POST EVENT button and its hint react to the title being typed before the field is committed.
+        let live_title = ui.editing_text("mudroom.title").map(draft_title);
+        let title_now = live_title.as_deref().unwrap_or(&mud.draft.title);
         if ui.button("mudroom.shuffle", [px + 316.0, 100.0, 58.0, 22.0], "SHUFFLE", ButtonStyle::Normal, true) {
             do_shuffle = true;
         }
@@ -1063,7 +1074,7 @@ impl Mudroom {
             y += 32.0;
         }
         if has_time {
-            let enabled = mud.draft.can_post();
+            let enabled = title_now.trim().chars().count() >= 2;
             if ui.button("mudroom.post", [px + 8.0, y, pw - 16.0, 32.0], "POST EVENT ▶", ButtonStyle::Primary, enabled) {
                 do_post = true;
             }
@@ -1431,6 +1442,41 @@ mod tests {
         server.local = false;
         h.data.mudroom.merge_wall(vec![server]);
         assert_eq!(h.data.mudroom.events.first().map(|e| e.id.as_str()), Some("e-server"));
+    }
+
+    #[test]
+    fn the_event_name_updates_the_poster_and_post_button_while_typing() {
+        let mut h = Harness::new();
+        let net = NetView::default();
+        let (mut s, _) = h.with(&net, |ctx| {
+            let mud = &mut ctx.data.mudroom;
+            mud.open = MudroomOpen::Make;
+            mud.draft.title = "A".into();
+            mud.draft.time_ms = Some(101_200);
+            mud.draft.track = "FARM ROAD 29".into();
+            Mudroom::new(ctx)
+        });
+        let _ = h.frame(&mut s, &net, None, "", vec![]);
+        // One character is too short to post.
+        assert!(h.texts.iter().any(|t| t.contains("TYPE AN EVENT NAME")), "{:?}", h.texts);
+
+        // Focus the EVENT NAME box and type a second character.
+        let _ = h.frame(&mut s, &net, Some([400.0, 111.0]), "", vec![]);
+        let _ = h.frame(&mut s, &net, None, "b", vec![]);
+        // The POST EVENT button enables in the same frame; the poster follows on the next frame while the box is
+        // still being edited (the draft title itself is not committed until the field loses focus).
+        assert!(!h.texts.iter().any(|t| t.contains("TYPE AN EVENT NAME")), "post enabled while typing: {:?}", h.texts);
+        let _ = h.frame(&mut s, &net, None, "", vec![]);
+        assert_eq!(h.data.mudroom.draft.title, "A", "not committed until the field is left");
+        assert!(h.texts.iter().any(|t| t == "AB"), "poster shows the uppercase typed title: {:?}", h.texts);
+        assert!(h.texts.iter().any(|t| t == "Ab"), "the input still shows its buffer: {:?}", h.texts);
+
+        // Deleting the second character disables the button right away and the poster drops back to "A".
+        let _ = h.frame(&mut s, &net, None, "", vec![crate::bitmap::ui::Key::Backspace]);
+        assert!(h.texts.iter().any(|t| t.contains("TYPE AN EVENT NAME")), "post disabled while typing: {:?}", h.texts);
+        let _ = h.frame(&mut s, &net, None, "", vec![]);
+        assert!(!h.texts.iter().any(|t| t == "AB"), "poster no longer shows the old title: {:?}", h.texts);
+        assert_eq!(h.data.mudroom.draft.title, "A");
     }
 
     #[test]
