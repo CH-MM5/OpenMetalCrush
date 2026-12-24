@@ -584,7 +584,10 @@ impl Mudroom {
             if over && !ui.blocked { ui.input.wheel_x } else { 0.0 }
         };
         if wx != 0.0 {
-            self.wall_scroll += wx * 64.0;
+            // winit's positive horizontal scroll moves the content right (revealing the rows to the left); the
+            // wall's posters move right when wall_scroll decreases, so the swipe follows the fingers instead of
+            // going backwards.
+            self.wall_scroll -= wx * 64.0;
         }
         // Left and right arrow keys step the wall too.
         for k in &ui.input.keys {
@@ -1682,6 +1685,11 @@ mod tests {
         // Left and right arrow keys scroll too.
         let (_, _) = h.frame(&mut s, &net, None, "", vec![Key::Arrow(Dir::Right)]);
         assert!((s.wall_scroll - PITCH).abs() < 0.1, "right key scrolled to {}", s.wall_scroll);
+        // A horizontal swipe/wheel right moves the flyers right (back toward the start); left moves them left.
+        let (_, _) = h.frame_scroll(&mut s, &net, Some([300.0, 250.0]), 0.0, 1.0);
+        assert!((s.wall_scroll - (PITCH - 64.0)).abs() < 0.1, "horizontal swipe right moved to {}", s.wall_scroll);
+        let (_, _) = h.frame_scroll(&mut s, &net, Some([300.0, 250.0]), 0.0, -1.0);
+        assert!((s.wall_scroll - PITCH).abs() < 0.1, "horizontal swipe left moved to {}", s.wall_scroll);
         // With the wall scrolled, the New Event plate has moved off to the left with the posters.
         let new_x = 7.0 - s.wall_scroll;
         assert!(new_x + 114.0 < 0.0, "New Event should be scrolled off: x={new_x}");

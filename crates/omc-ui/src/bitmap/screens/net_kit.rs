@@ -176,8 +176,16 @@ pub mod test_support {
 
         /// One frame of `screen` with `input` (a click at a stage point when `click` is given), on the modern stage.
         pub fn frame(&mut self, screen: &mut dyn Screen, net: &NetView, click: Option<[f32; 2]>, text: &str, keys: Vec<crate::bitmap::ui::Key>) -> (Nav, Vec<MenuAction>) {
+            self.frame_input(screen, net, Input { pointer: click, pressed: click.is_some(), text: text.into(), keys, now_ms: self.now + 16.0, ..Default::default() })
+        }
+
+        /// One frame with wheel lines (vertical, down positive; horizontal, right positive as winit sends them).
+        pub fn frame_scroll(&mut self, screen: &mut dyn Screen, net: &NetView, pointer: Option<[f32; 2]>, wheel: f32, wheel_x: f32) -> (Nav, Vec<MenuAction>) {
+            self.frame_input(screen, net, Input { pointer, wheel, wheel_x, now_ms: self.now + 16.0, ..Default::default() })
+        }
+
+        fn frame_input(&mut self, screen: &mut dyn Screen, net: &NetView, input: Input) -> (Nav, Vec<MenuAction>) {
             self.now += 16.0;
-            let input = Input { pointer: click, pressed: click.is_some(), text: text.into(), keys, now_ms: self.now, ..Default::default() };
             let fonts = Fonts::default();
             let mut out = DrawList::default();
             let mut state = std::mem::take(&mut self.state);
