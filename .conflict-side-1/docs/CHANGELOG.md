@@ -10,31 +10,42 @@
   taped flyers (`PSTRBTN`) in a clipped, wheel and button scrolling row with track previews, `GHSTBTN`, one
   `EOPENBTN`/`EFULLBTN` tag, live title, presenter, time to beat, settings, and a lineup. The art pack is bundled as
   `assets/mudroom/UI/*.BMP` (24-bit BMP, magenta keyed on `BTN` stems) and used when no mounted archive supplies the
-  name. An event opens on its detail page (`RACE` starts a real race on its track, `SHARE`, `COPY EVENT`). **NEW EVENT**
-  opens the flyer editor: Flow B builds a no-time poster (all fields editable, no photo, `SET A TIME`); Flow A seeds the
-  recorded draft from a lap. Once a time is recorded, track, laps and weather lock while slots, attempts, ghost, title and
-  photo stay editable; `RACE AGAIN` runs the draft and `POST EVENT` puts the flyer on the wall. Races run through the
-  real game (`StartRace`) and their result returns to the editor (`end_race`). A background client (`mudroom_sync.rs`)
+  name. An event opens on its detail page (`RACE` starts a real race on its track, `SHARE`). **NEW EVENT**
+  opens the flyer editor: Flow B builds a no-time poster (title, slots, attempts and ghost editable; no photo;
+  `SET A TIME`); Flow A seeds the recorded draft from a lap. Track, laps and weather come from the Races screen, not
+  from extra Mudroom selects. Once a time is recorded, track, laps and weather lock while slots, attempts, ghost, title
+  and photo stay editable; `RACE AGAIN` runs the draft and `POST EVENT` puts the flyer on the wall. Races run through
+  the real game (`StartRace`) and their result returns to the editor (`end_race`). A background client (`mudroom_sync.rs`)
   talks to the Mudroom server (`OpenMTM2-Server`, `mudroomd`): identify the device, fetch the wall, post events and
   attempts, keeping the local fixtures and own events when offline. `--menu mudroom` opens the screen.
 - **Poster photos from the race replay** (`photo.rs`, `replay_bar::show_photo`): after a Mudroom race finishes, the race
-  replay opens paused in the photo picker with a crop guide for the flyer's hero picture, a scrub slider, frame/ camera/
-  truck controls, `Use this photo` and `Skip photo`. The chosen frame is rendered without HUD or overlays, cropped to
-  203:112, resized to 406 x 224 and encoded as a PNG data URL. The flyer's main picture and lineup cells draw the
-  replay photos (events and racers carry `photoImage`/`shotImage` to the server, whose poster PNG draws them too).
+  replay opens paused in the photo picker on the actual `MUDROOM` wall and actual live poster (title, presenter, time,
+  rules and lineup), with the replay frame showing through the slot the photo will fill, a scrub slider, the four
+  Mudroom cameras (`RIGHT`, `COCKPIT`, `RACE CAM`, `BLIMP`), `Use this photo` and `Skip photo`. The chosen frame is
+  rendered without HUD or overlays, cropped to that slot, resized to 406 x 224 and encoded as a PNG data URL. The flyer's
+  main picture and lineup cells draw the replay photos (events and racers carry `photoImage`/`shotImage` to the server,
+  whose poster PNG draws them too).
 - **Soft ghosts** (`GhostRaceParams::replay_text`): each finished Mudroom run also keeps its replay text; `RACE AGAIN`
   races the previous run as a see-through ghost, and events with a recorded presenter replay race that ghost (soft,
   pass-through) through the existing ghost pipeline. Hard (bumping) ghosts are left for later.
 - **Mudroom refinements**: the driver name is the identity, with its capitalization kept (`sync_identity`): changing the
   name in Driver Check-in is a new player (new slot, new attempts), and the server checks the device token and known IP
-  addresses before accepting a name, event or attempt. Every racer's replay is kept on the server and a player racing an
+  addresses before accepting a name, event or attempt. Every racer's attempt log is kept on the server (`attemptLog`,
+  with the photo and replay of each run for future all-attempts ghost modes), and a race ended before the finish spends
+  one attempt and is logged as abandoned (`{ abandoned: true }`) without changing the best time. A player racing an
   event races all submitted ghosts except their own (the multi-ghost renderer draws a list of see-through trucks and all
   of them appear on the course maps). The Winner's Circle has a **New Mudroom Event** button; the editor drops the
   no-time banner, the odd slot line and Copy Event, has full-width Back to the Wall buttons (and the Mudroom key returns
   to the wall from sub-views); the wall scrolls with horizontal wheel, arrow keys and its arrow buttons (which are
-  above the bar and take clicks before posters), and the New Event plate scrolls with the flyers. The post-race photo
-  picker is a small replay window on a Mudroom wall with only the four cameras (RIGHT, COCKPIT, RACE CAM, BLIMP) and the
-  chosen crop is exactly what the poster shows.
+  above the bar and take clicks before posters), and the New Event plate scrolls with the flyers. The fixture wall uses
+  real stock MTM2 track names (no mock Creek/Barn Yard names), and a new draft takes its track, laps and weather from
+  the Races screen (no duplicate track/laps/conditions selects on the Mudroom page; the selected track's SIT file rides
+  with the event as `trackFile`). The post-race photo picker previews the live replay in the actual poster on the
+  actual `MUDROOM` wall (title, presenter, time, rules, lineup and the four Mudroom cameras RIGHT, COCKPIT, RACE CAM,
+  BLIMP); the crop saved (406 x 224) is exactly the slot the photo fills. Posters use a warmer manila paper
+  (`#EFE3C8`) instead of near-white, in both the game and the server PNG. The classic Main bar uses the generic blank
+  `GNAVBTN`/`GOVALBTN` keys with crisp drawn labels (including GO) and sits at the same place on every screen, Mudroom
+  included.
 
 ### Display
 

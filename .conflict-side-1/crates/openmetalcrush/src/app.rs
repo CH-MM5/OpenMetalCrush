@@ -239,6 +239,9 @@ pub struct App {
     photo_confirm: bool,
     photo_result: Option<crate::photo::PhotoResult>,
     photo_replay_text: Option<(String, String)>,
+    /// The actual draft/event poster the photo picker previews live on the Mudroom wall.
+    photo_poster: crate::replay_bar::PhotoPoster,
+    photo_ui: crate::replay_bar::PhotoUi,
     /// Dev check (`OMC_PHOTO_TEST=<out.png>`): frames spent in the photo replay before it confirms itself.
     photo_test_frames: u32,
     /// The settings and the egui panels (Options, POD manager, console, error dialog; `panels`).
@@ -454,6 +457,8 @@ impl App {
             photo_confirm: false,
             photo_result: None,
             photo_replay_text: None,
+            photo_poster: Default::default(),
+            photo_ui: Default::default(),
             photo_test_frames: 0,
             args,
             launched,
@@ -3627,11 +3632,12 @@ impl App {
     /// Opens the post-race photo replay (`crate::photo`): the whole race's replay, paused, with the photo bar so the
     /// player can scrub to a frame of their truck for the Mudroom poster. The replay's text and truck are kept for
     /// the event's soft ghost.
-    pub(crate) fn begin_photo_replay(&mut self, file: &crate::replay::ReplayFile) {
+    pub(crate) fn begin_photo_replay(&mut self, file: &crate::replay::ReplayFile, poster: crate::replay_bar::PhotoPoster) {
         if self.photo_started {
             return;
         }
         self.photo_started = true;
+        self.photo_poster = poster;
         let text = crate::replay::replay_text(&file.replay, file.conditions.as_ref());
         let truck = file.replay.vehicles.first().map(|v| v.truck.clone()).unwrap_or_default();
         self.photo_replay_text = Some((text, truck));
@@ -3737,6 +3743,7 @@ impl App {
                 self.photo_mode = true;
                 self.photo_started = true;
                 self.photo_replay_text = Some((text, truck));
+                self.photo_poster = crate::replay_bar::PhotoPoster::default();
                 if let Some(v) = self.replay.as_mut() {
                     v.photo_pause();
                     let _ = v.act(crate::replay_bar::ReplayAction::Camera(crate::replay_bar::PHOTO_CAMERAS[0].0));
@@ -3765,6 +3772,7 @@ impl App {
         }
         let capture = photo && std::mem::take(&mut self.photo_confirm);
         let mut photo_capture: Option<Option<String>> = None;
+        let poster = self.photo_poster.clone();
         {
         let (Some(v), Some(run)) = (self.replay.as_mut(), self.run.as_mut()) else { return false };
         if photo {
@@ -3817,7 +3825,7 @@ impl App {
         self.bodies_lent = true;
         // Over the picture: the names, the caption and the version mark (`race_hud::replay_layer`), then the panels'
         // egui pass with the controls' bar.
-        let (shell, pads, race_hud, window) = (&mut self.shell, &mut self.pads, &self.race_hud, &run.window);
+        let (shell, pads, race_hud, window, photo_ui) = (&mut self.shell, &mut self.pads, &self.race_hud, &run.window, &mut self.photo_ui);
         let strings = shell.strings();
         let ppp = window.scale_factor();
         let mut bar = crate::replay_bar::BarOut::default();
@@ -3848,7 +3856,11 @@ impl App {
                 },
             );
             actions = shell.frame_with(window, renderer, pads, hud, |ctx| {
-                bar = if photo { crate::replay_bar::show_photo(ctx, &strings, &o.bar) } else { crate::replay_bar::show(ctx, &strings, &o.bar) };
+                bar = if photo {
+                    crate::replay_bar::show_photo(ctx, &strings, &o.bar, &poster, photo_ui)
+                } else {
+                    crate::replay_bar::show(ctx, &strings, &o.bar)
+                };
             });
         });
         v.bar_height = bar.height as f64;
@@ -3862,7 +3874,9 @@ impl App {
         }
         if capture {
             run.renderer.wait_idle();
-            let url = run.renderer.read_hidden_frame().and_then(|(w, h, px)| crate::photo::photo_from_frame(w as usize, h as usize, &px));
+            let url = run.renderer.read_hidden_frame().and_then(|(w, h, px)| {
+                crate::photo::photo_from_frame_at(w as usize, h as usize, &px, poster.rules.slots, poster.live_slot)
+            });
             photo_capture = Some(url);
         } else {
         // The film's sound (`crate::replay::ReplayAudio::hear`).

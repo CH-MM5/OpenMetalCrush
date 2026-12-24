@@ -129,7 +129,7 @@ pub struct HallReplayInfo {
     pub difficulty: Option<u32>,
 }
 
-/// Another recorded run raced against live as a see-through ghost (OMC only).
+/// Another recorded run raced against live as a see-through ghost (Mudroom stores every racer's replay).
 #[derive(Debug, Clone, PartialEq)]
 pub struct GhostRaceRun {
     /// The recorded truck's file (built with the race so the ghost has a model).
@@ -138,7 +138,7 @@ pub struct GhostRaceRun {
     pub replay_text: String,
 }
 
-/// A saved Hall of Fame recording (or another recorded run) to race against as a see-through ghost: its replay key,
+/// A saved Hall of Fame recording (or Mudroom recorded run) to race against as a see-through ghost: its replay key,
 /// the recorded truck's file (built with the race so the ghost has a model), and the race conditions it carries.
 #[derive(Debug, Clone, PartialEq)]
 pub struct GhostRaceParams {
@@ -147,7 +147,7 @@ pub struct GhostRaceParams {
     pub conditions: Option<RaceConditions>,
     /// The replay's text when it does not live in the player's Hall of Fame files (OMC only).
     pub replay_text: Option<String>,
-    /// More ghosts raced alongside the first (OMC only).
+    /// More ghosts raced alongside the first (Mudroom: every submitted racer except the player).
     pub extra: Vec<GhostRaceRun>,
 }
 

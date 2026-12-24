@@ -11,14 +11,20 @@ use crate::bitmap::nav::{Dir, Rect};
 use crate::bitmap::stage::{frame, Bar, BarAction, FrameSpec};
 use crate::bitmap::ui::{Align, ButtonStyle, FontKind, Key, Ui, PRESS_SOUND};
 use omc_rules::mudroom::*;
+use omc_rules::settings::WeatherChoice;
 
-const WALL_CLIP: Rect = [0.0, 119.0, 640.0, 310.0];
+const WALL_CLIP: Rect = [0.0, 112.0, 640.0, 298.0];
 const SHEET_W: f32 = 228.0;
 const SHEET_H: f32 = 310.0;
-const PITCH: f32 = 233.0;
+/// The wall's flyers are drawn a touch smaller so the row ends above the shared bottom bar (which starts at y=410).
+const WALL_SCALE: f32 = 0.94;
+const WALL_TOP: f32 = 118.0;
+const WALL_SHEET_W: f32 = SHEET_W * WALL_SCALE;
+const WALL_SHEET_H: f32 = SHEET_H * WALL_SCALE;
+const PITCH: f32 = 219.0;
 
 const INK: [u8; 4] = [27, 23, 20, 255];
-const PAPER: [u8; 4] = [251, 241, 218, 255];
+const PAPER: [u8; 4] = [239, 227, 200, 255];
 const DARK_RED: [u8; 4] = [168, 58, 20, 255];
 const MUTED_INK: [u8; 4] = [92, 76, 58, 255];
 const GOLD: [u8; 4] = [242, 183, 5, 255];
@@ -47,18 +53,22 @@ impl Default for Mudroom {
 impl Mudroom {
     pub fn new(ctx: &mut MenuContext) -> Mudroom {
         let name = player_name(ctx);
+        let pending_toast = ctx.data.mudroom.toast.take();
         let mud = &mut ctx.data.mudroom;
         mud.sync_identity(&name);
         mud.ensure_seeded(&name);
         mud.refresh = true;
         let mut m = Mudroom::default();
+        if let Some(t) = pending_toast {
+            m.toast = Some((t, ctx.now_ms));
+        }
         m.view = match &mud.open {
             MudroomOpen::Wall => View::Wall,
             MudroomOpen::Detail { id } => View::Detail(id.clone()),
             MudroomOpen::Make => View::Make,
             MudroomOpen::Posted { id } => View::Posted(id.clone()),
         };
-        // A dev check for screenshots (`OMC_MUDROOM_VIEW=detail:creek|make|make-creek|make-time|posted`).
+        // A dev check for screenshots (`OMC_MUDROOM_VIEW=detail:scrapyard|make|make-joined|make-time|posted`).
         if let Ok(v) = std::env::var("OMC_MUDROOM_VIEW") {
             let mud = &mut ctx.data.mudroom;
             if let Some(id) = v.strip_prefix("detail:") {
@@ -66,8 +76,8 @@ impl Mudroom {
             } else if v == "make" {
                 mud.new_draft();
                 m.view = View::Make;
-            } else if v == "make-creek" {
-                mud.finish_creek_run(&name, 100_550, 1);
+            } else if v == "make-joined" {
+                mud.finish_event_run(FIRST_EVENT_ID, &name, 100_550, 1);
                 mud.draft.title = "SUNDAY SUNDAY SUNDAY".into();
                 m.view = View::Make;
             } else if v == "make-time" {
@@ -76,7 +86,7 @@ impl Mudroom {
                 mud.draft.slots = 5;
                 mud.draft.attempts = 2;
                 mud.draft.laps = 20;
-                mud.draft.track = "BARN YARD".into();
+                mud.draft.track = "SIDEWINDER CANYON".into();
                 mud.draft.condition = "STORM".into();
                 mud.finish_draft_run(101_200, 2);
                 m.view = View::Make;
@@ -218,14 +228,14 @@ fn draw_landscape(ui: &mut Ui, r: Rect, condition: &str, seed: usize) {
     }
 }
 
-fn draw_photo(ui: &mut Ui, ctx: &mut MenuContext, r: Rect, shot: &MudroomShot, track: &str, smooth: bool) {
+fn draw_photo(ui: &mut Ui, ctx: &mut MenuContext, r: Rect, shot: &MudroomShot, rules: &MudroomRules, smooth: bool) {
     let old_clip = ui.clip_push(r);
     let stem = {
-        let file = mudroom_track_for(ctx, track);
+        let file = rules.resolved_track_file();
         ctx.catalog
             .track(&file)
             .and_then(|t| omc_rules::menu_data::track_preview_bmp(Some(t)).map(String::from))
-            .unwrap_or_else(|| track_stem(track).to_string())
+            .unwrap_or_else(|| rules.resolved_track_stem())
     };
     let img = ctx.art.track_picture(&stem);
     let mut real = false;
@@ -239,7 +249,7 @@ fn draw_photo(ui: &mut Ui, ctx: &mut MenuContext, r: Rect, shot: &MudroomShot, t
         let sy = (img.height as f32 - sh) / 2.0;
         ui.image(&img, [sx, sy, sw, sh], r, smooth);
     } else {
-        draw_landscape(ui, r, &shot.condition, (track.len() + shot.cam as usize) % 7);
+        draw_landscape(ui, r, &shot.condition, (rules.track.len() + shot.cam as usize) % 7);
     }
     if let Some(t) = tint_of(&shot.condition) {
         ui.fill(r, t);
@@ -399,7 +409,7 @@ fn draw_sheet(ui: &mut Ui, ctx: &mut MenuContext, s: &Sheet, ox: f32, oy: f32, s
         if let Some(img) = replay_photo.as_ref() {
             draw_image_cover(ui, img, hero, scale > 1.1);
         } else {
-            draw_photo(ui, ctx, hero, &s.photo, &s.rules.track, scale > 1.1);
+            draw_photo(ui, ctx, hero, &s.photo, &s.rules, scale > 1.1);
         }
         draw_ghost_badge(ui, ctx, [lx(12.0), ly(16.0), 50.0 * scale, 45.0 * scale]);
         draw_badge_tag(ui, ctx, [lx(139.0), ly(15.0), 76.0 * scale, 22.0 * scale], s.full());
@@ -473,7 +483,7 @@ fn draw_sheet(ui: &mut Ui, ctx: &mut MenuContext, s: &Sheet, ox: f32, oy: f32, s
             let npx = fit_font(ui, &name, cell_w * scale, fp(8.0), fp(6.0), true);
             text_center(ui, FontKind::ArialPx(npx, true), cell[0] + cell[2] / 2.0, ly(253.0), &name, INK);
             if !compact {
-                let t = fmt_time(r.best_ms);
+                let t = if r.best_ms > 0 { fmt_time(r.best_ms) } else { "NO TIME".into() };
                 text_center(ui, FontKind::ArialPx(fp(7.0), true), cell[0] + cell[2] / 2.0, ly(264.0), &t, DARK_RED);
                 let wl = if r.wheels_lost == 1 { "1 WHEEL LOST".into() } else { format!("{} WHEELS LOST", r.wheels_lost) };
                 text_center(ui, FontKind::ArialPx(fp(6.0), true), cell[0] + cell[2] / 2.0, ly(273.0), &wl, MUTED_INK);
@@ -504,8 +514,11 @@ fn draw_sheet(ui: &mut Ui, ctx: &mut MenuContext, s: &Sheet, ox: f32, oy: f32, s
             let racer = s.racers.get(1 + mid + j);
             if let Some(r) = racer {
                 match r.shot_image.as_deref().and_then(|data| ctx.art.decode_photo(data)) {
-                    Some(img) => draw_image_cover(ui, &img, cell, false),
-                    None => draw_helmet(ui, cell, &r.name, r.shot.as_ref(), true),
+                    Some(img) => {
+                        let icon = [cell[0], cell[1], 18.0 * scale, 18.0 * scale];
+                        draw_image_cover(ui, &img, icon, false);
+                    }
+                    None => draw_helmet(ui, [cell[0], cell[1], 18.0 * scale, 18.0 * scale], &r.name, r.shot.as_ref(), true),
                 }
                 // name beside the icon
                 let name = r.name.clone();
@@ -572,7 +585,7 @@ impl Mudroom {
         let mut open_event: Option<String> = None;
         // Scrolling flyer row: the New Event plate scrolls with the posters (inside the row's clip).
         let n = mud.events.len() as f32;
-        let max_scroll = (125.0 + (n - 1.0) * PITCH + SHEET_W - 640.0).max(0.0);
+        let max_scroll = (125.0 + (n - 1.0) * PITCH + WALL_SHEET_W - 640.0).max(0.0);
         let wheel = ui.wheel_over(WALL_CLIP);
         if wheel != 0.0 {
             self.wall_scroll += wheel * 64.0;
@@ -633,20 +646,20 @@ impl Mudroom {
         }
         for (i, ev) in events.iter().enumerate() {
             let x = 125.0 + i as f32 * PITCH - self.wall_scroll;
-            if x + SHEET_W < WALL_CLIP[0] || x > WALL_CLIP[0] + WALL_CLIP[2] {
+            if x + WALL_SHEET_W < WALL_CLIP[0] || x > WALL_CLIP[0] + WALL_CLIP[2] {
                 continue;
             }
             let clipped_x = x.max(WALL_CLIP[0]);
-            let clipped_w = (x + SHEET_W).min(WALL_CLIP[0] + WALL_CLIP[2]) - clipped_x;
+            let clipped_w = (x + WALL_SHEET_W).min(WALL_CLIP[0] + WALL_CLIP[2]) - clipped_x;
             if clipped_w <= 0.0 {
                 continue;
             }
-            let hit = [clipped_x, 119.0, clipped_w, SHEET_H];
+            let hit = [clipped_x, WALL_TOP, clipped_w, WALL_SHEET_H];
             let hovered = ui.hovered_rect(hit);
             let sheet = Sheet::from_event(ev);
-            draw_sheet(ui, ctx, &sheet, x, 119.0, 1.0, true, false);
+            draw_sheet(ui, ctx, &sheet, x, WALL_TOP, WALL_SCALE, true, false);
             if hovered {
-                ui.frame_rect([x + 1.0, 120.0, SHEET_W - 2.0, SHEET_H - 2.0], [255, 222, 96, 200]);
+                ui.frame_rect([x + 1.0, WALL_TOP + 1.0, WALL_SHEET_W - 2.0, WALL_SHEET_H - 2.0], [255, 222, 96, 200]);
             }
             if ui.hit_button(&format!("mudroom.event.{}", ev.id), hit, true) {
                 open_event = Some(ev.id.clone());
@@ -796,7 +809,7 @@ impl Mudroom {
             if ly > panel[1] + panel[3] - 16.0 {
                 break;
             }
-            let line = format!("{}  {}  ·  {} WHEELS LOST", r.name, fmt_time(r.best_ms), r.wheels_lost);
+            let line = format!("{}  {}  ·  {} WHEELS LOST", r.name, r.time_text(), r.wheels_lost);
             let _ = i;
             ui.text_clipped(FontKind::ArialPx(8, true), px + 10.0, ly, &line, [232, 228, 216, 255], None);
             ly += 12.0;
@@ -807,10 +820,10 @@ impl Mudroom {
         Nav::Stay
     }
 
-    /// Starts a Mudroom race: Flow A (Creek) or the draft's `SET A TIME` / `RACE AGAIN`.
+    /// Starts a Mudroom race on an event, or the draft's `SET A TIME` / `RACE AGAIN`.
     fn start_race(&mut self, ctx: &mut MenuContext, ev: &MudroomEvent, kind: &str, name: &str) -> Result<(), String> {
         let rules = ev.rules.clone();
-        let track_file = mudroom_track_for(ctx, &rules.track);
+        let track_file = mudroom_track_for(ctx, &rules);
         let Some(track) = ctx.catalog.track(&track_file).cloned() else {
             return Err(format!("{} is not in this install: add the track to race this event.", rules.track));
         };
@@ -864,8 +877,11 @@ impl Mudroom {
         if !ctx.data.mudroom.draft.can_run() {
             return Err("Out of attempts on this event.".into());
         }
+        if !ctx.data.mudroom.draft.has_time() {
+            sync_draft_to_races(ctx);
+        }
         let rules = ctx.data.mudroom.draft.rules();
-        let track_file = mudroom_track_for(ctx, &rules.track);
+        let track_file = mudroom_track_for(ctx, &rules);
         let Some(track) = ctx.catalog.track(&track_file).cloned() else {
             return Err(format!("{} is not in this install: add the track to race this event.", rules.track));
         };
@@ -925,6 +941,10 @@ impl Mudroom {
         }
         ui.fill([0.0, 0.0, 640.0, 432.0], [6, 10, 8, 178]);
         let now = ctx.now_ms;
+        // A draft with no time yet takes its track, laps and weather from the Races screen's current setup.
+        if !ctx.data.mudroom.draft.has_time() {
+            sync_draft_to_races(ctx);
+        }
         let name = player_name(ctx);
         let server = ctx.data.mudroom.server.clone();
         // Snapshot the draft for drawing the preview; edit the real draft through controls.
@@ -972,7 +992,6 @@ impl Mudroom {
             ui.text_clipped(FontKind::ArialPx(13, true), px + 8.0, 34.0, &line, [255, 255, 255, 255], None);
             ui.text_clipped(FontKind::ArialPx(8, true), px + 8.0, 54.0, &draft.attempt_line(), [232, 228, 216, 255], None);
             let hint = match draft.source.as_str() {
-                "creek" => "YOUR CREEK LAP IS IN — TITLE IT AND POST.",
                 "copy" => "EDITING A POSTED EVENT.",
                 "joined" => "YOUR LAP IS ON THE POSTER — TITLE YOUR OWN AND POST.",
                 _ => "TIME SET — TITLE IT AND POST.",
@@ -1035,30 +1054,12 @@ impl Mudroom {
         if ui.select("mudroom.ghost", [px + 258.0, 170.0, 60.0, 22.0], &ghost_opts, &mut ghost_i, true) {
             mud.draft.ghost = if ghost_i == 1 { "hard".into() } else { "soft".into() };
         }
-        // Row 2: TRACK, LAPS, condition — dark/yellow selects only while there is no time; light plain values once recorded.
-        if !has_time {
-            let track_opts: Vec<String> = TRACKS.iter().map(|t| t.to_string()).collect();
-            let mut track_i = TRACKS.iter().position(|t| *t == mud.draft.track).unwrap_or(0);
-            ui.text_clipped(label_f, px + 8.0, 204.0, "TRACK", label_c, None);
-            if ui.select("mudroom.track", [px + 46.0, 198.0, 122.0, 22.0], &track_opts, &mut track_i, true) {
-                mud.draft.track = TRACKS[track_i].into();
-            }
-            let lap_opts: Vec<String> = (1..=LAP_OPTS).map(|n| n.to_string()).collect();
-            let mut lap_i = (mud.draft.laps.clamp(1, LAP_OPTS) - 1) as usize;
-            ui.text_clipped(label_f, px + 180.0, 204.0, "LAPS", label_c, None);
-            if ui.select("mudroom.laps", [px + 214.0, 198.0, 46.0, 22.0], &lap_opts, &mut lap_i, true) {
-                mud.draft.laps = lap_i as u8 + 1;
-            }
-            let cond_opts: Vec<String> = CONDITIONS.iter().map(|c| c.to_string()).collect();
-            let mut cond_i = CONDITIONS.iter().position(|c| *c == mud.draft.condition).unwrap_or(0);
-            ui.text_clipped(label_f, px + 270.0, 204.0, "COND", label_c, None);
-            if ui.select("mudroom.condition", [px + 304.0, 198.0, 68.0, 22.0], &cond_opts, &mut cond_i, true) {
-                mud.draft.condition = CONDITIONS[cond_i].into();
-            }
-        } else {
-            let locked = format!("TRACK {} · LAPS {} · {}", mud.draft.track, mud.draft.laps, mud.draft.condition);
-            ui.text_clipped(FontKind::ArialPx(9, true), px + 8.0, 203.0, &locked, [236, 232, 220, 255], None);
-        }
+        // Track, laps and weather come from the Races screen (never edited on the Mudroom page).
+        let lap_word = if mud.draft.laps == 1 { "1 LAP".to_string() } else { format!("{} LAPS", mud.draft.laps) };
+        let setup = format!("{} · {} · {}", mud.draft.track, lap_word, mud.draft.condition);
+        ui.text_clipped(label_f, px + 8.0, 204.0, "RACES SCREEN", label_c, None);
+        let spx = fit_font(ui, &setup, 272.0, 9, 6, true);
+        ui.text_clipped(FontKind::ArialPx(spx, true), px + 100.0, 203.0, &setup, [236, 232, 220, 255], None);
         // RACE AGAIN (recorded draft only).
         let mut y = 228.0;
         if has_time {
@@ -1079,7 +1080,9 @@ impl Mudroom {
             }
             y += 44.0;
         } else {
-            if ui.button("mudroom.set_time", [px + 8.0, y, pw - 16.0, 32.0], "SET A TIME ▶", ButtonStyle::Primary, true) {
+            let can = mud.draft.can_run();
+            let label = if can { "SET A TIME ▶".to_string() } else { mud.draft.race_again_label() };
+            if ui.button("mudroom.set_time", [px + 8.0, y, pw - 16.0, 32.0], &label, ButtonStyle::Primary, can) {
                 do_set_time = true;
             }
             y += 40.0;
@@ -1090,7 +1093,6 @@ impl Mudroom {
             do_back = true;
         }
         let hint = match (has_time, mud.draft.source.as_str()) {
-            (true, "creek") => "RACE AGAIN RUNS YOUR DRAFT — IT NEVER SPENDS CREEK ATTEMPTS.",
             (true, "copy") => "EDITING KEEPS THE RECORDED RUN LOCKED.",
             (true, _) => "ATTEMPTS AND GHOST STAY EDITABLE; TRACK, LAPS AND WEATHER ARE LOCKED.",
             (false, _) => "BUILD THE FLYER, THEN SET A TIME TO GET YOUR RACE SHOT.",
@@ -1223,18 +1225,91 @@ fn wrap_text(ui: &Ui, font: FontKind, text: &str, max_w: f32) -> Vec<String> {
     lines
 }
 
-/// The track file a Mudroom display track races on, falling back to the first circuit track in the catalogue.
-fn mudroom_track_for(ctx: &MenuContext, track_name: &str) -> String {
-    let wanted = track_file(track_name);
-    if ctx.catalog.track(wanted).is_some() {
-        return wanted.to_string();
+/// The Mudroom condition for a Races-screen weather index (Clear, Cloudy, Rain -> Storm, Dusk; similar weathers
+/// borrow the closest of the four).
+fn condition_for_weather(w: u32) -> &'static str {
+    match w {
+        0 => "CLEAR",
+        1 | 2 | 3 => "CLOUDY",
+        4 | 5 => "STORM",
+        6 | 7 | 8 => "DUSK",
+        _ => "CLEAR",
+    }
+}
+
+/// The Races screen's current setup: track display name, track file, laps, Mudroom condition. Uses `race_config`
+/// when the Races screen has set it, otherwise the saved track/length/weather it would open with.
+fn races_setup(ctx: &MenuContext) -> (String, String, u8, String) {
+    let mut file = String::new();
+    let mut laps = 0u32;
+    let mut weather: Option<u32> = None;
+    let mut have = false;
+    if let Some(cfg) = ctx.race_config.as_ref() {
+        file = cfg.track.clone();
+        laps = cfg.laps;
+        weather = cfg.weather;
+        have = !file.is_empty();
+    }
+    if !have {
+        if let Some(t) = ctx.data.extra_str("lastTrack").and_then(|f| ctx.catalog.track(&f).cloned()) {
+            file = t.file.clone();
+            laps = ctx.data.settings.track_length(&t.file, &t.race_type, t.default_laps);
+            have = true;
+        }
+    }
+    if !have {
+        if let Some(t) = ctx.tracks_shown().into_iter().next().cloned() {
+            file = t.file.clone();
+            laps = ctx.data.settings.track_length(&t.file, &t.race_type, t.default_laps);
+            have = true;
+        }
+    }
+    if !have {
+        return ("FARM ROAD 29".into(), "TPARK.SIT".into(), 1, "CLEAR".into());
+    }
+    if weather.is_none() {
+        weather = match ctx.data.settings.weather {
+            WeatherChoice::Fixed(w) => Some(w),
+            WeatherChoice::Random => None,
+        };
+    }
+    let (name, default_laps) = match ctx.catalog.track(&file) {
+        Some(t) => (t.name.clone(), t.default_laps),
+        None => (track_file_stem(&file), 0),
+    };
+    if laps == 0 {
+        laps = default_laps.max(1);
+    }
+    let cond = condition_for_weather(weather.unwrap_or(0));
+    (name.to_uppercase(), file, laps.clamp(1, LAP_OPTS as u32) as u8, cond.to_string())
+}
+
+/// Syncs a no-time draft's track, laps and weather from the Races screen (they are never edited on the Mudroom page).
+fn sync_draft_to_races(ctx: &mut MenuContext) {
+    let (track, file, laps, condition) = races_setup(ctx);
+    let d = &mut ctx.data.mudroom.draft;
+    d.track = track;
+    d.track_file = Some(file);
+    d.laps = laps;
+    d.condition = condition;
+}
+
+/// The track file a Mudroom event races on: its carried file first, then the stock name map, then a catalogue match.
+/// Falls back to the first raceable track in the catalogue when the chosen one is not installed.
+fn mudroom_track_for(ctx: &MenuContext, rules: &MudroomRules) -> String {
+    let wanted = rules.resolved_track_file();
+    if ctx.catalog.track(&wanted).is_some() {
+        return wanted;
+    }
+    if let Some(t) = ctx.catalog.tracks.iter().find(|t| t.name.eq_ignore_ascii_case(&rules.track) && !t.hidden && !t.free_roam_only) {
+        return t.file.clone();
     }
     ctx.catalog
         .tracks
         .iter()
         .find(|t| !t.hidden && !t.free_roam_only && t.race_type != "drag" && t.race_type != "freeroam")
         .map(|t| t.file.clone())
-        .unwrap_or_else(|| wanted.to_string())
+        .unwrap_or(wanted)
 }
 
 impl Screen for Mudroom {
@@ -1284,8 +1359,8 @@ mod tests {
     fn wall_to_detail_to_race_and_new_event_to_posted() {
         let mut h = Harness::new();
         h.catalog.tracks.push(omc_rules::catalog::CatalogTrack {
-            file: "TPARK.SIT".into(),
-            name: "Farm Road 29".into(),
+            file: "JUNK.SIT".into(),
+            name: "Scrapyard Run".into(),
             race_type: "circuit".into(),
             ..Default::default()
         });
@@ -1296,27 +1371,27 @@ mod tests {
         assert!(!h.data.mudroom.player_id.is_empty());
         assert!(h.data.mudroom.refresh);
 
-        // Click the first wall flyer: Creek's detail opens.
+        // Click the first wall flyer: its detail opens.
         let (_, _) = h.frame(&mut s, &net, Some([200.0, 274.0]), "", vec![]);
-        assert_eq!(h.data.mudroom.open, MudroomOpen::Detail { id: "creek".into() });
+        assert_eq!(h.data.mudroom.open, MudroomOpen::Detail { id: FIRST_EVENT_ID.into() });
 
-        // In Creek's detail: a recorded ghost replay rides along with the race request (soft ghost).
-        h.data.mudroom.event_mut("creek").unwrap().ghost_replay = Some("REPLAY TEXT".into());
-        h.data.mudroom.event_mut("creek").unwrap().ghost_truck = Some("BIGFOOT.TRK".into());
+        // In its detail: a recorded ghost replay rides along with the race request (soft ghost).
+        h.data.mudroom.event_mut(FIRST_EVENT_ID).unwrap().ghost_replay = Some("REPLAY TEXT".into());
+        h.data.mudroom.event_mut(FIRST_EVENT_ID).unwrap().ghost_truck = Some("BIGFOOT.TRK".into());
         let (_, actions) = h.frame(&mut s, &net, Some([450.0, 228.0]), "", vec![]);
         let started = actions.iter().find_map(|a| match a {
             MenuAction::StartRace(req) => Some(req),
             _ => None,
         });
         let req = started.expect("RACE starts a race");
-        assert_eq!(req.track, "TPARK.SIT");
+        assert_eq!(req.track, "JUNK.SIT");
         assert_eq!(req.laps, 1);
         assert_eq!(req.weather, Some(0));
         let ghost = req.ghost.as_ref().expect("soft ghost from the event replay");
         assert_eq!(ghost.truck, "BIGFOOT.TRK");
         assert_eq!(ghost.replay_text.as_deref(), Some("REPLAY TEXT"));
         assert_eq!(h.data.mudroom.pending_race.as_ref().map(|p| p.kind.as_str()), Some("event"));
-        assert_eq!(h.data.mudroom.pending_race.as_ref().map(|p| p.event_id.as_str()), Some("creek"));
+        assert_eq!(h.data.mudroom.pending_race.as_ref().map(|p| p.event_id.as_str()), Some(FIRST_EVENT_ID));
 
         // Back to the wall, click NEW EVENT: the no-time editor opens.
         h.data.mudroom.open = MudroomOpen::Wall;
@@ -1334,7 +1409,7 @@ mod tests {
             d.slots = 5;
             d.attempts = 2;
             d.laps = 20;
-            d.track = "BARN YARD".into();
+            d.track = "SIDEWINDER CANYON".into();
             d.condition = "STORM".into();
             d.time_ms = Some(101_200);
             d.wheels_lost = 2;
@@ -1402,13 +1477,13 @@ mod tests {
     #[test]
     fn racing_an_event_carries_every_other_racers_ghost() {
         let mut h = Harness::new();
-        h.catalog.tracks.push(omc_rules::catalog::CatalogTrack { file: "TPARK.SIT".into(), name: "Farm Road 29".into(), race_type: "circuit".into(), ..Default::default() });
+        h.catalog.tracks.push(omc_rules::catalog::CatalogTrack { file: "JUNK.SIT".into(), name: "Scrapyard Run".into(), race_type: "circuit".into(), ..Default::default() });
         h.catalog.trucks.push(omc_rules::catalog::CatalogTruck { file: "BIGFOOT.TRK".into(), name: "Bigfoot".into(), ..Default::default() });
         let net = NetView::default();
         let (mut s, _) = h.with(&net, |ctx| Mudroom::new(ctx));
         let pid = h.data.mudroom.player_id.clone();
         {
-            let ev = h.data.mudroom.event_mut("creek").unwrap();
+            let ev = h.data.mudroom.event_mut(FIRST_EVENT_ID).unwrap();
             ev.racers[0].ghost_replay = Some("HOST GHOST".into());
             ev.racers[0].ghost_truck = Some("BIGFOOT.TRK".into());
             ev.racers[1].ghost_replay = Some("RABBIT GHOST".into());
@@ -1433,6 +1508,50 @@ mod tests {
     }
 
     #[test]
+    fn a_new_draft_takes_track_laps_and_condition_from_the_races_screen() {
+        use crate::bitmap::context::RaceConfig;
+        let mut h = Harness::new();
+        h.catalog.tracks.push(omc_rules::catalog::CatalogTrack {
+            file: "LEARNING.SIT".into(),
+            name: "Learning To Fly".into(),
+            race_type: "circuit".into(),
+            default_laps: 2,
+            ..Default::default()
+        });
+        h.catalog.trucks.push(omc_rules::catalog::CatalogTruck { file: "BIGFOOT.TRK".into(), name: "Bigfoot".into(), ..Default::default() });
+        h.race_config = Some(RaceConfig {
+            mode: "circuit".into(),
+            track: "LEARNING.SIT".into(),
+            laps: 5,
+            difficulty: 1,
+            game_mode: "default".into(),
+            opponents: Vec::new(),
+            weather: Some(6),
+            free_roam: false,
+            spectator: false,
+            playable: true,
+        });
+        h.data.mudroom.new_draft();
+        let net = NetView::default();
+        let (mut s, _) = h.with(&net, |ctx| Mudroom::new(ctx));
+        let _ = h.frame(&mut s, &net, None, "", vec![]);
+        assert_eq!(h.data.mudroom.draft.track, "LEARNING TO FLY");
+        assert_eq!(h.data.mudroom.draft.track_file.as_deref(), Some("LEARNING.SIT"));
+        assert_eq!(h.data.mudroom.draft.laps, 5);
+        assert_eq!(h.data.mudroom.draft.condition, "DUSK");
+        assert!(h.texts.iter().any(|t| t.contains("LEARNING TO FLY · 5 LAPS · DUSK")), "{:?}", h.texts);
+        // The SET A TIME button starts a race on that exact Races setup.
+        let (_, actions) = h.frame(&mut s, &net, Some([300.0, 244.0]), "", vec![]);
+        let req = actions.iter().find_map(|a| match a {
+            MenuAction::StartRace(req) => Some(req),
+            _ => None,
+        }).expect("SET A TIME starts a race");
+        assert_eq!(req.track, "LEARNING.SIT");
+        assert_eq!(req.laps, 5);
+        assert_eq!(req.weather, Some(6));
+    }
+
+    #[test]
     fn the_wall_scrolls_both_ways_and_the_arrows_work_over_posters() {
         let mut h = Harness::new();
         let net = NetView::default();
@@ -1441,13 +1560,13 @@ mod tests {
         assert_eq!(s.wall_scroll, 0.0);
         // The right arrow sits over the third flyer's clipped corner: its click must still scroll the wall.
         let (_, _) = h.frame(&mut s, &net, Some([616.0, 388.0]), "", vec![]);
-        assert!((s.wall_scroll - 233.0).abs() < 0.1, "right arrow scrolled to {}", s.wall_scroll);
+        assert!((s.wall_scroll - PITCH).abs() < 0.1, "right arrow scrolled to {}", s.wall_scroll);
         // The left arrow scrolls back.
         let (_, _) = h.frame(&mut s, &net, Some([24.0, 388.0]), "", vec![]);
         assert!(s.wall_scroll.abs() < 0.1, "left arrow scrolled to {}", s.wall_scroll);
         // Left and right arrow keys scroll too.
         let (_, _) = h.frame(&mut s, &net, None, "", vec![Key::Arrow(Dir::Right)]);
-        assert!((s.wall_scroll - 233.0).abs() < 0.1, "right key scrolled to {}", s.wall_scroll);
+        assert!((s.wall_scroll - PITCH).abs() < 0.1, "right key scrolled to {}", s.wall_scroll);
         // With the wall scrolled, the New Event plate has moved off to the left with the posters.
         let new_x = 7.0 - s.wall_scroll;
         assert!(new_x + 114.0 < 0.0, "New Event should be scrolled off: x={new_x}");
@@ -1462,7 +1581,7 @@ mod tests {
         let net = NetView::default();
         let (mut s, _) = h.with(&net, |ctx| Mudroom::new(ctx));
         let _ = h.frame(&mut s, &net, Some([200.0, 274.0]), "", vec![]);
-        assert_eq!(h.data.mudroom.open, MudroomOpen::Detail { id: "creek".into() });
+        assert_eq!(h.data.mudroom.open, MudroomOpen::Detail { id: FIRST_EVENT_ID.into() });
         // The bottom Mudroom Events key is clickable in a sub-view and takes the player back to the wall.
         let (_, _) = h.frame(&mut s, &net, Some([446.0, 430.0]), "", vec![]);
         assert_eq!(h.data.mudroom.open, MudroomOpen::Wall);

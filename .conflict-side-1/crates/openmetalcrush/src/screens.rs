@@ -87,16 +87,22 @@ impl ArtCache {
 impl Art for ArtCache {
     fn ui_image(&mut self, name: &str) -> Option<Image> {
         self.image(format!("ui:{}", name.to_uppercase()), |v| {
-            let image = ui_art::ui_image(v, name).or_else(|| bundled_ui_image(name));
+            let mut image = ui_art::ui_image(v, name).or_else(|| bundled_ui_image(name))?;
             // Prefer custom POD strips, with built-in art for the extra window controls.
-            let bundled: &[u8] = match name {
-                "MAXBTN" => include_bytes!("../../../assets/ui/MAXBTN.png"),
-                "RESTBTN" => include_bytes!("../../../assets/ui/RESTBTN.png"),
-                "OPTNBTN" => include_bytes!("../../../assets/ui/OPTNBTN.png"),
-                _ => return image,
-            };
-            image.filter(|i| if name == "OPTNBTN" { i.width >= 80 && i.height >= 76 } else { i.width == 20 && i.height >= 80 })
-                .or_else(|| omc_assets::image::decode_png_rgba(bundled).ok())
+            if let Some(bundled) = match name {
+                "MAXBTN" => Some(include_bytes!("../../../assets/ui/MAXBTN.png").as_slice()),
+                "RESTBTN" => Some(include_bytes!("../../../assets/ui/RESTBTN.png").as_slice()),
+                "OPTNBTN" => Some(include_bytes!("../../../assets/ui/OPTNBTN.png").as_slice()),
+                _ => None,
+            } {
+                let custom = image.clone();
+                let ok = if name == "OPTNBTN" { custom.width >= 80 && custom.height >= 76 } else { custom.width == 20 && custom.height >= 80 };
+                image = ok.then_some(custom).or_else(|| omc_assets::image::decode_png_rgba(bundled).ok())?;
+            }
+            if name.eq_ignore_ascii_case("PSTRBTN") {
+                crate::photo::tint_paper_image(&mut image);
+            }
+            Some(image)
         })
     }
     fn track_picture(&mut self, stem: &str) -> Option<Image> {
@@ -168,6 +174,9 @@ fn bundled_ui_image(name: &str) -> Option<omc_assets::image::Image> {
         "EFULLBTN" => include_bytes!("../../../assets/mudroom/UI/EFULLBTN.BMP"),
         "NEWEVBTN" => include_bytes!("../../../assets/mudroom/UI/NEWEVBTN.BMP"),
         "MUDRMBTN" => include_bytes!("../../../assets/mudroom/UI/MUDRMBTN.BMP"),
+        "GCLASBTN" => include_bytes!("../../../assets/ui/GCLASBTN.BMP"),
+        "GNAVBTN" => include_bytes!("../../../assets/ui/GNAVBTN.BMP"),
+        "GOVALBTN" => include_bytes!("../../../assets/ui/GOVALBTN.BMP"),
         _ => return None,
     };
     let mut image = ui_art::decode_bmp(bytes)?;
@@ -653,7 +662,7 @@ impl Game {
         data.mudroom.draft.title = if event_flow { String::new() } else { "E2E REPLAY PHOTO".into() };
         data.mudroom.pending_race = Some(omc_rules::mudroom::MudroomPendingRace {
             kind: if event_flow { "event".into() } else { "draft".into() },
-            event_id: if event_flow { omc_rules::mudroom::CREEK_ID.into() } else { String::new() },
+            event_id: if event_flow { omc_rules::mudroom::FIRST_EVENT_ID.into() } else { String::new() },
         });
         data.mudroom.open = omc_rules::mudroom::MudroomOpen::Make;
         let req = RaceRequest {
@@ -1261,13 +1270,15 @@ impl Game {
                         "attempts": mud.draft.attempts,
                         "laps": mud.draft.laps,
                         "track": mud.draft.track,
+                        "trackFile": mud.draft.track_file,
                         "ghost": mud.draft.ghost,
                         "condition": mud.draft.condition,
                     },
                     "photo": { "pos": mud.draft.pos, "cam": mud.draft.cam, "condition": mud.draft.condition },
-                    "photoImage": mud.draft.photo_image,
+                    "photoImage": mud.draft.photo_image.clone(),
                     "replayText": mud.draft.ghost_replay,
                     "truckFile": mud.draft.ghost_truck,
+                    "attemptLog": mud.draft.attempt_log,
                     "editId": mud.draft.edit_id,
                 });
                 mud.request_post = false;
@@ -1281,22 +1292,27 @@ impl Game {
                 });
             }
         }
-        if let Some((event_id, time_ms, wheels)) = mud.request_attempt.take() {
-            if !base.is_empty() && !mud.player_token.is_empty() && !event_id.is_empty() {
+        if let Some(req) = mud.request_attempt.take() {
+            if !base.is_empty() && !mud.player_token.is_empty() && !req.event_id.is_empty() {
                 let shot = serde_json::json!({ "pos": mud.draft.pos, "cam": mud.draft.cam, "condition": mud.draft.condition });
-                sync.send(MudroomJob::Attempt {
-                    base: base.clone(),
-                    player: mud.player_id.clone(),
-                    token: mud.player_token.clone(),
-                    event_id,
-                    body: serde_json::json!({
-                        "timeMs": time_ms,
-                        "wheelsLost": wheels,
+                let body = if req.abandoned {
+                    serde_json::json!({ "timeMs": 0, "wheelsLost": 0, "abandoned": true })
+                } else {
+                    serde_json::json!({
+                        "timeMs": req.time_ms,
+                        "wheelsLost": req.wheels_lost,
                         "shot": shot,
                         "shotImage": mud.draft.photo_image,
                         "replayText": mud.draft.ghost_replay,
                         "truckFile": mud.draft.ghost_truck,
-                    }),
+                    })
+                };
+                sync.send(MudroomJob::Attempt {
+                    base: base.clone(),
+                    player: mud.player_id.clone(),
+                    token: mud.player_token.clone(),
+                    event_id: req.event_id,
+                    body,
                 });
             }
         }
@@ -1995,7 +2011,7 @@ impl Game {
     /// The race left (its end, Escape, a key in the demo): the window back to the menus, the results to their screen.
     fn end_race(&mut self, results: Option<omc_sim::session::RaceView>) {
         let Phase::Racing(mut r) = std::mem::replace(&mut self.phase, Phase::Menus) else { return };
-        // A Mudroom flow's race (Flow A Creek run or a draft SET A TIME / RACE AGAIN): its result goes back to the
+        // A Mudroom flow's race (an event run or a draft SET A TIME / RACE AGAIN): its result goes back to the
         // Mudroom editor instead of the Winner's Circle.
         let mudroom_race = self.data.as_mut().and_then(|d| d.mudroom.pending_race.take());
         let photo_result = r.photo_result.take();
@@ -2046,6 +2062,26 @@ impl Game {
         self.ui_state.reset();
         if banked_added {
             self.save_data();
+        }
+        // A Mudroom race left before the finish still eats one of the player's attempts and returns to the Mudroom.
+        if results.is_none() {
+            if let Some(pending) = mudroom_race.as_ref() {
+                if let Some(data) = self.data.as_mut() {
+                    let pname = {
+                        let n = data.profiles.current_driver().name.trim().to_string();
+                        if n.is_empty() { "Driver".to_string() } else { n }
+                    };
+                    let toast = data.mudroom.apply_abandon(pending, &pname);
+                    data.mudroom.toast = Some(toast);
+                }
+                self.save_data();
+                self.run_menus(|menus, _, ctx| {
+                    if let Some(m) = menus.as_mut() {
+                        m.go(Route::Mudroom, true, ctx);
+                    }
+                });
+                return;
+            }
         }
         if self.race_exit(flow.exit, r.request.tournament, r.request.net.is_some()) {
             return;
@@ -2578,6 +2614,65 @@ fn menu_key(code: KeyCode, shift: bool) -> Option<Key> {
     })
 }
 
+/// The actual draft/event poster the post-race photo picker previews live: the replay shows in the slot the chosen
+/// photo will fill (the hero for a new poster or the host, the player's lineup slot when racing someone else's event).
+fn photo_poster_for(
+    mud: &omc_rules::mudroom::MudroomData,
+    pending: &omc_rules::mudroom::MudroomPendingRace,
+    player_name: &str,
+) -> crate::replay_bar::PhotoPoster {
+    use crate::replay_bar::{PhotoPoster, PhotoRacer};
+    if pending.kind == "draft" || pending.event_id.is_empty() {
+        let d = &mud.draft;
+        let title = if d.title.trim().is_empty() { "NEW EVENT".to_string() } else { d.title.trim().to_uppercase() };
+        return PhotoPoster {
+            title,
+            host_name: player_name.to_string(),
+            rules: d.rules(),
+            time_ms: d.time_ms.unwrap_or(0),
+            racers: vec![PhotoRacer {
+                name: player_name.to_string(),
+                best_ms: d.time_ms.unwrap_or(0),
+                wheels_lost: d.wheels_lost,
+                shot_image: d.photo_image.clone(),
+            }],
+            hero_image: d.photo_image.clone(),
+            live_slot: None,
+        };
+    }
+    if let Some(ev) = mud.event(&pending.event_id) {
+        let mut racers: Vec<PhotoRacer> = ev
+            .racers
+            .iter()
+            .map(|r| PhotoRacer { name: r.name.clone(), best_ms: r.best_ms, wheels_lost: r.wheels_lost, shot_image: r.shot_image.clone() })
+            .collect();
+        let live_slot = if ev.host_id == mud.player_id {
+            None
+        } else if let Some(i) = ev.racers.iter().position(|r| r.id == mud.player_id) {
+            if i > 0 { Some(i) } else { None }
+        } else if racers.len() < ev.rules.slots as usize {
+            racers.push(PhotoRacer { name: player_name.to_string(), best_ms: 0, wheels_lost: 0, shot_image: None });
+            Some(racers.len() - 1)
+        } else {
+            None
+        };
+        return PhotoPoster {
+            title: ev.title.clone(),
+            host_name: ev.host_name.clone(),
+            rules: ev.rules.clone(),
+            time_ms: ev.best_ms(),
+            racers,
+            hero_image: ev.photo_image.clone(),
+            live_slot,
+        };
+    }
+    PhotoPoster {
+        host_name: player_name.to_string(),
+        racers: vec![PhotoRacer { name: player_name.to_string(), ..Default::default() }],
+        ..Default::default()
+    }
+}
+
 impl ApplicationHandler for Game {
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
         if self.window.is_some() || !matches!(self.phase, Phase::Menus) {
@@ -2608,7 +2703,16 @@ impl ApplicationHandler for Game {
                     if mud_flow {
                         if !r.app.photo_started() {
                             match r.app.last_replay() {
-                                Some(file) => r.app.begin_photo_replay(&file),
+                                Some(file) => {
+                                    let poster = self.data.as_ref().and_then(|d| d.mudroom.pending_race.as_ref().map(|p| {
+                                        let pname = {
+                                            let n = d.profiles.current_driver().name.trim().to_string();
+                                            if n.is_empty() { "Driver".to_string() } else { n }
+                                        };
+                                        photo_poster_for(&d.mudroom, p, &pname)
+                                    })).unwrap_or_default();
+                                    r.app.begin_photo_replay(&file, poster);
+                                }
                                 None => {
                                     self.end_race(over);
                                     return;

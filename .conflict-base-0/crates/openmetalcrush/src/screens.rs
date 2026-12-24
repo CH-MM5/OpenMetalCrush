@@ -1166,6 +1166,7 @@ impl Game {
                     mud.status = "OFFLINE · LOCAL WALL".into();
                     if what == "player" {
                         mud.connecting = false;
+                        mud.toast = Some(message.clone());
                     } else if what == "post" {
                         mud.request_post = false;
                         mud.toast = Some(format!("Saved on this PC — {message}"));
@@ -1178,10 +1179,11 @@ impl Game {
         }
         let Some(sync) = self.mudroom_sync.as_ref() else { return };
         let pname = {
-            let n = data.profiles.current_driver().name.trim().to_uppercase();
-            if n.is_empty() { "DRIVER".to_string() } else { n }
+            let n = data.profiles.current_driver().name.trim().to_string();
+            if n.is_empty() { "Driver".to_string() } else { n }
         };
         let mud = &mut data.mudroom;
+        mud.sync_identity(&pname);
         let base = {
             let s = mud.server.trim().trim_end_matches('/');
             if s.is_empty() { String::new() } else { s.to_string() }
@@ -1293,6 +1295,7 @@ impl Game {
                         "shot": shot,
                         "shotImage": mud.draft.photo_image,
                         "replayText": mud.draft.ghost_replay,
+                        "truckFile": mud.draft.ghost_truck,
                     }),
                 });
             }
@@ -1912,8 +1915,8 @@ impl Game {
             app.menu_race_from(request, built.clone(), &self.catalog, tournament);
             app.resume = self.side.resume.take();
         }
-        // Ghost races (Hall of Fame recordings and other recorded runs): each recorded run follows the race's session
-        // clock as a see-through (soft) ghost.
+        // Ghost races (Hall of Fame recordings and Mudroom events): each recorded run follows the race's session
+        // clock as a see-through (soft) ghost. The player's own run is left out by the caller.
         if let Some(g) = request.ghost.as_ref().filter(|_| !replay_only) {
             let model_for = |truck: &str| {
                 built
@@ -2088,8 +2091,8 @@ impl Game {
                 // soft ghost, then reopen the Mudroom editor at the recorded draft.
                 if let Some(pending) = mudroom_race {
                     if let Some(data) = self.data.as_mut() {
-                        let pname = data.profiles.current_driver().name.trim().to_uppercase();
-                        let pname = if pname.is_empty() { "DRIVER".into() } else { pname };
+                        let pname = data.profiles.current_driver().name.trim().to_string();
+                        let pname = if pname.is_empty() { "Driver".into() } else { pname };
                         let time_ms = rows
                             .iter()
                             .find(|row| row.player)
@@ -2719,10 +2722,16 @@ impl ApplicationHandler for Game {
                 self.input.drag_path.push(self.cursor);
             }
             WindowEvent::MouseWheel { delta, .. } => {
-                self.input.wheel += match delta {
-                    MouseScrollDelta::LineDelta(_, y) => -y,
-                    MouseScrollDelta::PixelDelta(p) => -(p.y as f32) / 40.0,
-                };
+                match delta {
+                    MouseScrollDelta::LineDelta(x, y) => {
+                        self.input.wheel += -y;
+                        self.input.wheel_x += x;
+                    }
+                    MouseScrollDelta::PixelDelta(p) => {
+                        self.input.wheel += -(p.y as f32) / 40.0;
+                        self.input.wheel_x += (p.x as f32) / 40.0;
+                    }
+                }
             }
             WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed => {
                 let command = self.modifiers.control_key() || self.modifiers.super_key();

@@ -16,11 +16,11 @@ use std::sync::OnceLock;
 /// Baked button rectangles `[x, y, w, h]` on the 640 x 480 art (`BUTTONS`).
 pub fn button_rect(name: &str) -> [f32; 4] {
     match name {
-        "driver" => [8.0, 410.0, 94.0, 40.0],
-        "races" => [104.0, 410.0, 94.0, 40.0],
-        "garage" => [200.0, 410.0, 94.0, 40.0],
-        "multi" => [296.0, 410.0, 94.0, 40.0],
-        "mudroom" => [394.0, 410.0, 104.0, 40.0],
+        "driver" => [10.0, 410.0, 94.0, 40.0],
+        "races" => [107.0, 410.0, 94.0, 40.0],
+        "garage" => [204.0, 410.0, 94.0, 40.0],
+        "multi" => [301.0, 410.0, 94.0, 40.0],
+        "mudroom" => [398.0, 410.0, 94.0, 40.0],
         "go" | "continue" | "back" => [508.0, 408.0, 118.0, 44.0],
         "hall" => [16.0, 408.0, 116.0, 44.0],
         "replay" => [136.0, 408.0, 116.0, 44.0],
@@ -221,10 +221,10 @@ pub fn frame(ui: &mut Ui, ctx: &mut MenuContext, spec: &FrameSpec) -> FrameOut {
         }
     }
     let mut action = None;
-    // The Mudroom wall's own buttons sit along the wall's foot, as the art pack's layer proof places them.
-    let wall = art && spec.backdrop == Some("MUDROOM");
-    // Other classic backdrops have their old four-key bar baked in: cover it before the six reflowed keys are drawn.
-    if art && spec.bar == Bar::Main && !wall {
+    // The classic Main bar (Mudroom included) uses the generic blank keys with crisp drawn labels, all on one line at
+    // the same place. Other classic backdrops have their old four-key bar baked in: cover it before drawing the bar.
+    let blank_main = art && spec.bar == Bar::Main;
+    if art && spec.bar == Bar::Main {
         ui.fill([0.0, 406.0, 640.0, 48.0], [8, 12, 16, 255]);
     }
     for (button, label, act, modern_only) in bar_buttons(spec.bar) {
@@ -236,7 +236,12 @@ pub fn frame(ui: &mut Ui, ctx: &mut MenuContext, spec: &FrameSpec) -> FrameOut {
         let ignition = match *button {
             "startWeb" => Some(62.0), "startDemo" => Some(214.0), "startManual" => Some(382.0), _ => None,
         };
-        let sheet = if art {
+        let sheet = if blank_main {
+            match *button {
+                "go" => ctx.art.ui_image("GOVALBTN"),
+                _ => ctx.art.ui_image("GNAVBTN"),
+            }
+        } else if art {
             match *button {
                 _ if ignition.is_some() => Some("SMREDBTN"),
                 "driver" => Some("DRVRGBTN"), "races" => Some("RACESBTN"), "garage" => Some("GARAGBTN"),
@@ -245,7 +250,9 @@ pub fn frame(ui: &mut Ui, ctx: &mut MenuContext, spec: &FrameSpec) -> FrameOut {
                 _ => None,
             }.and_then(|name| ctx.art.ui_image(name)).or_else(|| (*button == "hall").then(|| ctx.art.ui_image("HALLBTN")).flatten())
         } else { None };
-        let style = if art && matches!(*button, "go" | "startDriver" | "hall") {
+        let style = if blank_main {
+            ButtonStyle::ClassicBlank { go: *button == "go" }
+        } else if art && matches!(*button, "go" | "startDriver" | "hall") {
             ButtonStyle::AnimatedGo
         } else if art {
             ButtonStyle::Hotspot
@@ -263,17 +270,9 @@ pub fn frame(ui: &mut Ui, ctx: &mut MenuContext, spec: &FrameSpec) -> FrameOut {
         let mut rect = button_rect(button);
         if let Some(x) = ignition.filter(|_| art) {
             rect = [x, 405.0, 50.0, 50.0];
-        } else if sheet.is_some() {
-            if spec.bar == Bar::Main {
-                if *button == "go" {
-                    rect = [508.0, if wall { 430.0 } else { 408.0 }, 118.0, 44.0];
-                } else {
-                    rect[1] = if wall { 432.0 } else { 410.0 };
-                }
-            } else {
-                let x = match *button { "driver" | "hall" => 17.0, "garage" => 255.0, "aboutContinue" => 449.0, _ => rect[0] };
-                rect = [x, if *button == "aboutContinue" { 404.0 } else { 410.0 }, 115.0, 40.0];
-            }
+        } else if sheet.is_some() && !blank_main {
+            let x = match *button { "driver" | "hall" => 17.0, "garage" => 255.0, "aboutContinue" => 449.0, _ => rect[0] };
+            rect = [x, if *button == "aboutContinue" { 404.0 } else { 410.0 }, 115.0, 40.0];
             // Bilinear filtering spreads the bright baked bevel half a texel into the black gutter.
             // Cover it under the current tab without moving the sprite or its hit target.
             if current && matches!(*button, "driver" | "races" | "garage" | "multi" | "mudroom") {

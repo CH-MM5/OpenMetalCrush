@@ -8,7 +8,10 @@
 
 use egui::{Align2, Color32, CornerRadius, Id, RichText, Stroke, Vec2};
 use omc_rules::cameras::{camera_display_name, CAMERA_MODES};
+use omc_rules::mudroom::MudroomRules;
 use omc_rules::strings::Strings;
+use base64::Engine;
+use std::collections::HashMap;
 
 /// What a control asks of the replay.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -293,91 +296,362 @@ pub fn show(ctx: &egui::Context, strings: &Strings, s: &BarState) -> BarOut {
 /// The four cameras the Mudroom photo picker offers: the game camera each uses and its label.
 pub const PHOTO_CAMERAS: [(u32, &str); 4] = [(7, "RIGHT"), (0, "COCKPIT"), (4, "RACE CAM"), (3, "BLIMP")];
 
-/// The photo picker, drawn as a small replay window on the Mudroom wall: the scene shows through the window (the same
-/// crop the poster photo takes), the wall masks the rest, and a compact bar below has the scrub slider, the four
-/// Mudroom cameras, Use this photo and Skip photo.
-pub fn show_photo(ctx: &egui::Context, strings: &Strings, s: &BarState) -> BarOut {
+/// One racer as the photo picker's actual poster preview draws them (host first).
+#[derive(Clone, Debug, Default)]
+pub struct PhotoRacer {
+    pub name: String,
+    pub best_ms: u32,
+    pub wheels_lost: u8,
+    pub shot_image: Option<String>,
+}
+
+/// The poster whose picture the post-race photo picker shows live: the real draft/event poster on the wall, with the
+/// replay frame showing through the slot the chosen photo will actually fill (`live_slot`: None = hero picture,
+/// Some(index) = `racers[index]` in the lineup).
+#[derive(Clone, Debug)]
+pub struct PhotoPoster {
+    pub title: String,
+    pub host_name: String,
+    pub rules: MudroomRules,
+    pub time_ms: u32,
+    pub racers: Vec<PhotoRacer>,
+    pub hero_image: Option<String>,
+    pub live_slot: Option<usize>,
+}
+
+impl Default for PhotoPoster {
+    fn default() -> PhotoPoster {
+        PhotoPoster {
+            title: "NEW EVENT".into(),
+            host_name: "Driver".into(),
+            rules: MudroomRules::default(),
+            time_ms: 0,
+            racers: vec![PhotoRacer { name: "Driver".into(), ..Default::default() }],
+            hero_image: None,
+            live_slot: None,
+        }
+    }
+}
+
+/// The decoded Mudroom art and replay photos the photo picker draws, cached once per race.
+#[derive(Default)]
+pub struct PhotoUi {
+    wall: Option<egui::TextureHandle>,
+    paper: Option<egui::TextureHandle>,
+    ghost: Option<egui::TextureHandle>,
+    open_tag: Option<egui::TextureHandle>,
+    full_tag: Option<egui::TextureHandle>,
+    images: HashMap<u64, Option<egui::TextureHandle>>,
+}
+
+fn sprite_image(bytes: &[u8], keyed: bool) -> Option<omc_assets::image::Image> {
+    let mut img = omc_assets::ui_art::decode_bmp(bytes)?;
+    if keyed {
+        for px in img.rgba.chunks_exact_mut(4) {
+            if px[..3] == [255, 0, 255] {
+                px[3] = 0;
+            }
+        }
+    }
+    Some(img)
+}
+
+fn upload_image(ctx: &egui::Context, name: &str, img: omc_assets::image::Image) -> egui::TextureHandle {
+    let color = egui::ColorImage::from_rgba_unmultiplied([img.width, img.height], &img.rgba);
+    ctx.load_texture(name, color, egui::TextureOptions::LINEAR)
+}
+
+impl PhotoUi {
+    fn wall_tex(&mut self, ctx: &egui::Context) -> Option<egui::TextureHandle> {
+        if self.wall.is_none() {
+            let img = sprite_image(include_bytes!("../../../assets/mudroom/UI/MUDROOM.BMP"), false)?;
+            self.wall = Some(upload_image(ctx, "omc-photo-wall", img));
+        }
+        self.wall.clone()
+    }
+
+    fn paper_tex(&mut self, ctx: &egui::Context) -> Option<egui::TextureHandle> {
+        if self.paper.is_none() {
+            let mut img = sprite_image(include_bytes!("../../../assets/mudroom/UI/PSTRBTN.BMP"), true)?;
+            crate::photo::tint_paper_image(&mut img);
+            self.paper = Some(upload_image(ctx, "omc-photo-paper", img));
+        }
+        self.paper.clone()
+    }
+
+    fn badge_tex(&mut self, ctx: &egui::Context, which: &str) -> Option<egui::TextureHandle> {
+        let (slot, bytes): (&mut Option<egui::TextureHandle>, &[u8]) = match which {
+            "ghost" => (&mut self.ghost, include_bytes!("../../../assets/mudroom/UI/GHSTBTN.BMP")),
+            "open" => (&mut self.open_tag, include_bytes!("../../../assets/mudroom/UI/EOPENBTN.BMP")),
+            _ => (&mut self.full_tag, include_bytes!("../../../assets/mudroom/UI/EFULLBTN.BMP")),
+        };
+        if slot.is_none() {
+            let img = sprite_image(bytes, true)?;
+            *slot = Some(upload_image(ctx, &format!("omc-photo-{which}"), img));
+        }
+        slot.clone()
+    }
+
+    fn data_tex(&mut self, ctx: &egui::Context, data_url: &str) -> Option<egui::TextureHandle> {
+        let mut h: u64 = 0xcbf29ce484222325;
+        for b in data_url.bytes() {
+            h ^= b as u64;
+            h = h.wrapping_mul(0x100000001b3);
+        }
+        if let Some(cached) = self.images.get(&h) {
+            return cached.clone();
+        }
+        let b64 = data_url.strip_prefix("data:image/png;base64,")?;
+        let bytes = base64::engine::general_purpose::STANDARD.decode(b64).ok()?;
+        let img = omc_assets::image::decode_png_rgba(&bytes).ok()?;
+        let tex = upload_image(ctx, &format!("omc-photo-data-{h:016x}"), img);
+        self.images.insert(h, Some(tex.clone()));
+        Some(tex)
+    }
+}
+
+/// Draws a texture into `dest`, cropped to cover it (centre crop).
+fn draw_cover(painter: &egui::Painter, tex: &egui::TextureHandle, dest: egui::Rect) {
+    let size = tex.size();
+    let (iw, ih) = (size[0].max(1) as f32, size[1].max(1) as f32);
+    let target = dest.width() / dest.height().max(1.0);
+    let src = iw / ih;
+    let (u0, v0, u1, v1) = if src > target {
+        let w = target / src;
+        ((1.0 - w) / 2.0, 0.0, 1.0 - (1.0 - w) / 2.0, 1.0)
+    } else {
+        let h = src / target;
+        (0.0, (1.0 - h) / 2.0, 1.0, 1.0 - (1.0 - h) / 2.0)
+    };
+    let uv = egui::Rect::from_min_max(egui::pos2(u0, v0), egui::pos2(u1, v1));
+    painter.image(tex.id(), dest, uv, Color32::WHITE);
+}
+
+/// Draws a texture into `dest` except `hole`, which stays transparent (the replay shows through it).
+fn draw_with_hole(painter: &egui::Painter, tex: &egui::TextureHandle, dest: egui::Rect, hole: egui::Rect) {
+    let h = hole.intersect(dest);
+    if h.width() <= 0.5 || h.height() <= 0.5 {
+        let full = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0));
+        painter.image(tex.id(), dest, full, Color32::WHITE);
+        return;
+    }
+    let w = dest.width().max(1.0);
+    let hh = dest.height().max(1.0);
+    let uv = |r: egui::Rect| {
+        egui::Rect::from_min_max(
+            egui::pos2((r.left() - dest.left()) / w, (r.top() - dest.top()) / hh),
+            egui::pos2((r.right() - dest.left()) / w, (r.bottom() - dest.top()) / hh),
+        )
+    };
+    for r in [
+        egui::Rect::from_min_max(dest.left_top(), egui::pos2(dest.right(), h.top())),
+        egui::Rect::from_min_max(egui::pos2(dest.left(), h.bottom()), dest.right_bottom()),
+        egui::Rect::from_min_max(egui::pos2(dest.left(), h.top()), egui::pos2(h.left(), h.bottom())),
+        egui::Rect::from_min_max(egui::pos2(h.right(), h.top()), egui::pos2(dest.right(), h.bottom())),
+    ] {
+        if r.width() > 0.5 && r.height() > 0.5 {
+            painter.image(tex.id(), r, uv(r), Color32::WHITE);
+        }
+    }
+}
+
+fn fit_text_size(painter: &egui::Painter, text: &str, max_w: f32, start: f32, min: f32) -> f32 {
+    let mut size = start;
+    while size > min {
+        let galley = painter.layout_no_wrap(text.to_string(), egui::FontId::proportional(size), Color32::WHITE);
+        if galley.size().x <= max_w {
+            break;
+        }
+        size -= 0.5;
+    }
+    size.max(min)
+}
+
+/// The photo picker on the real Mudroom wall and poster: the 3D replay shows through the poster's actual photo slot,
+/// the poster carries its live title, presenter, time, track, settings and lineup (the chosen frame previewed right
+/// where it will sit), and the compact controls below pick the camera and frame.
+pub fn show_photo(ctx: &egui::Context, strings: &Strings, s: &BarState, poster: &PhotoPoster, ui_art: &mut PhotoUi) -> BarOut {
     let mut out = BarOut::default();
     let screen = ctx.content_rect();
     let tr = |tag: &str| strings.tr(tag);
-    let (wx, wy, ww, wh) = crate::photo::window_rect(screen.width(), screen.height());
-    let win = egui::Rect::from_min_size(egui::pos2(screen.left() + wx, screen.top() + wy), Vec2::new(ww, wh));
-    let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Background, Id::new("omc-photo-guide")));
-    let wall = Color32::from_rgb(15, 39, 26);
-    let mortar = Color32::from_rgb(21, 52, 34);
-    // The cinder-block wall around the small replay window.
-    let strips = [
-        egui::Rect::from_min_max(screen.left_top(), egui::pos2(screen.right(), win.top())),
-        egui::Rect::from_min_max(egui::pos2(screen.left(), win.bottom()), screen.right_bottom()),
-        egui::Rect::from_min_max(egui::pos2(screen.left(), win.top()), egui::pos2(win.left(), win.bottom())),
-        egui::Rect::from_min_max(egui::pos2(win.right(), win.top()), egui::pos2(screen.right(), win.bottom())),
-    ];
-    for r in strips {
-        painter.rect_filled(r, 0.0, wall);
+    let inter = ctx.layer_painter(egui::LayerId::new(egui::Order::Background, Id::unique("omc-photo-guide")));
+    let full_uv = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0));
+
+    // The actual Mudroom wall behind everything. Nothing is painted in the live slot, so the 3D replay shows through.
+    let wall_col = Color32::from_rgb(3, 20, 8);
+    let (hx, hy, hw, hh) = crate::photo::picker_rect(screen.width(), screen.height(), poster.rules.slots, poster.live_slot);
+    let hole = egui::Rect::from_min_size(egui::pos2(screen.left() + hx, screen.top() + hy), egui::vec2(hw, hh));
+    if let Some(wall) = ui_art.wall_tex(ctx) {
+        let size = wall.size();
+        let (iw, ih) = (size[0].max(1) as f32, size[1].max(1) as f32);
+        let scale = (screen.width() / iw).min(screen.height() / ih);
+        let (dw, dh) = (iw * scale, ih * scale);
+        let dest = egui::Rect::from_min_size(
+            egui::pos2(screen.left() + (screen.width() - dw) / 2.0, screen.top() + (screen.height() - dh) / 2.0),
+            egui::vec2(dw, dh),
+        );
+        // Fill only the bars outside the 4:3 wall picture (the live slot is inside the picture and stays clear).
+        for bar in [
+            egui::Rect::from_min_max(screen.left_top(), egui::pos2(dest.left(), screen.bottom())),
+            egui::Rect::from_min_max(egui::pos2(dest.right(), screen.top()), screen.right_bottom()),
+            egui::Rect::from_min_max(egui::pos2(dest.left(), screen.top()), egui::pos2(dest.right(), dest.top())),
+            egui::Rect::from_min_max(egui::pos2(dest.left(), dest.bottom()), egui::pos2(dest.right(), screen.bottom())),
+        ] {
+            if bar.width() > 0.5 && bar.height() > 0.5 {
+                inter.rect_filled(bar, 0.0, wall_col);
+            }
+        }
+        draw_with_hole(&inter, &wall, dest, hole);
     }
-    // Block seams on the wall (kept outside the window).
-    let brick_h = 26.0;
-    let mut row = 0;
-    let mut y = screen.top() + brick_h;
-    while y < screen.bottom() {
-        if y < win.top() || y > win.bottom() {
-            painter.rect_filled(egui::Rect::from_min_max(egui::pos2(screen.left(), y - 0.5), egui::pos2(screen.right(), y + 0.5)), 0.0, mortar);
+
+    // The poster sheet on the wall, with the same hole at the live slot.
+    let (sx, sy, ps) = crate::photo::sheet_rect(screen.width(), screen.height());
+    let sheet = egui::Rect::from_min_size(egui::pos2(screen.left() + sx, screen.top() + sy), egui::vec2(crate::photo::SHEET_W * ps, crate::photo::SHEET_H * ps));
+    let lx = |v: f32| sheet.left() + v * ps;
+    let ly = |v: f32| sheet.top() + v * ps;
+    if let Some(paper) = ui_art.paper_tex(ctx) {
+        draw_with_hole(&inter, &paper, sheet, hole);
+    } else {
+        let paper = Color32::from_rgb(crate::photo::PAPER_RGB[0], crate::photo::PAPER_RGB[1], crate::photo::PAPER_RGB[2]);
+        for (r, inside) in [
+            (egui::Rect::from_min_max(sheet.left_top(), egui::pos2(sheet.right(), hole.top())), true),
+            (egui::Rect::from_min_max(egui::pos2(sheet.left(), hole.bottom()), sheet.right_bottom()), true),
+            (egui::Rect::from_min_max(egui::pos2(sheet.left(), hole.top()), egui::pos2(hole.left(), hole.bottom())), true),
+            (egui::Rect::from_min_max(egui::pos2(hole.right(), hole.top()), egui::pos2(sheet.right(), hole.bottom())), true),
+        ] {
+            let _ = inside;
+            if r.width() > 0.5 && r.height() > 0.5 {
+                inter.rect_filled(r, 0.0, paper);
+            }
+        }
+    }
+
+    let ink = Color32::from_rgb(27, 23, 20);
+    let dark_red = Color32::from_rgb(168, 58, 20);
+    let muted = Color32::from_rgb(92, 76, 58);
+    let rule = Color32::from_rgb(188, 168, 136);
+
+    // The poster's hero picture, unless the live replay is showing through the hero itself.
+    let hero = egui::Rect::from_min_size(egui::pos2(lx(12.0), ly(16.0)), egui::vec2(203.0 * ps, 112.0 * ps));
+    if poster.live_slot.is_some() {
+        if let Some(url) = poster.hero_image.as_deref().and_then(|u| ui_art.data_tex(ctx, u)) {
+            draw_cover(&inter, &url, hero);
         } else {
-            if win.left() - screen.left() > 1.0 {
-                painter.rect_filled(egui::Rect::from_min_max(egui::pos2(screen.left(), y - 0.5), egui::pos2(win.left(), y + 0.5)), 0.0, mortar);
-            }
-            if screen.right() - win.right() > 1.0 {
-                painter.rect_filled(egui::Rect::from_min_max(egui::pos2(win.right(), y - 0.5), egui::pos2(screen.right(), y + 0.5)), 0.0, mortar);
+            // Painted fallback picture in the poster's condition palette.
+            let (top, bottom, ground) = match poster.rules.condition.as_str() {
+                "DUSK" => (Color32::from_rgb(64, 42, 92), Color32::from_rgb(188, 120, 96), Color32::from_rgb(58, 84, 52)),
+                "STORM" => (Color32::from_rgb(46, 54, 66), Color32::from_rgb(96, 108, 120), Color32::from_rgb(48, 76, 48)),
+                "CLOUDY" => (Color32::from_rgb(96, 126, 150), Color32::from_rgb(176, 192, 200), Color32::from_rgb(64, 98, 52)),
+                _ => (Color32::from_rgb(72, 142, 208), Color32::from_rgb(180, 216, 234), Color32::from_rgb(72, 104, 54)),
+            };
+            let mid = hero.top() + hero.height() * 0.45;
+            inter.rect_filled(egui::Rect::from_min_max(hero.left_top(), egui::pos2(hero.right(), mid)), 0.0, top);
+            inter.rect_filled(egui::Rect::from_min_max(egui::pos2(hero.left(), mid), egui::pos2(hero.right(), hero.top() + hero.height() * 0.68)), 0.0, bottom);
+            inter.rect_filled(egui::Rect::from_min_max(egui::pos2(hero.left(), hero.top() + hero.height() * 0.62), hero.right_bottom()), 0.0, ground);
+            let bike = Color32::from_rgb(26, 26, 32);
+            inter.rect_filled(egui::Rect::from_min_size(egui::pos2(hero.left() + hero.width() * 0.36, hero.top() + hero.height() * 0.34), egui::vec2(hero.width() * 0.28, hero.height() * 0.17)), 0.0, bike);
+            inter.rect_filled(egui::Rect::from_min_size(egui::pos2(hero.left() + hero.width() * 0.42, hero.top() + hero.height() * 0.23), egui::vec2(hero.width() * 0.13, hero.height() * 0.13)), 0.0, bike);
+            for wx in [0.42, 0.57] {
+                inter.rect_filled(egui::Rect::from_min_size(egui::pos2(hero.left() + hero.width() * wx, hero.top() + hero.height() * 0.48), egui::vec2(hero.width() * 0.06, hero.height() * 0.16)), 0.0, bike);
             }
         }
-        let mut col = if row % 2 == 0 { 0.0 } else { 34.0 };
-        while col < screen.width() {
-            let x = screen.left() + col;
-            if x < win.left() - 0.5 || x > win.right() + 0.5 {
-                let y0 = if y - brick_h < win.top() && y > win.bottom() { y + 0.5 } else { (y - brick_h).max(screen.top()) };
-                let y1 = if y > win.top() && y - brick_h < win.bottom() { (y - brick_h).min(win.bottom()) } else { y.min(screen.bottom()) };
-                if y1 > y0 {
-                    painter.rect_filled(egui::Rect::from_min_max(egui::pos2(x - 0.5, y0), egui::pos2(x + 0.5, y1)), 0.0, mortar);
+    }
+
+    // Badges over the picture's corners.
+    if let Some(ghost) = ui_art.badge_tex(ctx, "ghost") {
+        let r = egui::Rect::from_min_size(egui::pos2(lx(12.0), ly(16.0)), egui::vec2(50.0 * ps, 45.0 * ps));
+        inter.image(ghost.id(), r, full_uv, Color32::WHITE);
+    }
+    let full = poster.racers.len() >= poster.rules.slots as usize;
+    if let Some(tag) = ui_art.badge_tex(ctx, if full { "full" } else { "open" }) {
+        let r = egui::Rect::from_min_size(egui::pos2(lx(139.0), ly(15.0)), egui::vec2(76.0 * ps, 22.0 * ps));
+        inter.image(tag.id(), r, full_uv, Color32::WHITE);
+    }
+
+    // Live poster lettering.
+    let title = if poster.title.trim().is_empty() { "UNTITLED EVENT".to_string() } else { poster.title.trim().to_uppercase() };
+    let ts = fit_text_size(&inter, &title, 204.0 * ps, 15.0 * ps, 7.0 * ps);
+    inter.text(egui::pos2(lx(114.0), ly(134.0)), Align2::CENTER_CENTER, &title, egui::FontId::proportional(ts), ink);
+    let presenter = format!("Presented by {}.", poster.host_name);
+    let prs = fit_text_size(&inter, &presenter, 204.0 * ps, 8.0 * ps, 5.0 * ps);
+    inter.text(egui::pos2(lx(114.0), ly(149.0)), Align2::CENTER_CENTER, &presenter, egui::FontId::proportional(prs), ink);
+    inter.line_segment([egui::pos2(lx(14.0), ly(160.0)), egui::pos2(lx(214.0), ly(160.0))], Stroke::new((1.0 * ps).max(1.0), rule));
+    inter.text(egui::pos2(lx(16.0), ly(167.0)), Align2::LEFT_CENTER, "Time to Beat", egui::FontId::proportional(8.0 * ps), ink);
+    let time_text = if poster.time_ms > 0 { omc_rules::mudroom::fmt_time(poster.time_ms) } else { "—".into() };
+    inter.text(egui::pos2(lx(70.0), ly(167.0)), Align2::LEFT_CENTER, &time_text, egui::FontId::proportional(12.0 * ps), dark_red);
+    let track = poster.rules.track.to_uppercase();
+    let trs = fit_text_size(&inter, &track, 86.0 * ps, 8.0 * ps, 5.0 * ps);
+    inter.text(egui::pos2(lx(214.0), ly(167.0)), Align2::RIGHT_CENTER, &track, egui::FontId::proportional(trs), ink);
+    let settings = poster.rules.settings_line();
+    let srs = fit_text_size(&inter, &settings, 200.0 * ps, 7.0 * ps, 5.0 * ps);
+    inter.text(egui::pos2(lx(114.0), ly(181.0)), Align2::CENTER_CENTER, &settings, egui::FontId::proportional(srs), ink);
+    inter.line_segment([egui::pos2(lx(14.0), ly(190.0)), egui::pos2(lx(214.0), ly(190.0))], Stroke::new((1.0 * ps).max(1.0), rule));
+    inter.text(egui::pos2(lx(16.0), ly(195.0)), Align2::LEFT_CENTER, "THE LINEUP", egui::FontId::proportional(8.0 * ps), ink);
+
+    let slots = poster.rules.slots.clamp(2, 8) as usize;
+    let mid = (slots - 1).min(3);
+    let cell_w = (204.0 - 8.0) / 3.0;
+    let full_event = poster.racers.len() >= slots;
+    for i in 0..slots - 1 {
+        let racer = poster.racers.get(1 + i);
+        let live = poster.live_slot == Some(1 + i);
+        if i < mid {
+            let x = lx(16.0 + i as f32 * (cell_w + 4.0));
+            let y = ly(206.0);
+            let cell = egui::Rect::from_min_size(egui::pos2(x, y), egui::vec2(cell_w * ps, 44.0 * ps));
+            if let Some(r) = racer {
+                if !live {
+                    if let Some(tex) = r.shot_image.as_deref().and_then(|u| ui_art.data_tex(ctx, u)) {
+                        draw_cover(&inter, &tex, cell);
+                    } else {
+                        draw_small_helmet(&inter, cell, &r.name);
+                    }
                 }
+                let npx = fit_text_size(&inter, &r.name, cell.width(), 8.0 * ps, 5.0 * ps);
+                inter.text(egui::pos2(cell.center().x, ly(253.0)), Align2::CENTER_CENTER, &r.name, egui::FontId::proportional(npx), ink);
+                let tt = if r.best_ms > 0 { omc_rules::mudroom::fmt_time(r.best_ms) } else { "NO TIME".into() };
+                inter.text(egui::pos2(cell.center().x, ly(264.0)), Align2::CENTER_CENTER, &tt, egui::FontId::proportional(7.0 * ps), dark_red);
+                let wl = if r.wheels_lost == 1 { "1 WHEEL LOST".to_string() } else { format!("{} WHEELS LOST", r.wheels_lost) };
+                inter.text(egui::pos2(cell.center().x, ly(274.0)), Align2::CENTER_CENTER, &wl, egui::FontId::proportional(6.0 * ps), muted);
+            } else if !full_event {
+                inter.rect_stroke(cell, 0.0, Stroke::new((1.0 * ps).max(1.0), rule), egui::StrokeKind::Inside);
+                inter.text(egui::pos2(cell.center().x, ly(253.0)), Align2::CENTER_CENTER, "OPEN SLOT", egui::FontId::proportional(7.0 * ps), muted);
+                inter.text(egui::pos2(cell.center().x, ly(265.0)), Align2::CENTER_CENTER, "PHOTO", egui::FontId::proportional(6.0 * ps), muted);
             }
-            col += 68.0;
+        } else {
+            let j = i - mid;
+            let scw = (204.0 - 12.0) / 4.0;
+            let cx = lx(16.0 + j as f32 * (scw + 4.0));
+            let cy = ly(286.0);
+            let icon = egui::Rect::from_min_size(egui::pos2(cx, cy), egui::vec2(18.0 * ps, 18.0 * ps));
+            if let Some(r) = racer {
+                if !live {
+                    if let Some(tex) = r.shot_image.as_deref().and_then(|u| ui_art.data_tex(ctx, u)) {
+                        draw_cover(&inter, &tex, icon);
+                    } else {
+                        draw_small_helmet(&inter, icon, &r.name);
+                    }
+                }
+                let npx = fit_text_size(&inter, &r.name, (scw - 22.0) * ps, 6.0 * ps, 4.0 * ps);
+                inter.text(egui::pos2(cx + 20.0 * ps, cy + 4.0 * ps), Align2::LEFT_CENTER, &r.name, egui::FontId::proportional(npx), ink);
+                let wl = format!("LOST {}", r.wheels_lost);
+                inter.text(egui::pos2(cx + 20.0 * ps, cy + 13.0 * ps), Align2::LEFT_CENTER, &wl, egui::FontId::proportional(5.0 * ps), dark_red);
+            } else if !full_event {
+                inter.rect_stroke(icon, 0.0, Stroke::new((1.0 * ps).max(1.0), rule), egui::StrokeKind::Inside);
+                inter.text(egui::pos2(cx + (20.0 + (scw - 22.0) / 2.0) * ps, cy + 8.0 * ps), Align2::CENTER_CENTER, "OPEN SLOT", egui::FontId::proportional(6.0 * ps), muted);
+            }
         }
-        y += brick_h;
-        row += 1;
     }
-    // Paper/wood frame around the window and the Mudroom Events heading on the wall above it.
-    let outer = win.expand(6.0);
-    let frame_col = Color32::from_rgb(0x8a, 0x5a, 0x2b);
-    let edge_w = outer.width();
-    let edge_h = outer.height();
-    let ox = outer.left();
-    let oy = outer.top();
-    for r in [
-        egui::Rect::from_min_size(egui::pos2(ox, oy), Vec2::new(edge_w, 6.0)),
-        egui::Rect::from_min_size(egui::pos2(ox, outer.bottom() - 6.0), Vec2::new(edge_w, 6.0)),
-        egui::Rect::from_min_size(egui::pos2(ox, oy + 6.0), Vec2::new(6.0, edge_h - 12.0)),
-        egui::Rect::from_min_size(egui::pos2(outer.right() - 6.0, oy + 6.0), Vec2::new(6.0, edge_h - 12.0)),
-    ] {
-        painter.rect_filled(r, 0.0, frame_col);
-    }
-    let inner = win.expand(1.0);
-    for r in [
-        egui::Rect::from_min_size(inner.left_top(), Vec2::new(inner.width(), 2.0)),
-        egui::Rect::from_min_size(egui::pos2(inner.left(), inner.bottom() - 2.0), Vec2::new(inner.width(), 2.0)),
-        egui::Rect::from_min_size(inner.left_top(), Vec2::new(2.0, inner.height())),
-        egui::Rect::from_min_size(egui::pos2(inner.right() - 2.0, inner.top()), Vec2::new(2.0, inner.height())),
-    ] {
-        painter.rect_filled(r, 0.0, ACCENT);
-    }
-    let title_y = (win.top() - 30.0).max(screen.top() + 4.0);
-    painter.text(egui::pos2(win.left(), title_y), Align2::LEFT_TOP, "MUDROOM EVENTS", egui::FontId::proportional(20.0), Color32::from_rgb(0xf2, 0xc1, 0x4e));
-    painter.text(egui::pos2(win.right(), title_y + 5.0), Align2::RIGHT_TOP, tr("Choose a photo from your replay"), egui::FontId::proportional(SIZE + 1.0), Color32::from_rgb(0xe8, 0xe4, 0xd8));
-    let compact = screen.width() < 900.0;
+    // The live slot's outline on the poster.
+    inter.rect_stroke(hole, 0.0, Stroke::new(2.0, ACCENT), egui::StrokeKind::Outside);
+
+    let compact = screen.width() < 1100.0;
     let size = if compact { 11.0 } else { SIZE };
     let r = egui::Area::new(Id::unique("omc-photo-bar")).anchor(Align2::CENTER_BOTTOM, Vec2::new(0.0, if compact { -4.0 } else { -8.0 })).order(egui::Order::Middle).show(ctx, |ui| {
         egui::Frame::new().fill(BAR).corner_radius(CornerRadius::same(10)).inner_margin(egui::Margin::symmetric(if compact { 6 } else { 12 }, if compact { 4 } else { 7 })).show(ui, |ui| {
             ui.spacing_mut().item_spacing = Vec2::splat(if compact { 4.0 } else { 7.0 });
             ui.spacing_mut().button_padding = Vec2::new(if compact { 5.0 } else { 8.0 }, if compact { 2.0 } else { 4.0 });
+            ui.set_max_width((screen.width() - 24.0).max(120.0));
             let v = ui.visuals_mut();
             v.widgets.hovered.bg_stroke = Stroke::new(1.0, ACCENT);
             v.widgets.inactive.bg_stroke = Stroke::new(1.0, PANEL_EDGE);
@@ -385,10 +659,10 @@ pub fn show_photo(ctx: &egui::Context, strings: &Strings, s: &BarState) -> BarOu
             v.widgets.hovered.weak_bg_fill = PANEL;
             v.widgets.active.weak_bg_fill = PANEL;
             v.override_text_color = Some(BAR_TEXT);
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 let row = ui.ctx().fonts_mut(|f| f.row_height(&egui::FontId::proportional(size)));
                 let mut at = scrub_value(s.clock, s.duration);
-                ui.spacing_mut().slider_width = if compact { 90.0 } else { 260.0 };
+                ui.spacing_mut().slider_width = if screen.width() < 560.0 { 70.0 } else if compact { 90.0 } else { 260.0 };
                 let slider = ui.add(egui::Slider::new(&mut at, 0.0..=1000.0).step_by(1.0).show_value(false)).on_hover_text(tr("Position"));
                 if slider.changed() {
                     out.actions.push(ReplayAction::Seek(at));
@@ -423,6 +697,26 @@ pub fn show_photo(ctx: &egui::Context, strings: &Strings, s: &BarState) -> BarOu
     });
     out.height = r.response.rect.height();
     out
+}
+
+/// A small helmet portrait on the poster's lineup when a racer has no chosen replay photo.
+fn draw_small_helmet(painter: &egui::Painter, cell: egui::Rect, name: &str) {
+    let mut h: u32 = 2166136261;
+    for b in name.bytes() {
+        h ^= b as u32;
+        h = h.wrapping_mul(16777619);
+    }
+    const PALETTE: [[u8; 3]; 8] = [[205, 58, 48], [242, 183, 5], [98, 72, 190], [48, 150, 96], [214, 120, 36], [50, 132, 205], [196, 62, 138], [120, 120, 130]];
+    let p = PALETTE[(h as usize) % PALETTE.len()];
+    let bg = Color32::from_rgb(30, 28, 26);
+    painter.rect_filled(cell, 0.0, bg);
+    let cx = cell.center().x;
+    let cy = cell.center().y + cell.height() * 0.02;
+    let r = (cell.width().min(cell.height()) * 0.36).max(3.0);
+    painter.circle_filled(egui::pos2(cx, cy), r, Color32::from_rgb(p[0], p[1], p[2]));
+    painter.rect_filled(egui::Rect::from_center_size(egui::pos2(cx, cy - r * 0.12), egui::vec2(r * 1.2, r * 0.4)), 0.0, Color32::from_rgb(20, 24, 34));
+    let initial = name.chars().next().map(|c| c.to_uppercase().to_string()).unwrap_or_else(|| "?".into());
+    painter.text(egui::pos2(cx, cy + r * 0.45), Align2::CENTER_CENTER, initial, egui::FontId::proportional((r * 0.85).max(6.0)), Color32::from_rgb(255, 250, 240));
 }
 
 #[cfg(test)]
@@ -495,12 +789,14 @@ mod tests {
         let ctx = egui::Context::default();
         let strings = Strings::default();
         let s = BarState { playing: false, rate: 1.0, clock: 30.0, duration: 60.0, trucks: vec!["1. Me, Bigfoot".into()], view: 2, ..Default::default() };
-        for (w, h) in [(1280.0, 720.0), (640.0, 480.0)] {
+        for (w, h) in [(1280.0, 720.0), (960.0, 540.0), (640.0, 480.0), (480.0, 270.0)] {
             let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(w, h));
             let mut bar = BarOut::default();
+            let poster = PhotoPoster::default();
+            let mut art = PhotoUi::default();
             for _ in 0..3 {
                 let input = egui::RawInput { screen_rect: Some(screen), ..Default::default() };
-                let mut out = ctx.run_pass(input, |ctx| bar = show_photo(ctx, &strings, &s));
+                let mut out = ctx.run_pass(input, |ctx| bar = show_photo(ctx, &strings, &s, &poster, &mut art));
                 out.textures_delta.clear();
             }
             let rect = ctx.memory(|m| m.area_rect(Id::unique("omc-photo-bar"))).expect("the photo bar");

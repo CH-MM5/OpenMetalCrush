@@ -322,6 +322,8 @@ pub enum ButtonStyle {
     Primary,
     /// The modern stage's bottom bar button (`.stage-button`); `current` pressed.
     Bar { current: bool, go: bool, primary: bool },
+    /// A classic bottom-bar key on the blank `GNAVBTN`/`GOVALBTN` sheets, with its label drawn cleanly over it.
+    ClassicBlank { go: bool },
     /// Invisible over the art's own button (`.stage-hotspot`).
     Hotspot,
     AnimatedGo,
@@ -1092,7 +1094,11 @@ impl<'a> Ui<'a> {
         let dim = |c: [u8; 4]| if enabled { c } else { [c[0], c[1], c[2], (c[3] as f32 * 0.45) as u8] };
         // The longer strips carry extra animation below the four control states.
         // The Options strip contains four equal frames at higher resolution.
-        let height = if style == ButtonStyle::Options { sheet.map_or(r[3], |img| img.height as f32 / 4.0) } else { r[3] };
+        let height = if style == ButtonStyle::Options || matches!(style, ButtonStyle::ClassicBlank { .. }) {
+            sheet.map_or(r[3], |img| img.height as f32 / 4.0)
+        } else {
+            r[3]
+        };
         let sheet = sheet.filter(|img| img.height as f32 >= height * 4.0);
         match style {
             ButtonStyle::ToggleArt { selected } => {
@@ -1103,6 +1109,28 @@ impl<'a> Ui<'a> {
                 } else if selected || lit {
                     let c = if lit { [0, 255, 0, 255] } else { WHITE };
                     self.round_box([r[0] + 5.0, r[1] + 5.0, 15.0, 15.0], 7.5, 1.0, c, c, WHITE, None);
+                }
+            }
+            ButtonStyle::ClassicBlank { go } if sheet.is_some() => {
+                let img = sheet.unwrap();
+                let lit = hover || (focused && self.state.keyboard);
+                let frame = if !enabled { 3 } else if held || accepted || clicked { 1 } else if lit { 2 } else { 0 };
+                let y = height * frame as f32;
+                self.image(img, [0.0, y, img.width as f32, height], r, true);
+                // Black lettering normally; blue on hover/focus/press; dark grey when disabled (cracked current tab).
+                let color = if !enabled { [76, 76, 80, 255] } else if lit || pressed { [0, 92, 196, 255] } else { [16, 16, 18, 255] };
+                let font = if go { FontKind::Go } else { FontKind::Button };
+                let lines = if self.sys(font).is_some() { self.wrap(font, label, r[2] - 10.0) } else { vec![label.to_string()] };
+                if lines.len() > 1 {
+                    let step = font.style().map(|st| st.px * 1.05).unwrap_or(14.0);
+                    let lh = self.line_height(font);
+                    let top = r[1] + (r[3] - step * lines.len() as f32) / 2.0 + (step - lh) / 2.0;
+                    for (i, line) in lines.iter().enumerate() {
+                        let w = self.text_width(font, line);
+                        self.text_clipped(font, (r[0] + (r[2] - w) / 2.0).round(), (top + i as f32 * step).round(), line, color, None);
+                    }
+                } else {
+                    self.text_in(font, r, label, color, Align::Centre);
                 }
             }
             ButtonStyle::Hotspot | ButtonStyle::AnimatedGo | ButtonStyle::Options if sheet.is_some() => {
@@ -1134,7 +1162,7 @@ impl<'a> Ui<'a> {
                     self.image(img, [0.0, y, width, height], r, style == ButtonStyle::Options);
                 }
             }
-            ButtonStyle::Hotspot | ButtonStyle::AnimatedGo => {
+            ButtonStyle::Hotspot | ButtonStyle::AnimatedGo | ButtonStyle::ClassicBlank { .. } => {
                 // `.stage-hotspot`: 16 px corners; disabled, darkened with a grey 2 px ring inside.
                 if !enabled {
                     self.round_box(r, 16.0, 2.0, [0, 0, 0, 153], [0, 0, 0, 153], [120, 120, 120, 179], None);

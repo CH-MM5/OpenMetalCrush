@@ -5,14 +5,14 @@
 //! drawn helmet portraits and open slots.
 
 use super::Screen;
-use crate::bitmap::context::{GhostRaceParams, MenuAction, MenuContext, RaceRequest};
+use crate::bitmap::context::{GhostRaceParams, GhostRaceRun, MenuAction, MenuContext, RaceRequest};
 use crate::bitmap::menus::Nav;
-use crate::bitmap::nav::Rect;
+use crate::bitmap::nav::{Dir, Rect};
 use crate::bitmap::stage::{frame, Bar, BarAction, FrameSpec};
-use crate::bitmap::ui::{Align, ButtonStyle, FontKind, Ui, PRESS_SOUND};
+use crate::bitmap::ui::{Align, ButtonStyle, FontKind, Key, Ui, PRESS_SOUND};
 use omc_rules::mudroom::*;
 
-const WALL_CLIP: Rect = [124.0, 119.0, 516.0, 310.0];
+const WALL_CLIP: Rect = [0.0, 119.0, 640.0, 310.0];
 const SHEET_W: f32 = 228.0;
 const SHEET_H: f32 = 310.0;
 const PITCH: f32 = 233.0;
@@ -48,10 +48,7 @@ impl Mudroom {
     pub fn new(ctx: &mut MenuContext) -> Mudroom {
         let name = player_name(ctx);
         let mud = &mut ctx.data.mudroom;
-        if mud.player_id.is_empty() {
-            let n = (ctx.now_ms as u64) ^ (name.bytes().fold(0u64, |a, b| a.wrapping_mul(131).wrapping_add(b as u64)) << 7);
-            mud.player_id = format!("p-{n:010x}");
-        }
+        mud.sync_identity(&name);
         mud.ensure_seeded(&name);
         mud.refresh = true;
         let mut m = Mudroom::default();
@@ -141,26 +138,12 @@ impl Mudroom {
 
 fn player_name(ctx: &MenuContext) -> String {
     let n = ctx.data.profiles.current_driver().name.trim().to_string();
-    if n.is_empty() { "DRIVER".into() } else { n.to_uppercase() }
+    if n.is_empty() { "Driver".into() } else { n }
 }
 
 fn server_base(server: &str) -> String {
     let s = server.trim().trim_end_matches('/');
     if s.is_empty() { DEFAULT_SERVER.to_string() } else { s.to_string() }
-}
-
-fn title_case(name: &str) -> String {
-    name.split_whitespace()
-        .filter(|w| !w.is_empty())
-        .map(|w| {
-            let mut c = w.chars();
-            match c.next() {
-                Some(first) => first.to_uppercase().collect::<String>() + &c.as_str().to_lowercase(),
-                None => String::new(),
-            }
-        })
-        .collect::<Vec<_>>()
-        .join(" ")
 }
 
 fn text_center(ui: &mut Ui, font: FontKind, cx: f32, y: f32, text: &str, color: [u8; 4]) -> f32 {
@@ -449,7 +432,7 @@ fn draw_sheet(ui: &mut Ui, ctx: &mut MenuContext, s: &Sheet, ox: f32, oy: f32, s
     let tpx = fit_font(ui, &title, 204.0 * scale, fp(15.0), fp(7.0), true);
     text_center(ui, FontKind::ArialPx(tpx, true), lx(114.0), ly(131.0), &title, title_color);
     // Presenter line.
-    let presenter = format!("Presented by {}.", title_case(&s.host_name));
+    let presenter = format!("Presented by {}.", s.host_name);
     text_center(ui, FontKind::ArialPx(fp(8.0), true), lx(114.0), ly(148.0), &presenter, INK);
     // Rule lines.
     ui.fill([lx(14.0), ly(160.0), 200.0 * scale, 1.0 * scale], [188, 168, 136, 255]);
@@ -486,7 +469,7 @@ fn draw_sheet(ui: &mut Ui, ctx: &mut MenuContext, s: &Sheet, ox: f32, oy: f32, s
                 Some(img) => draw_image_cover(ui, &img, cell, false),
                 None => draw_helmet(ui, cell, &r.name, r.shot.as_ref(), false),
             }
-            let name = r.name.to_uppercase();
+            let name = r.name.clone();
             let npx = fit_font(ui, &name, cell_w * scale, fp(8.0), fp(6.0), true);
             text_center(ui, FontKind::ArialPx(npx, true), cell[0] + cell[2] / 2.0, ly(253.0), &name, INK);
             if !compact {
@@ -525,7 +508,7 @@ fn draw_sheet(ui: &mut Ui, ctx: &mut MenuContext, s: &Sheet, ox: f32, oy: f32, s
                     None => draw_helmet(ui, cell, &r.name, r.shot.as_ref(), true),
                 }
                 // name beside the icon
-                let name = r.name.to_uppercase();
+                let name = r.name.clone();
                 let npx = fit_font(ui, &name, (scw - 22.0) * scale, fp(6.0), fp(5.0), true);
                 ui.text_clipped(FontKind::ArialPx(npx, true), cell[0] + 20.0 * scale, cell[1] - 1.0 * scale, &name, INK, None);
                 if !compact {
@@ -583,37 +566,71 @@ impl Mudroom {
         let now = ctx.now_ms;
         let name = player_name(ctx);
         let mud = &mut ctx.data.mudroom;
+        mud.sync_identity(&name);
         mud.ensure_seeded(&name);
         let mut open_new = false;
         let mut open_event: Option<String> = None;
-        // New Event plate (fixed at 7,127,114,168).
-        let new_img = ctx.art.ui_image("NEWEVBTN");
-        let new_rect: Rect = [7.0, 127.0, 114.0, 168.0];
-        let new_click = if new_img.is_some() {
-            ui.button_art("mudroom.new", new_rect, "New Event", ButtonStyle::Hotspot, true, PRESS_SOUND, new_img.as_ref())
-        } else {
-            let hover = ui.hovered_rect(new_rect);
-            ui.round_box(new_rect, 5.0, 2.0, [200, 204, 210, 255], [150, 156, 164, 255], [70, 76, 84, 255], None);
-            ui.text_shadowed(FontKind::ArialPx(30, true), 48.0, 156.0, "+", [246, 214, 36, 255], crate::bitmap::ui::HARD_SHADOW);
-            text_center(ui, FontKind::ArialPx(15, true), 64.0, 206.0, "NEW", INK);
-            text_center(ui, FontKind::ArialPx(15, true), 64.0, 224.0, "EVENT", INK);
-            let _ = hover;
-            ui.button_art("mudroom.new", new_rect, "New Event", ButtonStyle::Hotspot, true, PRESS_SOUND, None)
-        };
-        if new_click {
-            open_new = true;
-        }
-        // Scrolling flyer row.
+        // Scrolling flyer row: the New Event plate scrolls with the posters (inside the row's clip).
         let n = mud.events.len() as f32;
         let max_scroll = (125.0 + (n - 1.0) * PITCH + SHEET_W - 640.0).max(0.0);
-        // Wheel over the row scrolls it; the small arrows below do too.
         let wheel = ui.wheel_over(WALL_CLIP);
         if wheel != 0.0 {
             self.wall_scroll += wheel * 64.0;
         }
+        let wx = {
+            let over = ui.input.pointer.map(|p| ui.map.to_stage(p)).is_some_and(|p| p[0] >= WALL_CLIP[0] && p[0] < WALL_CLIP[0] + WALL_CLIP[2] && p[1] >= WALL_CLIP[1] && p[1] < WALL_CLIP[1] + WALL_CLIP[3]);
+            if over && !ui.blocked { ui.input.wheel_x } else { 0.0 }
+        };
+        if wx != 0.0 {
+            self.wall_scroll += wx * 64.0;
+        }
+        // Left and right arrow keys step the wall too.
+        for k in &ui.input.keys {
+            if let Key::Arrow(Dir::Left) = k {
+                self.wall_scroll -= PITCH;
+            }
+            if let Key::Arrow(Dir::Right) = k {
+                self.wall_scroll += PITCH;
+            }
+        }
         self.wall_scroll = self.wall_scroll.clamp(0.0, max_scroll);
+        // Scroll arrow buttons register before the flyers, so a poster underneath never swallows their click.
+        let arrow_rects: [(&str, Rect, &str, f32); 2] = [
+            ("mudroom.scroll.left", [10.0, 374.0, 28.0, 28.0], "‹", -PITCH),
+            ("mudroom.scroll.right", [602.0, 374.0, 28.0, 28.0], "›", PITCH),
+        ];
+        let mut step = 0.0;
+        for (key, r, _, delta) in arrow_rects {
+            let on = if delta < 0.0 { self.wall_scroll > 0.5 } else { self.wall_scroll < max_scroll - 0.5 };
+            if on && ui.hit_button(key, r, true) {
+                step += delta;
+            }
+        }
+        if step != 0.0 {
+            self.wall_scroll = (self.wall_scroll + step).clamp(0.0, max_scroll);
+        }
         ui.clip_to(Some(WALL_CLIP));
         let events = mud.events.clone();
+        // The New Event plate scrolls off to the left with the posters.
+        let new_img = ctx.art.ui_image("NEWEVBTN");
+        let new_rect: Rect = [7.0 - self.wall_scroll, 127.0, 114.0, 168.0];
+        if new_rect[0] + new_rect[2] > WALL_CLIP[0] && new_rect[0] < WALL_CLIP[0] + WALL_CLIP[2] {
+            let hx = new_rect[0].max(WALL_CLIP[0]);
+            let hw = (new_rect[0] + new_rect[2]).min(WALL_CLIP[0] + WALL_CLIP[2]) - hx;
+            let hit = [hx, new_rect[1], hw, new_rect[3]];
+            let new_click = if new_img.is_some() {
+                ui.button_art_hit("mudroom.new", new_rect, hit, "New Event", ButtonStyle::Hotspot, true, PRESS_SOUND, new_img.as_ref())
+            } else {
+                ui.round_box(new_rect, 5.0, 2.0, [200, 204, 210, 255], [150, 156, 164, 255], [70, 76, 84, 255], None);
+                ui.text_shadowed(FontKind::ArialPx(30, true), new_rect[0] + 41.0, 156.0, "+", [246, 214, 36, 255], crate::bitmap::ui::HARD_SHADOW);
+                text_center(ui, FontKind::ArialPx(15, true), new_rect[0] + 57.0, 206.0, "NEW", INK);
+                text_center(ui, FontKind::ArialPx(15, true), new_rect[0] + 57.0, 224.0, "EVENT", INK);
+                ui.button_art_hit("mudroom.new", new_rect, hit, "New Event", ButtonStyle::Hotspot, true, PRESS_SOUND, None)
+            };
+            if new_click {
+                open_new = true;
+            }
+        }
         for (i, ev) in events.iter().enumerate() {
             let x = 125.0 + i as f32 * PITCH - self.wall_scroll;
             if x + SHEET_W < WALL_CLIP[0] || x > WALL_CLIP[0] + WALL_CLIP[2] {
@@ -636,23 +653,13 @@ impl Mudroom {
             }
         }
         ui.clip_to(None);
-        // Scroll arrows beside the row's lower edge.
+        // Scroll arrows' faces (their clicks were taken before the flyers).
         if max_scroll > 0.0 {
-            let can_left = self.wall_scroll > 0.5;
-            let can_right = self.wall_scroll < max_scroll - 0.5;
-            for (key, r, label, on, delta) in [
-                ("mudroom.scroll.left", [88.0, 392.0, 26.0, 26.0], "‹", can_left, -PITCH),
-                ("mudroom.scroll.right", [590.0, 392.0, 26.0, 26.0], "›", can_right, PITCH),
-            ] {
-                let mut r: Rect = r;
-                if key == "mudroom.scroll.right" {
-                    r[0] = 606.0;
-                }
+            for (key, r, label, delta) in arrow_rects {
+                let on = if delta < 0.0 { self.wall_scroll > 0.5 } else { self.wall_scroll < max_scroll - 0.5 };
                 ui.round_box(r, 6.0, 1.0, [10, 14, 18, 220], [10, 14, 18, 220], if on { GOLD } else { [90, 96, 100, 255] }, None);
                 ui.text_in(FontKind::ArialPx(16, true), r, label, if on { [255, 255, 255, 255] } else { [130, 136, 140, 255] }, Align::Centre);
-                if on && ui.hit_button(key, r, true) {
-                    self.wall_scroll = (self.wall_scroll + delta).clamp(0.0, max_scroll);
-                }
+                let _ = key;
             }
         }
         // Status line above the bar (server or local wall).
@@ -678,10 +685,20 @@ impl Mudroom {
         Nav::Stay
     }
 
+    /// A bar button pressed in a Mudroom sub-view: the Mudroom key goes straight back to the wall.
+    fn bar_nav(&mut self, ctx: &mut MenuContext, a: BarAction) -> Nav {
+        if a == BarAction::Mudroom {
+            self.set_view(ctx, View::Wall);
+            Nav::Stay
+        } else {
+            Nav::Bar(a)
+        }
+    }
+
     fn detail(&mut self, ui: &mut Ui, ctx: &mut MenuContext, id: &str) -> Nav {
-        let out = frame(ui, ctx, &FrameSpec { title: "Mudroom Events", backdrop: Some("MUDROOM"), bar: Bar::Main, current: Some(BarAction::Mudroom), ..Default::default() });
+        let out = frame(ui, ctx, &FrameSpec { title: "Mudroom Events", backdrop: Some("MUDROOM"), bar: Bar::Main, current: None, ..Default::default() });
         if let Some(a) = out.action {
-            return Nav::Bar(a);
+            return self.bar_nav(ctx, a);
         }
         if out.back {
             return Nav::Back;
@@ -706,7 +723,7 @@ impl Mudroom {
         let title = ev.title.clone();
         let tpx = fit_font(ui, &title, 232.0, 15, 8, true);
         ui.text_clipped(FontKind::ArialPx(tpx, true), px + 10.0, 70.0, &title, [255, 236, 180, 255], None);
-        ui.text_clipped(FontKind::ArialPx(9, true), px + 10.0, 88.0, &format!("Hosted by {}.", title_case(&ev.host_name)), [232, 228, 216, 255], None);
+        ui.text_clipped(FontKind::ArialPx(9, true), px + 10.0, 88.0, &format!("Hosted by {}.", ev.host_name), [232, 228, 216, 255], None);
         // Trucks-in plate (paper and ink).
         let plate = [px + 10.0, 104.0, 232.0, 22.0];
         ui.fill(plate, [232, 222, 200, 255]);
@@ -719,14 +736,16 @@ impl Mudroom {
         let spx = fit_font(ui, &settings, 232.0, 8, 5, true);
         ui.text_clipped(FontKind::ArialPx(spx, true), px + 10.0, 160.0, &settings, [232, 228, 216, 255], None);
         let mut y = 178.0;
-        // ← WALL.
-        if ui.button("mudroom.back", [px + 10.0, y, 110.0, 24.0], "← WALL", ButtonStyle::Normal, true) {
+        // ← Wall: a full-width way back.
+        if ui.button("mudroom.back", [px + 10.0, y, 232.0, 28.0], "← BACK TO THE WALL", ButtonStyle::Normal, true) {
             self.set_view(ctx, View::Wall);
         }
-        y += 34.0;
+        y += 36.0;
         let me = ev.racer(&pid);
         let joined = me.is_some();
-        let can_race = !mine && (joined || !ev.full());
+        // Anyone can try again, the presenter included, while a slot is theirs or the event has room.
+        let can_race = joined || !ev.full();
+        let ghosts = ctx.data.mudroom.event_ghosts(&ev.id, &pid);
         let mut racing = false;
         if can_race {
             let attempts = me.map_or(0, |r| r.attempts);
@@ -735,7 +754,7 @@ impl Mudroom {
             let label = if !left {
                 "OUT OF ATTEMPTS".to_string()
             } else if limit < 0 {
-                "▶ RACE THE GHOST".to_string()
+                "▶ RACE THE GHOSTS".to_string()
             } else {
                 format!("▶ RACE · ATTEMPT {} OF {}", attempts + 1, limit)
             };
@@ -747,8 +766,9 @@ impl Mudroom {
             }
             if !left {
                 ui.text_clipped(FontKind::ArialPx(8, true), px + 10.0, y + 38.0, "BEST LAP STAYS ON THE POSTER", [190, 186, 176, 255], None);
-            } else if ev.ghost_replay.is_some() {
-                ui.text_clipped(FontKind::ArialPx(7, true), px + 10.0, y + 37.0, "SOFT GHOST · PASS RIGHT THROUGH IT", [150, 200, 150, 255], None);
+            } else if !ghosts.is_empty() {
+                let msg = if ghosts.len() == 1 { "1 SOFT GHOST · PASS RIGHT THROUGH IT".to_string() } else { format!("{} SOFT GHOSTS · PASS RIGHT THROUGH THEM", ghosts.len()) };
+                ui.text_clipped(FontKind::ArialPx(7, true), px + 10.0, y + 37.0, &msg, [150, 200, 150, 255], None);
             }
             y += 50.0;
             racing = true;
@@ -764,17 +784,7 @@ impl Mudroom {
             }
             y += 42.0;
         }
-        if mine {
-            if ui.button("mudroom.copy", [px + 10.0, y, 232.0, 28.0], "COPY EVENT", ButtonStyle::Normal, true) {
-                let mud = &mut ctx.data.mudroom;
-                if mud.copy_event(&ev.id) {
-                    ctx.data.dirty.mudroom = true;
-                    self.shuffle_at = None;
-                    self.set_view(ctx, View::Make);
-                }
-            }
-            y += 38.0;
-        } else if !can_race {
+        if !can_race && !mine {
             ui.text_clipped(FontKind::ArialPx(8, true), px + 10.0, y + 2.0, "EVENT FULL", [244, 112, 78, 255], None);
             y += 18.0;
         }
@@ -808,11 +818,16 @@ impl Mudroom {
             return Err("No truck is available to race.".into());
         };
         let driver = ctx.data.profiles.current_driver().clone();
-        let ghost = ev.ghost_replay.as_ref().filter(|r| !r.is_empty()).map(|text| GhostRaceParams {
-            replay_id: String::new(),
-            truck: ev.ghost_truck.clone().unwrap_or_else(|| truck.clone()),
-            conditions: None,
-            replay_text: Some(text.clone()),
+        let ghosts = ctx.data.mudroom.event_ghosts(&ev.id, &ctx.data.mudroom.player_id);
+        let ghost = ghosts.first().map(|(ghost_truck, text)| {
+            let extra = ghosts[1..].iter().map(|(t, r)| GhostRaceRun { truck: t.clone(), replay_text: r.clone() }).collect();
+            GhostRaceParams {
+                replay_id: String::new(),
+                truck: ghost_truck.clone(),
+                conditions: None,
+                replay_text: Some(text.clone()),
+                extra,
+            }
         });
         let req = RaceRequest {
             track: track.file.clone(),
@@ -870,6 +885,7 @@ impl Mudroom {
                 truck: ctx.data.mudroom.draft.ghost_truck.clone().unwrap_or_else(|| truck.clone()),
                 conditions: None,
                 replay_text: Some(text.clone()),
+                extra: Vec::new(),
             });
         let req = RaceRequest {
             track: track.file.clone(),
@@ -900,9 +916,9 @@ impl Mudroom {
     }
 
     fn make(&mut self, ui: &mut Ui, ctx: &mut MenuContext) -> Nav {
-        let out = frame(ui, ctx, &FrameSpec { title: "Mudroom Events", backdrop: Some("MUDROOM"), bar: Bar::Main, current: Some(BarAction::Mudroom), ..Default::default() });
+        let out = frame(ui, ctx, &FrameSpec { title: "Mudroom Events", backdrop: Some("MUDROOM"), bar: Bar::Main, current: None, ..Default::default() });
         if let Some(a) = out.action {
-            return Nav::Bar(a);
+            return self.bar_nav(ctx, a);
         }
         if out.back {
             return Nav::Back;
@@ -939,29 +955,29 @@ impl Mudroom {
             racers,
         };
         draw_sheet(ui, ctx, &preview, 10.0, 118.0, 1.0, false, true);
-        // Banner and controls panel on the right.
+        // Banner (only once a time is recorded) and the controls panel on the right. A new poster shows nothing above
+        // the panel: the flyer on the left already shows what it is.
         let px = 248.0;
         let pw = 382.0;
-        let banner = [px, 8.0, 300.0, 80.0];
-        ui.round_box(banner, 6.0, 1.0, [18, 22, 26, 236], [12, 15, 18, 236], [120, 132, 140, 200], None);
         let has_time = draft.has_time();
-        let tag = draft.banner_tag();
-        let tag_w = ui.text_width(FontKind::ArialPx(9, true), tag) + 14.0;
-        let tag_r = [px + 8.0, 14.0, tag_w, 16.0];
-        let tag_bg = if has_time { [242, 183, 5, 255] } else { [232, 222, 200, 255] };
-        ui.fill(tag_r, tag_bg);
-        ui.text_in(FontKind::ArialPx(9, true), tag_r, tag, [27, 23, 20, 255], Align::Centre);
         if has_time {
-            let line = draft.slot_line();
+            let banner = [px, 8.0, 300.0, 80.0];
+            ui.round_box(banner, 6.0, 1.0, [18, 22, 26, 236], [12, 15, 18, 236], [120, 132, 140, 200], None);
+            let tag = draft.banner_tag();
+            let tag_w = ui.text_width(FontKind::ArialPx(9, true), tag) + 14.0;
+            let tag_r = [px + 8.0, 14.0, tag_w, 16.0];
+            ui.fill(tag_r, [242, 183, 5, 255]);
+            ui.text_in(FontKind::ArialPx(9, true), tag_r, tag, [27, 23, 20, 255], Align::Centre);
+            let line = format!("TIME  {}", draft.time_ms.map(fmt_time).unwrap_or_else(|| "—".into()));
             ui.text_clipped(FontKind::ArialPx(13, true), px + 8.0, 34.0, &line, [255, 255, 255, 255], None);
             ui.text_clipped(FontKind::ArialPx(8, true), px + 8.0, 54.0, &draft.attempt_line(), [232, 228, 216, 255], None);
-            // RACE AGAIN inside the banner's right side? Put it in the panel below; a compact state hint here.
-            let hint = match draft.source.as_str() { "creek" => "YOUR CREEK LAP IS IN — TITLE IT AND POST.", "copy" => "EDITING A POSTED EVENT.", _ => "TIME SET — TITLE IT AND POST." };
+            let hint = match draft.source.as_str() {
+                "creek" => "YOUR CREEK LAP IS IN — TITLE IT AND POST.",
+                "copy" => "EDITING A POSTED EVENT.",
+                "joined" => "YOUR LAP IS ON THE POSTER — TITLE YOUR OWN AND POST.",
+                _ => "TIME SET — TITLE IT AND POST.",
+            };
             ui.text_clipped(FontKind::ArialPx(7, true), px + 8.0, 68.0, hint, [190, 186, 176, 255], None);
-        } else {
-            ui.text_clipped(FontKind::ArialPx(13, true), px + 8.0, 34.0, "NO TIME YET", [255, 255, 255, 255], None);
-            ui.text_clipped(FontKind::ArialPx(7, true), px + 8.0, 54.0, "PICK TRACK, LAPS & WEATHER — THEN HIT SET A TIME", [232, 228, 216, 255], None);
-            ui.text_clipped(FontKind::ArialPx(7, true), px + 8.0, 68.0, "NO PHOTO UNTIL YOU RACE.", [190, 186, 176, 255], None);
         }
         let panel = [px, 92.0, pw, 336.0];
         ui.round_box(panel, 6.0, 1.0, [18, 22, 26, 228], [12, 15, 18, 228], [120, 132, 140, 200], None);
@@ -1068,26 +1084,18 @@ impl Mudroom {
             }
             y += 40.0;
         }
-        let _ = (y + 36.0, y + 40.0);
-        // Footer: back button and server hint.
-        if ui.button("mudroom.make_back", [px + 8.0, 390.0, 110.0, 26.0], "← WALL", ButtonStyle::Normal, true) {
+        let _ = (y + 36.0, y + 40.0, server.as_str());
+        // Footer: a full-width way back to the wall.
+        if ui.button("mudroom.make_back", [px + 8.0, 388.0, pw - 16.0, 30.0], "← BACK TO THE WALL", ButtonStyle::Normal, true) {
             do_back = true;
         }
-        let server_line = if server.trim().is_empty() {
-            "LOCAL WALL · SET A SERVER TO SHARE".to_string()
-        } else {
-            format!("SERVER {server}")
-        };
-        let hp = FontKind::ArialPx(7, true);
-        let hw = ui.text_width(hp, &server_line);
-        ui.text_clipped(hp, px + pw - 10.0 - hw, 399.0, &server_line, [160, 156, 146, 255], None);
         let hint = match (has_time, mud.draft.source.as_str()) {
             (true, "creek") => "RACE AGAIN RUNS YOUR DRAFT — IT NEVER SPENDS CREEK ATTEMPTS.",
-            (true, "copy") => "COPY EVENT — EDITING KEEPS THE RECORDED RUN LOCKED.",
+            (true, "copy") => "EDITING KEEPS THE RECORDED RUN LOCKED.",
             (true, _) => "ATTEMPTS AND GHOST STAY EDITABLE; TRACK, LAPS AND WEATHER ARE LOCKED.",
             (false, _) => "BUILD THE FLYER, THEN SET A TIME TO GET YOUR RACE SHOT.",
         };
-        ui.text_clipped(FontKind::ArialPx(7, true), px + 8.0, 368.0, hint, [170, 166, 156, 255], None);
+        ui.text_clipped(FontKind::ArialPx(7, true), px + 8.0, 366.0, hint, [170, 166, 156, 255], None);
         let draft_edit_actions = (do_shuffle, do_race_again, do_set_time, do_post, do_back);
         // Apply the simple control edits now that the borrow of ctx.data has ended.
         let (shuffle, race_again, set_time, post, back) = draft_edit_actions;
@@ -1128,9 +1136,9 @@ impl Mudroom {
     }
 
     fn posted(&mut self, ui: &mut Ui, ctx: &mut MenuContext, id: &str) -> Nav {
-        let out = frame(ui, ctx, &FrameSpec { title: "Mudroom Events", backdrop: Some("MUDROOM"), bar: Bar::Main, current: Some(BarAction::Mudroom), ..Default::default() });
+        let out = frame(ui, ctx, &FrameSpec { title: "Mudroom Events", backdrop: Some("MUDROOM"), bar: Bar::Main, current: None, ..Default::default() });
         if let Some(a) = out.action {
-            return Nav::Bar(a);
+            return self.bar_nav(ctx, a);
         }
         if out.back {
             return Nav::Back;
@@ -1150,8 +1158,7 @@ impl Mudroom {
         let panel = [px, 60.0, 252.0, 368.0];
         ui.round_box(panel, 6.0, 1.0, [18, 22, 26, 244], [12, 15, 18, 244], [120, 132, 140, 200], None);
         ui.text_clipped(FontKind::ArialPx(16, true), px + 10.0, 70.0, "EVENT POSTED!", [255, 236, 180, 255], None);
-        let host = ev.host_name.clone();
-        let cap = format!("Who's in? {} set {} — first {} racers get a slot.", title_case(&host), fmt_time(ev.best_ms()), ev.rules.slots);
+        let cap = format!("Who's in? {} set {} — first {} racers get a slot.", ev.host_name, fmt_time(ev.best_ms()), ev.rules.slots);
         let cpx = 8u8;
         let mut y = 94.0;
         for line in wrap_text(ui, FontKind::ArialPx(cpx, true), &cap, 228.0) {
@@ -1168,19 +1175,10 @@ impl Mudroom {
             self.share(ctx, &ev.slug);
         }
         y += 42.0;
-        if ui.button("mudroom.copy", [px + 10.0, y, 232.0, 28.0], "COPY EVENT", ButtonStyle::Normal, true) {
-            let mud = &mut ctx.data.mudroom;
-            if mud.copy_event(&ev.id) {
-                ctx.data.dirty.mudroom = true;
-                self.shuffle_at = None;
-                self.set_view(ctx, View::Make);
-            }
-        }
-        y += 38.0;
-        if ui.button("mudroom.posted.wall", [px + 10.0, y, 232.0, 28.0], "← WALL", ButtonStyle::Normal, true) {
+        if ui.button("mudroom.posted.wall", [px + 10.0, y, 232.0, 30.0], "← BACK TO THE WALL", ButtonStyle::Normal, true) {
             self.set_view(ctx, View::Wall);
         }
-        y += 40.0;
+        y += 42.0;
         let link = format!("{}/e/{}", server_base(&ctx.data.mudroom.server), ev.slug);
         for line in wrap_text(ui, FontKind::ArialPx(7, true), &link, 228.0) {
             ui.text_clipped(FontKind::ArialPx(7, true), px + 10.0, y, &line, [150, 180, 220, 255], None);
@@ -1326,6 +1324,8 @@ mod tests {
         let _ = h.frame(&mut s2, &net, Some([64.0, 200.0]), "", vec![]);
         assert_eq!(h.data.mudroom.open, MudroomOpen::Make);
         assert!(h.data.mudroom.draft.time_ms.is_none());
+        // The new-poster editor has no "NEW POSTER / NO TIME YET / SLOT 4 OF 8" banner: the flyer on the left says it.
+        assert!(!h.texts.iter().any(|t| t.contains("NO TIME YET") || t.contains("NEW POSTER") || t.contains("SLOT 4 OF 8")), "{:?}", h.texts);
 
         // Fill a recorded draft (Flow B) and click POST EVENT.
         {
@@ -1349,6 +1349,9 @@ mod tests {
         assert_eq!(own.racers.len(), 1);
         assert!(h.data.mudroom.request_post);
         assert_eq!(h.data.mudroom.open, MudroomOpen::Posted { id: own.id.clone() });
+        let (_, _) = h.frame(&mut s2, &net, None, "", vec![]);
+        assert!(!h.texts.iter().any(|t| t.contains("COPY EVENT")), "Copy Event is gone: {:?}", h.texts);
+        assert!(h.texts.iter().any(|t| t.contains("BACK TO THE WALL")));
 
         // A server copy replaces the local event in place.
         let mut server = own.clone();
@@ -1394,5 +1397,74 @@ mod tests {
         assert_eq!(ghost.replay_text.as_deref(), Some("MY PREVIOUS RUN"));
         assert_eq!(ghost.truck, "BIGFOOT.TRK");
         assert_eq!(h.data.mudroom.pending_race.as_ref().map(|p| p.kind.as_str()), Some("draft"));
+    }
+
+    #[test]
+    fn racing_an_event_carries_every_other_racers_ghost() {
+        let mut h = Harness::new();
+        h.catalog.tracks.push(omc_rules::catalog::CatalogTrack { file: "TPARK.SIT".into(), name: "Farm Road 29".into(), race_type: "circuit".into(), ..Default::default() });
+        h.catalog.trucks.push(omc_rules::catalog::CatalogTruck { file: "BIGFOOT.TRK".into(), name: "Bigfoot".into(), ..Default::default() });
+        let net = NetView::default();
+        let (mut s, _) = h.with(&net, |ctx| Mudroom::new(ctx));
+        let pid = h.data.mudroom.player_id.clone();
+        {
+            let ev = h.data.mudroom.event_mut("creek").unwrap();
+            ev.racers[0].ghost_replay = Some("HOST GHOST".into());
+            ev.racers[0].ghost_truck = Some("BIGFOOT.TRK".into());
+            ev.racers[1].ghost_replay = Some("RABBIT GHOST".into());
+            ev.racers[1].ghost_truck = Some("RABBIT.TRK".into());
+            // My own racer row (fixture's SAM slot) has a ghost too; it must not be in my race.
+            if let Some(me) = ev.racers.iter_mut().find(|r| r.id == pid) {
+                me.ghost_replay = Some("MY OWN GHOST".into());
+            }
+        }
+        let _ = h.frame(&mut s, &net, Some([200.0, 274.0]), "", vec![]);
+        let (_, actions) = h.frame(&mut s, &net, Some([450.0, 228.0]), "", vec![]);
+        let req = actions.iter().find_map(|a| match a {
+            MenuAction::StartRace(req) => Some(req),
+            _ => None,
+        }).expect("RACE starts a race");
+        let ghost = req.ghost.as_ref().expect("ghosts from the event's racers");
+        assert_eq!(ghost.replay_text.as_deref(), Some("HOST GHOST"));
+        assert_eq!(ghost.truck, "BIGFOOT.TRK");
+        assert_eq!(ghost.extra.len(), 1);
+        assert_eq!(ghost.extra[0].replay_text, "RABBIT GHOST");
+        assert_eq!(ghost.extra[0].truck, "RABBIT.TRK");
+    }
+
+    #[test]
+    fn the_wall_scrolls_both_ways_and_the_arrows_work_over_posters() {
+        let mut h = Harness::new();
+        let net = NetView::default();
+        let (mut s, _) = h.with(&net, |ctx| Mudroom::new(ctx));
+        let (_, _) = h.frame(&mut s, &net, None, "", vec![]);
+        assert_eq!(s.wall_scroll, 0.0);
+        // The right arrow sits over the third flyer's clipped corner: its click must still scroll the wall.
+        let (_, _) = h.frame(&mut s, &net, Some([616.0, 388.0]), "", vec![]);
+        assert!((s.wall_scroll - 233.0).abs() < 0.1, "right arrow scrolled to {}", s.wall_scroll);
+        // The left arrow scrolls back.
+        let (_, _) = h.frame(&mut s, &net, Some([24.0, 388.0]), "", vec![]);
+        assert!(s.wall_scroll.abs() < 0.1, "left arrow scrolled to {}", s.wall_scroll);
+        // Left and right arrow keys scroll too.
+        let (_, _) = h.frame(&mut s, &net, None, "", vec![Key::Arrow(Dir::Right)]);
+        assert!((s.wall_scroll - 233.0).abs() < 0.1, "right key scrolled to {}", s.wall_scroll);
+        // With the wall scrolled, the New Event plate has moved off to the left with the posters.
+        let new_x = 7.0 - s.wall_scroll;
+        assert!(new_x + 114.0 < 0.0, "New Event should be scrolled off: x={new_x}");
+        // Clicking where the New Event plate used to be now hits the first flyer under it, not New Event.
+        let (_, _) = h.frame(&mut s, &net, Some([60.0, 200.0]), "", vec![]);
+        assert!(matches!(h.data.mudroom.open, MudroomOpen::Detail { .. }), "opened {:?}", h.data.mudroom.open);
+    }
+
+    #[test]
+    fn the_mudroom_key_and_back_button_return_to_the_wall() {
+        let mut h = Harness::new();
+        let net = NetView::default();
+        let (mut s, _) = h.with(&net, |ctx| Mudroom::new(ctx));
+        let _ = h.frame(&mut s, &net, Some([200.0, 274.0]), "", vec![]);
+        assert_eq!(h.data.mudroom.open, MudroomOpen::Detail { id: "creek".into() });
+        // The bottom Mudroom Events key is clickable in a sub-view and takes the player back to the wall.
+        let (_, _) = h.frame(&mut s, &net, Some([446.0, 430.0]), "", vec![]);
+        assert_eq!(h.data.mudroom.open, MudroomOpen::Wall);
     }
 }
