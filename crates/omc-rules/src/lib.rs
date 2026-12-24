@@ -36,6 +36,7 @@ pub mod evo_particles;
 pub mod extension_settings;
 pub mod extensions;
 pub mod flag_cloth;
+pub mod flag_sheet;
 pub mod fly_camera;
 pub mod fly_controller;
 pub mod fog_floor;

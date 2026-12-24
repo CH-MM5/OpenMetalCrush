@@ -1,17 +1,18 @@
 //! How a truck's flag moves (MTM2.2's `.TR2` specification, 5.5): ports OpenMTM2 `src/game/flag-cloth.js`. A line of
 //! points trails from the flag's top corner on the pole, each kept at its distance from the one before it, pushed by
 //! gravity and by the air it goes through; the cloth is a sheet along that line, with a ripple that grows toward the free
-//! end and quickens with the speed.
+//! end and quickens with the speed. Near the camera the sheet is real cloth in place of the line (`flag_sheet`), each taking
+//! over the other's shape.
 //!
 //! A sight only: worked out where the truck is drawn, never in the simulation, and neither sent nor recorded. The line
 //! moves in the world (game axes, feet) in steps of its own, so a flag waves alike at any frame rate; the cloth is given
 //! in the truck's own axes.
 
+use crate::flag_sheet::{FlagSheet, STEP as SHEET_STEP};
+pub use crate::flag_sheet::{COLUMNS, ROWS};
 use crate::truck_parts::{hinge_matrix, Hinge, PartsState};
 
 const POINTS: usize = 8;
-pub const COLUMNS: usize = 13;
-pub const ROWS: usize = 7;
 const STEP: f64 = 1.0 / 60.0;
 /// The most of a frame's time that is worked out, seconds: a window that was hidden is not caught up with.
 const MOST_S: f64 = 0.1;
@@ -75,6 +76,26 @@ pub struct FlagCloth {
     phase: f64,
     /// The way the cloth faces, in the truck's axes: a flag that hangs along its pole has none of its own, and keeps it.
     side: Option<V3>,
+    /// The cloth while it is near: its sheet, the time its steps owe, the pole's way in the world, and that it is still to
+    /// be laid out.
+    sheet: Option<Box<FlagSheet>>,
+    sheet_owed: f64,
+    pole_was: Option<V3>,
+    wanted: bool,
+}
+
+/// Each step of `step` seconds that falls in the next `time`, given its share of it; what is left over is returned.
+fn steps(step: f64, left: f64, time: f64, mut each: impl FnMut(f64)) -> f64 {
+    let mut next = step - left;
+    while next <= time + 1e-9 {
+        each(next / time);
+        next += step;
+    }
+    (time - (next - step)).max(0.0)
+}
+
+fn mix(a: V3, b: V3, f: f64) -> V3 {
+    std::array::from_fn(|k| a[k] + (b[k] - a[k]) * f)
 }
 
 impl FlagCloth {
@@ -90,12 +111,16 @@ impl FlagCloth {
             started: false,
             owed: 0.0, air: 0.0, since_drawn: 0.0,
             side: None,
+            sheet: None,
+            sheet_owed: 0.0,
+            pole_was: None,
+            wanted: false,
         }
     }
 
     /// Lets the line go: it hangs straight down when next asked to follow (a flag out of sight is not moved).
     pub fn rest(&mut self) {
-        self.started = false;
+        (self.started, self.wanted, self.sheet) = (false, false, None);
     }
 
     fn keep_shape(&mut self) {
@@ -106,6 +131,71 @@ impl FlagCloth {
         for p in self.at.iter_mut().chain(&mut self.was).chain(std::iter::once(&mut self.root)) {
             *p = add(*p, by);
         }
+        if let Some(sheet) = &mut self.sheet {
+            sheet.carry(by);
+        }
+    }
+
+    /// The sheet begins as the line's cloth is drawn (`positions`), and goes on as the line went.
+    fn lay_out(&mut self, m: &[f64; 9], corner: V3, positions: &[[f32; 3]]) {
+        let mut sheet = Box::new(FlagSheet::new(self.length * self.scale, self.height * self.scale, self.phase));
+        let speed = |k: usize| sub(self.at[k], self.was[k]).map(|v| v / STEP);
+        for (i, p) in positions.iter().enumerate() {
+            let v = sub([p[0] as f64, p[1] as f64, -p[2] as f64], corner);
+            let place = (i % COLUMNS) as f64 / (COLUMNS - 1) as f64 * (POINTS - 1) as f64;
+            let k = (place as usize).min(POINTS - 2);
+            let goes = mix(speed(k), speed(k + 1), place - k as f64);
+            sheet.at[i] = std::array::from_fn(|a| self.root[a] + (m[a * 3] * v[0] + m[a * 3 + 1] * v[1] + m[a * 3 + 2] * v[2]) * self.scale);
+            sheet.was[i] = std::array::from_fn(|a| sheet.at[i][a] - goes[a] * SHEET_STEP);
+        }
+        sheet.speed = speed(0);
+        self.sheet_owed = 0.0;
+        self.sheet = Some(sheet);
+    }
+
+    /// The line takes over from the sheet, along its top edge, at its own length.
+    fn gather(&mut self, sheet: &FlagSheet) {
+        for i in 0..POINTS {
+            let place = i as f64 / (POINTS - 1) as f64 * (COLUMNS - 1) as f64;
+            let c = (place as usize).min(COLUMNS - 2);
+            let on = |p: &[V3]| mix(p[c], p[c + 1], place - c as f64);
+            let (now, before) = (on(&sheet.at), on(&sheet.was));
+            self.at[i] = if i > 0 {
+                let last = self.at[i - 1];
+                let way = unit(std::array::from_fn(|a| now[a] - sheet.at[0][a] + self.root[a] - last[a]), [0.0, -1.0, 0.0]);
+                std::array::from_fn(|a| last[a] + way[a] * self.segment)
+            } else {
+                self.root
+            };
+            self.was[i] = std::array::from_fn(|a| self.at[i][a] - (now[a] - before[a]) / SHEET_STEP * STEP);
+        }
+        self.air = dot(sheet.speed, sheet.speed).sqrt().min(150.0);
+        (self.owed, self.side) = (0.0, None);
+        self.keep_shape();
+        self.shape_was = self.shape;
+    }
+
+    /// The sheet as it is drawn: in the truck's axes, its edge on the pole as that is now.
+    fn drape_sheet(&self, sheet: &FlagSheet, m: &[f64; 9], corner: V3, pole: V3) -> Vec<[f32; 3]> {
+        let between = (self.sheet_owed / SHEET_STEP).min(1.0);
+        let (at, was) = (&sheet.at, &sheet.was);
+        let mut positions = Vec::with_capacity(VERTICES);
+        for r in 0..ROWS {
+            let down = r as f64 / (ROWS - 1) as f64 * self.height;
+            let mut off = [0.0; 3];
+            for c in 0..COLUMNS {
+                let i = r * COLUMNS + c;
+                let w = mix(sub(was[i], was[0]), sub(at[i], at[0]), between).map(|v| v / self.scale);
+                let v: V3 = std::array::from_fn(|k| m[k] * w[0] + m[k + 3] * w[1] + m[k + 6] * w[2]);
+                if c == 0 {
+                    off = std::array::from_fn(|k| -pole[k] * down - v[k]);
+                }
+                let near = 1.0 - c as f64 / (COLUMNS - 1) as f64;
+                let p: V3 = std::array::from_fn(|k| corner[k] + v[k] + off[k] * near);
+                positions.push([p[0] as f32, p[1] as f32, -p[2] as f32]);
+            }
+        }
+        positions
     }
 
     fn step(&mut self, to: V3) {
@@ -113,6 +203,7 @@ impl FlagCloth {
         let gone = sub(to, self.at[0]);
         let moved = dot(gone, gone).sqrt() / STEP;
         self.air += (moved.min(150.0) - self.air) * 0.1;
+        self.was[0] = self.at[0];
         self.at[0] = to;
         for i in 1..POINTS {
             let mut v = sub(self.at[i], self.was[i]).map(|x| x / STEP);
@@ -131,8 +222,9 @@ impl FlagCloth {
     }
 
     /// The pole's top corner is at `to` in the world `dt` seconds after the last call; with no time it is only carried
-    /// there.
-    pub fn follow(&mut self, to: V3, dt: f64) {
+    /// there. `pole`, the way the pole points in the world (of length 1), is given while the flag is near: its cloth is
+    /// then worked out, from when it is next draped.
+    pub fn follow(&mut self, to: V3, dt: f64, pole: Option<V3>) {
         if !self.started {
             self.started = true;
             (self.owed, self.air, self.side, self.root) = (0.0, 0.0, None, to);
@@ -151,16 +243,23 @@ impl FlagCloth {
         if late > 0.0 {
             self.carry(d.map(|v| v * late));
         }
+        if pole.is_none() {
+            if let Some(sheet) = self.sheet.take() {
+                self.gather(&sheet);
+            }
+        }
+        self.wanted = pole.is_some();
         let (from, share) = (self.root, time / dt);
         // A step falls where the pole was at that moment of the frame.
-        let mut next = STEP - self.owed;
-        while next <= time + 1e-9 {
-            let k = next / time * share;
-            self.step(std::array::from_fn(|a| from[a] + d[a] * k));
-            next += STEP;
+        let place = |part: f64| -> V3 { std::array::from_fn(|a| from[a] + d[a] * (part * share)) };
+        if let (Some(sheet), Some(pole)) = (&mut self.sheet, pole) {
+            let before = self.pole_was.unwrap_or(pole);
+            self.sheet_owed = steps(SHEET_STEP, self.sheet_owed, time, |part| sheet.step(place(part), unit(mix(before, pole, part), pole)));
+        } else {
+            self.owed = steps(STEP, self.owed, time, |part| self.step(place(part)));
+            self.since_drawn += time;
         }
-        self.owed = (time - (next - STEP)).max(0.0);
-        self.since_drawn += time;
+        self.pole_was = pole;
         self.root = to;
     }
 
@@ -168,6 +267,11 @@ impl FlagCloth {
     /// from the top and each from the pole outward. `corner` and `pole` (of length 1) are in body axes, feet; what is
     /// given is in the scene's, whose z is mirrored.
     pub fn drape(&mut self, m: &[f64; 9], corner: V3, pole: V3) -> (Vec<[f32; 3]>, Vec<[f32; 3]>) {
+        if let Some(sheet) = &self.sheet {
+            let positions = self.drape_sheet(sheet, m, corner, pole);
+            let normals = cloth_normals(&positions);
+            return (positions, normals);
+        }
         let between = (self.owed / STEP).min(1.0);
         let line: [V3; POINTS] = std::array::from_fn(|i| {
             let w: V3 = std::array::from_fn(|a| (self.shape_was[i][a] + (self.shape[i][a] - self.shape_was[i][a]) * between) / self.scale);
@@ -220,6 +324,9 @@ impl FlagCloth {
             }
         }
         let normals = cloth_normals(&positions);
+        if self.wanted {
+            self.lay_out(m, corner, &positions);
+        }
         (positions, normals)
     }
 }
@@ -294,7 +401,7 @@ mod tests {
     /// vertices in the scene's axes.
     fn drive(f: &mut FlagCloth, m: &[f64; 9], speed: f64, seconds: f64, fps: f64, from: f64) -> Vec<[f32; 3]> {
         for n in 0..=(seconds * fps).round() as usize {
-            f.follow(at(m, from + speed * n as f64 / fps), if n > 0 || from != 0.0 { 1.0 / fps } else { 0.0 });
+            f.follow(at(m, from + speed * n as f64 / fps), if n > 0 || from != 0.0 { 1.0 / fps } else { 0.0 }, None);
         }
         let (p, normals) = f.drape(m, CORNER, UP);
         assert!(normals.iter().all(|n| (n.iter().map(|v| v * v).sum::<f32>().sqrt() - 1.0).abs() < 1e-3));
@@ -336,11 +443,11 @@ mod tests {
         let (mut f, m) = (flag(), turned(0.0));
         let p = drive(&mut f, &m, 90.0, 3.0, 60.0, 0.0);
         for _ in 0..100 {
-            f.follow(at(&m, 270.0), 0.0);
+            f.follow(at(&m, 270.0), 0.0, None);
         }
         assert_eq!(f.drape(&m, CORNER, UP).0, p);
         // Across the world's seam, in one frame: nothing is flung.
-        f.follow(at(&m, 270.0 - 8192.0), 1.0 / 60.0);
+        f.follow(at(&m, 270.0 - 8192.0), 1.0 / 60.0, None);
         assert!(farthest(&f.drape(&m, CORNER, UP).0, &p) < 1e-3);
     }
 
@@ -357,6 +464,64 @@ mod tests {
     fn a_flag_drawn_at_a_quarter_size_moves_in_the_world_at_that_size() {
         let p = drive(&mut FlagCloth::new(4.0, 2.5, 0.25, 0.0), &turned(0.0), 0.0, 3.0, 60.0, 0.0);
         assert!((p[END][0].hypot(p[END][1] - 6.0).hypot(p[END][2] - 10.0) - 4.0).abs() < 0.1);
+    }
+
+    /// The same, near: draped each frame, `m` upright.
+    fn drive_near(f: &mut FlagCloth, speed: f64, seconds: f64, from: f64) -> Vec<[f32; 3]> {
+        let (m, mut p) = (turned(0.0), Vec::new());
+        for n in 0..=(seconds * 60.0).round() as usize {
+            f.follow(at(&m, from + speed * n as f64 / 60.0), if n > 0 || from != 0.0 { 1.0 / 60.0 } else { 0.0 }, Some(UP));
+            let normals;
+            (p, normals) = f.drape(&m, CORNER, UP);
+            assert!(normals.iter().all(|n| (n.iter().map(|v| v * v).sum::<f32>().sqrt() - 1.0).abs() < 1e-3));
+        }
+        p
+    }
+
+    /// OpenMTM2's own numbers for the same drive: onto the cloth, along with it and back to the line.
+    #[test]
+    fn near_it_is_openmtm2s_cloth_to_the_last_digit() {
+        let (mut f, m, pole) = (FlagCloth::new(4.75, 2.5, 1.0, 2.0), turned(0.0), [0.0, 0.966, -0.259]);
+        let want = [
+            (20, [[-0.17357, 4.46032, 14.45872], [-0.05523, 3.87576, 11.99251], [-0.05673, 2.71509, 11.60998], [0.92773, 3.54884, 13.31443]]),
+            (40, [[0.27381, 5.30805, 14.59666], [0.28817, 4.38398, 12.08570], [0.00635, 3.21958, 11.83770], [0.02350, 2.91179, 14.20452]]),
+            (69, [[-1.52880, 4.63951, 14.33127], [-0.06930, 4.19011, 12.05138], [-0.22155, 3.00799, 11.76725], [-0.43129, 2.54511, 14.06093]]),
+            (70, [[-1.17709, 4.72381, 14.23995], [-0.33957, 4.22441, 11.90529], [-0.31254, 3.01457, 11.59025], [-1.32862, 2.32189, 13.54367]]),
+            (90, [[0.19716, 5.88177, 14.74852], [-0.09415, 4.73355, 12.05052], [-0.03134, 3.52603, 11.72677], [-0.06669, 3.46686, 14.10103]]),
+        ];
+        for k in 0..=90 {
+            f.follow([0.0, 6.0, k as f64 * 0.8 - 10.0], if k > 0 { 1.0 / 50.0 } else { 0.0 }, (k < 70).then_some(pole));
+            let p = f.drape(&m, CORNER, pole).0;
+            if let Some((_, rows)) = want.iter().find(|(at, _)| *at == k) {
+                let got = [12, 45, 84, 90].map(|v| p[v]);
+                assert!(farthest(&got, rows) < 2e-3, "frame {k}: {got:?} for {rows:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn near_the_cloth_comes_to_rest_streams_out_and_does_not_stretch() {
+        let mut f = flag();
+        let p = drive_near(&mut f, 0.0, 7.0, 0.0);
+        assert!(p[END][1] < 6.0 - 3.0, "{:?}", p[END]);
+        assert_eq!(drive_near(&mut f, 0.0, 0.5, 1e-9), p);
+        let mut f = flag();
+        let p = drive_near(&mut f, 90.0, 3.0, 0.0);
+        assert!(-p[END][2] < -10.0 - 3.0 && p[END][1] > 4.0, "{:?}", p[END]);
+        for i in (0..VERTICES).filter(|i| i % COLUMNS > 0) {
+            let d = (0..3).map(|a| (p[i][a] - p[i - 1][a]).powi(2)).sum::<f32>().sqrt();
+            assert!(d < 4.0 / 12.0 * 1.07, "{i}: {d}");
+        }
+        // Held it keeps its shape, and across the world's seam nothing is flung.
+        let m = turned(0.0);
+        f.follow(at(&m, 270.0), 0.0, Some(UP));
+        assert_eq!(f.drape(&m, CORNER, UP).0, p);
+        f.follow(at(&m, 270.0 - 8192.0), 1.0 / 60.0, Some(UP));
+        assert!(farthest(&f.drape(&m, CORNER, UP).0, &p) < 1e-3);
+        assert!(farthest(&drive_near(&mut f, 90.0, 0.2, 270.0 - 8192.0), &p) > 0.1);
+        let p = drive_near(&mut FlagCloth::new(4.0, 2.5, 0.25, 0.0), 0.0, 5.0, 0.0);
+        let far = p[END][0].hypot(p[END][1] - 6.0).hypot(p[END][2] - 10.0);
+        assert!(far > 3.0 && far < 4.3, "a quarter-size truck's: {far}");
     }
 
     #[test]

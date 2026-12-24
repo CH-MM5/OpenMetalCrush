@@ -11,12 +11,16 @@ use omc_rules::flag_cloth::FlagCloth;
 /// (`FAR_TRUCK_FT`, `NEAR_TRUCK_FT`).
 const FAR_FT: f64 = 600.0;
 const NEAR_FT: f64 = 540.0;
+/// Nearer than this a flag is real cloth, and until it is `CLOTH_TO_FT` away; past it, its line's (`flag_cloth`).
+const CLOTH_FT: f64 = 150.0;
+const CLOTH_TO_FT: f64 = 170.0;
 
 struct Flying {
     model: usize,
     scale: f64,
     cloths: Vec<FlagCloth>,
     seen: bool,
+    cloth: bool,
 }
 
 /// The flags of a race's or a film's trucks, by their slots, and this frame's sheets.
@@ -53,15 +57,19 @@ impl TruckFlags {
                 scale: pose.scale,
                 cloths: truck.flags.iter().enumerate().map(|(k, f)| FlagCloth::new(f.spec.length, f.spec.height, pose.scale, phase(slot, k))).collect(),
                 seen: true,
+                cloth: false,
             });
             let away = (0..3).map(|a| (pose.pos[a] - camera[a]).powi(2)).sum::<f64>().sqrt() / pose.scale;
             flying.seen = away < if flying.seen { FAR_FT } else { NEAR_FT };
+            flying.cloth = away < if flying.cloth { CLOTH_TO_FT } else { CLOTH_FT };
+            let turned = |v: [f64; 3]| -> [f64; 3] { std::array::from_fn(|r| (0..3).map(|c| pose.matrix[r * 3 + c] * v[c]).sum()) };
+            let near = flying.cloth;
             for (k, cloth) in flying.cloths.iter_mut().enumerate() {
                 let Some((corner, pole)) = bodies.flag(slot, truck, k).filter(|_| flying.seen && inside != Some(at)) else {
                     cloth.rest();
                     continue;
                 };
-                cloth.follow(pose.place(corner), dt);
+                cloth.follow(pose.place(corner), dt, near.then(|| turned(pole)));
                 let (positions, normals) = cloth.drape(&pose.matrix, corner, pole);
                 self.sheets.push(FlagSheet { truck: at, flag: k, positions, normals });
             }
@@ -74,7 +82,7 @@ impl TruckFlags {
 pub fn hanging(at: usize, flags: &[omc_render::TruckFlag], pose: &TruckPose) -> Vec<FlagSheet> {
     let sheet = |(k, f): (usize, &omc_render::TruckFlag)| {
         let mut cloth = FlagCloth::new(f.spec.length, f.spec.height, pose.scale, phase(0, k));
-        cloth.follow(pose.place(f.spec.pos), 0.0);
+        cloth.follow(pose.place(f.spec.pos), 0.0, None);
         let (positions, normals) = cloth.drape(&pose.matrix, f.spec.pos, f.spec.pole);
         FlagSheet { truck: at, flag: k, positions, normals }
     };
