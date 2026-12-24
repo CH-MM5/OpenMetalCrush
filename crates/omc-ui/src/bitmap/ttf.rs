@@ -130,6 +130,24 @@ fn stack(family: Family) -> &'static [Entry] {
     }
 }
 
+/// The bytes of the system face that serves `family` at bold (or regular) weight: the same first installed file the
+/// bitmap UI renders with, for other pipelines (the in-renderer Mudroom poster) that need to match it.
+pub fn system_font_bytes(family: Family, bold: bool) -> Option<Vec<u8>> {
+    let files = index_files();
+    for entry in stack(family) {
+        let slot = if bold { 1 } else { 0 };
+        if let Some(path) = entry.files[slot].iter().find_map(|name| files.get(*name)) {
+            if let Ok(bytes) = std::fs::read(path) {
+                return Some(bytes);
+            }
+        }
+        if let Some(bytes) = entry.embedded.first() {
+            return Some(bytes.to_vec());
+        }
+    }
+    None
+}
+
 /// The folders the system keeps its fonts in.
 fn font_dirs() -> Vec<PathBuf> {
     let home = std::env::var_os("HOME").map(PathBuf::from);

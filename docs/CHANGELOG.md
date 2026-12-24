@@ -231,16 +231,17 @@
   mock counter by attempt number. A background client (`mudroom_sync.rs`) talks to the Mudroom server
   (`OpenMTM2-Server`, `mudroomd`): identify the device, fetch the wall, post events and attempts, keeping the local
   fixtures and own events when offline. `--menu mudroom` opens the screen.
-- **Poster photos from the race replay** (`photo.rs`, `replay_bar::show_photo`): after a Mudroom race finishes, the race
-  replay opens paused in the photo picker on the actual `MUDROOM` wall and actual live poster (title, presenter, best
-  time in red, rules and lineup splits), with the replay frame showing through the slot the photo will fill, a scrub
-  slider, the three Mudroom cameras (`RIGHT`, `COCKPIT`, `RACE CAM`), `Use this photo` and `Skip photo`. `BLIMP` is
-  gone. The presenter's chosen camera is stored on the poster and stays fixed (camera controls lock) for everyone else
-  who races the event; mouse movement never moves the camera in photo mode and only Escape leaves. The chosen frame is
-  rendered without HUD or overlays, cropped to that slot, resized to 406 x 224 and encoded as a PNG data URL. The flyer's
-  main picture and lineup cells draw the replay photos; the game also renders the complete 456 x 620 poster PNG (with
-  those photos) and uploads it as `posterImage`. The server stores and serves those bytes blindly, with a static
-  placeholder fallback, and never draws posters from metadata (`photoImage`/`shotImage` remain on events/racers).
+- **Poster photos from the race replay** (`photo.rs`, `replay_bar::show_photo`): after a Mudroom race finishes, the
+  race replay opens paused behind the **big poster page recreated in the renderer** (the same full-height poster fixed
+  left, controls on the right), with race audio and the race FPS overlay off. The whole camera view is scaled into a
+  4:3 preview texture (`480 x 360`) that replaces the poster's hero photo (or the competitor's lineup tile) and
+  refreshes at about 10 fps; camera changes wait for the view to settle before reading. The three poster cameras
+  (`RIGHT`, `COCKPIT`, `RACE CAM`) and a scrub slider choose the frame; `BLIMP` is gone and a locked competitor keeps
+  the presenter's camera. `Continue` keeps the 4:3 screenshot and `Skip photo` closes without one; mouse movement
+  never moves the camera in photo mode and only Escape leaves. The flyer's main picture and lineup cells draw the
+  replay photos; the game also renders the complete 456 x 620 poster PNG (with those photos) and uploads it as
+  `posterImage`. The server stores and serves those bytes blindly, with a static placeholder fallback, and never draws
+  posters from metadata (`photoImage`/`shotImage` remain on events/racers).
 - **Soft ghosts** (`GhostRaceParams::replay_text`): each finished Mudroom run also keeps its replay text; `RACE AGAIN`
   races the previous run as a see-through ghost, and events with a recorded presenter replay race that ghost (soft,
   pass-through) through the existing ghost pipeline. Hard (bumping) ghosts are left for later.
@@ -263,11 +264,10 @@
   warmer manila paper (`#EFE3C8`) instead of near-white, in both the game and the uploaded PNG. Poster lineups are now
   an image-first tile wall (no "THE LINEUP" heading): every racer picture, including the 4th-row slots, is a full
   thumbnail with a small paper name/split caption, and empty slots are inviting photo cards with a plus medallion.
-  The zoomed event page, editor and posted page all share one fixed big poster on the left (controls on the right);
-  the main wall flyers are the only smaller poster view. After a Mudroom race, twelve 4:3 screenshots are captured
-  silently from the whole camera view (the three poster cameras, or only the presenter's camera when locked) and
-  chosen on that big poster screen's photo panel in the menus; no screen-capture editing happens in the in-game
-  replay or over race music, and every screenshot and poster slot stays 4:3 / aspect-preserved (480 x 360). A timed
+  The zoomed event page, editor and posted page are one **big poster page**: the sheet fills the stage height on the
+  left (`8..472`) with the edit/detail panel on the right and only a lone **Continue** button (no main-menu bar); the
+  main wall flyers are the only smaller poster view. `tools/mudroom-poster-parity.py` captures the bitmap big poster
+  and the in-renderer poster from the same event JSON and diffs the poster crop to keep the two views in step. A timed
   draft (set by racing) auto-saves to the wall and server by default: there is no **Post Event** button, racing is
   the host's primary action (`SET A TIME`, then `RACE AGAIN`), later edits/photo choices update the same saved event
   (keeping its lineup), and leaving the editor auto-saves. The classic Main bar uses the high-resolution

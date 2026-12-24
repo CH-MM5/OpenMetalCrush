@@ -621,6 +621,7 @@ impl ReplayView {
             A::SaveClassic => self.save(true),
             A::Hide => self.show_bar(false),
             A::Close => return KeyResult::Close,
+            A::UsePhoto | A::SkipPhoto => {}
         }
         KeyResult::Handled
     }
