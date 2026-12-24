@@ -228,6 +228,10 @@ pub enum KeyResult {
     FreeLook(bool),
     /// The free camera's C key: its scheme, kept as Options' `flyControls`.
     FlyScheme(omc_rules::settings::FlyControls),
+    /// Use this frame as the Mudroom poster photo (the photo replay's button).
+    UsePhoto,
+    /// Skip the photo and go on to the editor (the photo replay's button or Escape).
+    SkipPhoto,
 }
 
 /// A key as the replay takes it (replay.js `onKey`): its code, Shift, whether it repeats, whether Ctrl, Alt or Cmd is
@@ -508,6 +512,17 @@ impl ReplayView {
         self.playing = false;
     }
 
+    /// The photo replay opens paused at a lively part of the race so the first frame shows the truck in motion.
+    pub fn photo_pause(&mut self) {
+        self.playing = false;
+        self.clock = (self.playback.duration * 0.62).clamp(0.0, self.playback.duration);
+    }
+
+    /// Keeps the photo replay paused while the slider chooses a frame.
+    pub fn hold_paused(&mut self) {
+        self.playing = false;
+    }
+
     /// A message for the caption bar (`say`), two seconds unless said otherwise.
     fn say(&mut self, text: String, seconds: f64) {
         self.said = Some((text, seconds));
@@ -599,6 +614,8 @@ impl ReplayView {
             A::SaveClassic => self.save(true),
             A::Hide => self.show_bar(false),
             A::Close => return KeyResult::Close,
+            A::UsePhoto => return KeyResult::UsePhoto,
+            A::SkipPhoto => return KeyResult::SkipPhoto,
         }
         KeyResult::Handled
     }

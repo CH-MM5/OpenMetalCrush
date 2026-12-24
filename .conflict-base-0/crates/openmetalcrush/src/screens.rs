@@ -87,7 +87,7 @@ impl ArtCache {
 impl Art for ArtCache {
     fn ui_image(&mut self, name: &str) -> Option<Image> {
         self.image(format!("ui:{}", name.to_uppercase()), |v| {
-            let image = ui_art::ui_image(v, name);
+            let image = ui_art::ui_image(v, name).or_else(|| bundled_ui_image(name));
             // Prefer custom POD strips, with built-in art for the extra window controls.
             let bundled: &[u8] = match name {
                 "MAXBTN" => include_bytes!("../../../assets/ui/MAXBTN.png"),
@@ -111,6 +111,62 @@ impl Art for ArtCache {
     fn text_file(&mut self, path: &str) -> Option<String> {
         self.text(path.to_string(), |v| ui_art::text_file(v, path))
     }
+}
+
+/// Copies text to the system clipboard (`pbcopy`, `clip`, `wl-copy`/`xclip`/`xsel`), for the Mudroom SHARE link.
+fn copy_to_clipboard(text: &str) -> Result<(), String> {
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+    let candidates: &[(&str, &[&str])] = if cfg!(target_os = "macos") {
+        &[("pbcopy", &[])]
+    } else if cfg!(target_os = "windows") {
+        &[("cmd", &["/C", "clip"])]
+    } else {
+        &[("wl-copy", &[]), ("xclip", &["-selection", "clipboard"]), ("xsel", &["--clipboard", "--input"])]
+    };
+    let mut last = String::from("no clipboard program found");
+    for (prog, args) in candidates {
+        match Command::new(prog).args(*args).stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null()).spawn() {
+            Ok(mut child) => {
+                if let Some(mut stdin) = child.stdin.take() {
+                    if stdin.write_all(text.as_bytes()).is_err() {
+                        last = format!("{prog}: could not write");
+                        continue;
+                    }
+                }
+                if child.wait().map_or(false, |s| s.success()) {
+                    return Ok(());
+                }
+                last = format!("{prog}: copy failed");
+            }
+            Err(e) => last = format!("{prog}: {e}"),
+        }
+    }
+    Err(last)
+}
+
+/// The bundled Mudroom Events art pack (`assets/mudroom/UI/*.BMP`, from `mudroom-art/`): used when no mounted archive
+/// supplies the name. The same bearing as the pack: 24-bit BMP, exact magenta keyed to alpha on `BTN` stems only.
+fn bundled_ui_image(name: &str) -> Option<omc_assets::image::Image> {
+    let bytes: &[u8] = match name.to_uppercase().as_str() {
+        "MUDROOM" => include_bytes!("../../../assets/mudroom/UI/MUDROOM.BMP"),
+        "PSTRBTN" => include_bytes!("../../../assets/mudroom/UI/PSTRBTN.BMP"),
+        "GHSTBTN" => include_bytes!("../../../assets/mudroom/UI/GHSTBTN.BMP"),
+        "EOPENBTN" => include_bytes!("../../../assets/mudroom/UI/EOPENBTN.BMP"),
+        "EFULLBTN" => include_bytes!("../../../assets/mudroom/UI/EFULLBTN.BMP"),
+        "NEWEVBTN" => include_bytes!("../../../assets/mudroom/UI/NEWEVBTN.BMP"),
+        "MUDRMBTN" => include_bytes!("../../../assets/mudroom/UI/MUDRMBTN.BMP"),
+        _ => return None,
+    };
+    let mut image = ui_art::decode_bmp(bytes)?;
+    if name.ends_with("BTN") {
+        for pixel in image.rgba.chunks_exact_mut(4) {
+            if pixel[..3] == [255, 0, 255] {
+                pixel[3] = 0;
+            }
+        }
+    }
+    Some(image)
 }
 
 fn load_fonts(vfs: &PodSet) -> Fonts {
@@ -176,6 +232,7 @@ fn route_named(name: &str) -> Option<Route> {
         "drag-event" => Route::DragEvent,
         "net-connect" | "multiplayer" => Route::NetConnect,
         "rooms" => Route::Rooms { invite: None },
+        "mudroom" | "mudroom-events" => Route::Mudroom,
         _ => return None,
     })
 }
@@ -296,6 +353,8 @@ pub struct Game {
     net_test: Option<crate::net_test::NetTest>,
     /// The hidden harness is done: the app quits.
     quit: bool,
+    /// The Mudroom Events server's background requests (OMC only).
+    mudroom_sync: Option<crate::mudroom_sync::MudroomSync>,
     pub exit_code: i32,
     /// Headset mode (VR) state across menus, loading, racing, and results.
     vr: crate::vr::VrSession,
@@ -437,6 +496,7 @@ impl Game {
             net_route: None,
             net_test: crate::net_test::NetTest::from_env(),
             quit: false,
+            mudroom_sync: Some(crate::mudroom_sync::MudroomSync::start()),
             exit_code: 0,
             vr: crate::vr::VrSession::default(),
             vr_available,
@@ -484,6 +544,7 @@ impl Game {
                 stock_tournaments: stock,
                 tournament: self.user.tournament_run(),
                 drag_weekend: None,
+                mudroom: self.user.mudroom(),
                 dirty: Default::default(),
             });
             // A dev switch for the hidden menu pictures (`OMC_SHOT_TRUCK=<file>` with `--menu ... --shot`): the driver's
@@ -630,6 +691,9 @@ impl Game {
         if d.run {
             report(self.user.save_tournament_run(data.tournament.as_ref()));
         }
+        if d.mudroom {
+            report(self.user.write("mudroom", &serde_json::to_value(&data.mudroom).unwrap_or_default()));
+        }
     }
 
     /// The frame's input, taken; the gamepad's menu presses added.
@@ -708,6 +772,7 @@ impl Game {
         }
         let input = self.take_input();
         self.net_frame();
+        self.mudroom_frame();
         if self.quit {
             event_loop.exit();
             return;
@@ -982,6 +1047,165 @@ impl Game {
         self.preview.frame(renderer, vfs, look, settings, &reqs, (dt, map), out, headset)
     }
 
+    /// The Mudroom Events server's requests: applies what the background thread answered, then starts the jobs the
+    /// screens asked for (`refresh`, `request_post`, `request_attempt`).
+    fn mudroom_frame(&mut self) {
+        use crate::mudroom_sync::{MudroomDone, MudroomJob};
+        let done: Vec<MudroomDone> = match self.mudroom_sync.as_ref() {
+            Some(s) => std::iter::from_fn(|| s.try_recv()).collect(),
+            None => return,
+        };
+        let Some(data) = self.data.as_mut() else { return };
+        for d in done {
+            let mud = &mut data.mudroom;
+            match d {
+                MudroomDone::Player { id, token, name: sname } => {
+                    if !id.is_empty() {
+                        mud.player_id = id;
+                    }
+                    if !token.is_empty() {
+                        mud.player_token = token;
+                    }
+                    mud.connecting = false;
+                    mud.status = format!("MUDROOM SERVER · {}", if sname.is_empty() { "ONLINE" } else { &sname });
+                    mud.online = Some(true);
+                    mud.refresh = true;
+                    data.dirty.mudroom = true;
+                }
+                MudroomDone::Wall(events) => {
+                    let n = events.len();
+                    mud.merge_wall(events);
+                    mud.online = Some(true);
+                    mud.status = format!("MUDROOM SERVER · {} EVENTS", n);
+                    data.dirty.mudroom = true;
+                }
+                MudroomDone::Posted { temp_id, event } => {
+                    let new_id = event.id.clone();
+                    mud.replace_posted(&temp_id, event);
+                    mud.online = Some(true);
+                    mud.status = "POSTED TO THE MUDROOM WALL".into();
+                    if matches!(&mud.open, omc_rules::mudroom::MudroomOpen::Posted { id } if id == &temp_id) {
+                        mud.open = omc_rules::mudroom::MudroomOpen::Posted { id: new_id };
+                    }
+                    data.dirty.mudroom = true;
+                }
+                MudroomDone::Attempt { event } => {
+                    mud.put_event(event);
+                    mud.online = Some(true);
+                    data.dirty.mudroom = true;
+                }
+                MudroomDone::Failed { what, message } => {
+                    mud.online = Some(false);
+                    mud.status = "OFFLINE · LOCAL WALL".into();
+                    if what == "player" {
+                        mud.connecting = false;
+                    } else if what == "post" {
+                        mud.request_post = false;
+                        mud.toast = Some(format!("Saved on this PC — {message}"));
+                    } else if what == "attempt" {
+                        mud.request_attempt = None;
+                    }
+                    let _ = message;
+                }
+            }
+        }
+        let Some(sync) = self.mudroom_sync.as_ref() else { return };
+        let pname = {
+            let n = data.profiles.current_driver().name.trim().to_uppercase();
+            if n.is_empty() { "DRIVER".to_string() } else { n }
+        };
+        let mud = &mut data.mudroom;
+        let base = {
+            let s = mud.server.trim().trim_end_matches('/');
+            if s.is_empty() { String::new() } else { s.to_string() }
+        };
+        if mud.refresh {
+            if base.is_empty() {
+                mud.refresh = false;
+                mud.status = "LOCAL WALL".into();
+                mud.online = None;
+            } else if mud.player_token.is_empty() {
+                if !mud.connecting {
+                    mud.connecting = true;
+                    mud.status = "CONNECTING…".into();
+                    sync.send(MudroomJob::Player {
+                        base: base.clone(),
+                        id: mud.player_id.clone(),
+                        token: mud.player_token.clone(),
+                        name: pname.clone(),
+                    });
+                }
+            } else {
+                mud.refresh = false;
+                sync.send(MudroomJob::Wall { base: base.clone() });
+            }
+        }
+        if mud.request_post {
+            if base.is_empty() {
+                mud.request_post = false;
+                mud.toast = Some("Saved on this PC — set a Mudroom server to share.".into());
+            } else if mud.player_token.is_empty() {
+                if !mud.connecting {
+                    mud.connecting = true;
+                    mud.status = "CONNECTING…".into();
+                    sync.send(MudroomJob::Player {
+                        base: base.clone(),
+                        id: mud.player_id.clone(),
+                        token: mud.player_token.clone(),
+                        name: pname.clone(),
+                    });
+                }
+            } else {
+                let temp_id = match &mud.open {
+                    omc_rules::mudroom::MudroomOpen::Posted { id } => id.clone(),
+                    _ => String::new(),
+                };
+                let temp_id = if temp_id.is_empty() {
+                    mud.events.iter().find(|e| e.local).map(|e| e.id.clone()).unwrap_or_default()
+                } else {
+                    temp_id
+                };
+                let body = serde_json::json!({
+                    "title": mud.draft.title.trim().to_uppercase(),
+                    "timeMs": mud.draft.time_ms.unwrap_or(0),
+                    "wheelsLost": mud.draft.wheels_lost,
+                    "runs": mud.draft.runs.max(1),
+                    "rules": {
+                        "slots": mud.draft.rules().slots,
+                        "attempts": mud.draft.attempts,
+                        "laps": mud.draft.laps,
+                        "track": mud.draft.track,
+                        "ghost": mud.draft.ghost,
+                        "condition": mud.draft.condition,
+                    },
+                    "photo": { "pos": mud.draft.pos, "cam": mud.draft.cam, "condition": mud.draft.condition },
+                    "editId": mud.draft.edit_id,
+                });
+                mud.request_post = false;
+                mud.status = "POSTING…".into();
+                sync.send(MudroomJob::Post {
+                    base: base.clone(),
+                    player: mud.player_id.clone(),
+                    token: mud.player_token.clone(),
+                    temp_id,
+                    body,
+                });
+            }
+        }
+        if let Some((event_id, time_ms, wheels)) = mud.request_attempt.take() {
+            if !base.is_empty() && !mud.player_token.is_empty() && !event_id.is_empty() {
+                let shot = serde_json::json!({ "pos": mud.draft.pos, "cam": mud.draft.cam, "condition": mud.draft.condition });
+                sync.send(MudroomJob::Attempt {
+                    base: base.clone(),
+                    player: mud.player_id.clone(),
+                    token: mud.player_token.clone(),
+                    event_id,
+                    body: serde_json::json!({ "timeMs": time_ms, "wheelsLost": wheels, "shot": shot }),
+                });
+            }
+        }
+    }
+
     fn menu_action(&mut self, a: MenuAction, event_loop: &ActiveEventLoop) {
         match a {
             MenuAction::StartRace(req) => self.start_loading(req),
@@ -1024,6 +1248,11 @@ impl Game {
                 }
             }
             MenuAction::OpenUrl(url) => open_url(&url),
+            MenuAction::CopyText(text) => {
+                if let Err(e) = copy_to_clipboard(&text) {
+                    self.alert(&format!("{text}\n\n({e})"));
+                }
+            }
             MenuAction::FlyBy { track, weather } => self.start_fly_by(&track, weather.map(|w| w as i32), None),
             MenuAction::InstantReplay => match self.side.last_replay.clone() {
                 Some(r) => self.start_replay(r.replay, Some(r.names), r.extension, r.surface_boxes, r.truck_scale, r.conditions),
@@ -1650,6 +1879,9 @@ impl Game {
     /// The race left (its end, Escape, a key in the demo): the window back to the menus, the results to their screen.
     fn end_race(&mut self, results: Option<omc_sim::session::RaceView>) {
         let Phase::Racing(mut r) = std::mem::replace(&mut self.phase, Phase::Menus) else { return };
+        // A Mudroom flow's race (Flow A Creek run or a draft SET A TIME / RACE AGAIN): its result goes back to the
+        // Mudroom editor instead of the Winner's Circle.
+        let mudroom_race = self.data.as_mut().and_then(|d| d.mudroom.pending_race.take());
         // The race side's way out (`RaceExit`), and the whole race's replay for the Winner's Circle.
         let flow = r.app.menu_flow.clone().unwrap_or_default();
         if results.is_some() && !flow.replay_only {
@@ -1737,6 +1969,45 @@ impl Game {
                 }
                 for row in rows.iter_mut().filter(|row| row.player) {
                     row.left = left_race;
+                }
+                // A race a Mudroom flow started: record the player's lap in the draft (or in the Creek event for
+                // Flow A), then reopen the Mudroom editor at the recorded draft.
+                if let Some(pending) = mudroom_race {
+                    if let Some(data) = self.data.as_mut() {
+                        let pname = data.profiles.current_driver().name.trim().to_uppercase();
+                        let pname = if pname.is_empty() { "DRIVER".into() } else { pname };
+                        let time_ms = rows
+                            .iter()
+                            .find(|row| row.player)
+                            .map(|row| {
+                                let secs = if row.best.is_finite() && row.best > 0.0 { row.best } else { row.race_time };
+                                (secs.max(0.0) * 1000.0).round() as u32
+                            })
+                            .unwrap_or(0);
+                        let attempt = if pending.kind == "creek" {
+                            data.mudroom.creek().and_then(|c| c.racer(&data.mudroom.player_id)).map_or(1, |r| r.attempts + 1)
+                        } else {
+                            data.mudroom.draft.runs + 1
+                        };
+                        let wheels = omc_rules::mudroom::wheels_for_attempt(attempt);
+                        let toast = if pending.kind == "creek" {
+                            let t = data.mudroom.finish_creek_run(&pname, time_ms, wheels);
+                            data.mudroom.request_attempt = Some((pending.event_id.clone(), time_ms, wheels));
+                            t
+                        } else {
+                            data.mudroom.finish_draft_run(time_ms, wheels)
+                        };
+                        data.mudroom.toast = Some(toast);
+                        data.mudroom.open = omc_rules::mudroom::MudroomOpen::Make;
+                        data.dirty.mudroom = true;
+                    }
+                    self.save_data();
+                    self.run_menus(|menus, _, ctx| {
+                        if let Some(m) = menus.as_mut() {
+                            m.go(Route::Mudroom, true, ctx);
+                        }
+                    });
+                    return;
                 }
                 let mut res = RaceResults { request: r.request.clone(), rows, replay: self.side.last_replay.is_some(), note: None, hall: None };
                 let want_replay = save_replays && self.side.last_replay.is_some();

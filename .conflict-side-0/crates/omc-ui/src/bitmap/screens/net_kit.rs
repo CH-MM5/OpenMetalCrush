@@ -110,6 +110,7 @@ pub mod test_support {
             stock_tournaments: Vec::new(),
             tournament: None,
             drag_weekend: None,
+            mudroom: Default::default(),
             dirty: Default::default(),
         }
     }

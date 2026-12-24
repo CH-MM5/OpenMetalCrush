@@ -13,6 +13,7 @@ pub mod hall;
 pub mod loading;
 pub mod manual;
 pub mod multiplayer;
+pub mod mudroom;
 pub mod net_kit;
 pub mod net_connect;
 pub mod opponents;
@@ -48,6 +49,7 @@ pub fn make(route: &Route, ctx: &mut MenuContext) -> Box<dyn Screen> {
         Route::NetConnect => Box::new(net_connect::NetConnect::new(ctx)),
         Route::Rooms { invite } => Box::new(rooms::Rooms::new(ctx, invite.clone())),
         Route::Multiplayer => Box::new(multiplayer::Multiplayer::new(ctx)),
+        Route::Mudroom => Box::new(mudroom::Mudroom::new(ctx)),
     }
 }
 

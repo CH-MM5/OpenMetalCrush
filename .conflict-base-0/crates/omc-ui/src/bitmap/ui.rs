@@ -413,6 +413,8 @@ pub struct Ui<'a> {
     released_button: Option<Id>,
     /// The edit B put back this frame.
     cancelled: Option<Edit>,
+    /// A stage rectangle every quad drawn from now on is clipped to (the Mudroom wall's scrolling flyer row).
+    clip: Option<Rect>,
 }
 
 const FOCUS_RING: [u8; 4] = [0xf2, 0xc1, 0x4e, 255];
@@ -477,6 +479,7 @@ impl<'a> Ui<'a> {
             consumed_click: false,
             released_button,
             cancelled: None,
+            clip: None,
         };
         if let Some(id) = ui.state.want_focus.take() {
             ui.state.focus = Some(id);
@@ -684,12 +687,73 @@ impl<'a> Ui<'a> {
 
     // ---- Drawing ----
 
-    fn push(&mut self, q: Quad) {
+    fn push(&mut self, mut q: Quad) {
+        if let Some(c) = self.clip {
+            let w = self.map.to_window(c);
+            q.clip = Some(match q.clip {
+                None => w,
+                Some(qc) => {
+                    let x0 = qc[0].max(w[0]);
+                    let y0 = qc[1].max(w[1]);
+                    let x1 = (qc[0] + qc[2]).min(w[0] + w[2]);
+                    let y1 = (qc[1] + qc[3]).min(w[1] + w[3]);
+                    [x0, y0, (x1 - x0).max(0.0), (y1 - y0).max(0.0)]
+                }
+            });
+        }
         if self.under {
             self.out.under.push(q);
         } else {
             self.out.over.push(q);
         }
+    }
+
+    /// Clips every later draw to a stage rectangle (`None` clears it).
+    pub fn clip_to(&mut self, r: Option<Rect>) {
+        self.clip = r;
+    }
+
+    /// Narrows the current clip to `r`; returns the old one for `clip_pop`.
+    pub fn clip_push(&mut self, r: Rect) -> Option<Rect> {
+        let intersect = |a: Rect, b: Rect| -> Rect {
+            let x0 = a[0].max(b[0]);
+            let y0 = a[1].max(b[1]);
+            let x1 = (a[0] + a[2]).min(b[0] + b[2]);
+            let y1 = (a[1] + a[3]).min(b[1] + b[3]);
+            [x0, y0, (x1 - x0).max(0.0), (y1 - y0).max(0.0)]
+        };
+        let old = self.clip;
+        self.clip = Some(match old {
+            None => r,
+            Some(o) => intersect(o, r),
+        });
+        old
+    }
+
+    /// Restores the clip saved by `clip_push`.
+    pub fn clip_pop(&mut self, old: Option<Rect>) {
+        self.clip = old;
+    }
+
+    /// A focusable, clickable area with no drawing of its own (a Mudroom wall flyer): true when it was pressed.
+    pub fn hit_button(&mut self, key: &str, r: Rect, enabled: bool) -> bool {
+        let id = Id::of(key);
+        let focused = enabled && self.focusable(id, r);
+        if !enabled {
+            return false;
+        }
+        let (clicked, activated) = self.button_pointer(id, r, PRESS_SOUND);
+        let accepted = self.accepted(id);
+        if clicked {
+            self.state.focus = Some(id);
+        }
+        let _ = focused;
+        activated || accepted || (clicked && !self.input.down)
+    }
+
+    /// Whether the pointer is over `r` (and controls are not blocked); for a custom drawn highlight.
+    pub fn hovered_rect(&self, r: Rect) -> bool {
+        self.hovered(r)
     }
 
     /// A flat rectangle in stage pixels.

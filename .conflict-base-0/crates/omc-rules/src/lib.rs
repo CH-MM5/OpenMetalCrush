@@ -66,6 +66,7 @@ pub mod loading_bar;
 pub mod materials;
 pub mod menu_data;
 pub mod mounts;
+pub mod mudroom;
 pub mod mtm1_particles;
 pub mod mtm2_saves;
 pub mod names;

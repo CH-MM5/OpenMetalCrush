@@ -244,6 +244,15 @@ pub struct App {
     /// The race's replay set-up, and the replay being played over the paused race (`crate::replay`).
     replay_setup: crate::replay::RaceReplay,
     replay: Option<crate::replay::ReplayView>,
+    /// Mudroom post-race photo replay (OMC only): replay is up to choose a poster photo; started, and the result once
+    /// the player used or skipped it.
+    photo_mode: bool,
+    photo_started: bool,
+    photo_confirm: bool,
+    photo_result: Option<crate::photo::PhotoResult>,
+    photo_replay_text: Option<(String, String)>,
+    /// Dev check (`OMC_PHOTO_TEST=<out.png>`): frames spent in the photo replay before it confirms itself.
+    photo_test_frames: u32,
     /// The settings and the egui panels (Options, POD manager, console, error dialog; `panels`).
     pub(crate) shell: crate::panels::Shell,
     /// Started from the menus (`screens`): Escape ends the race for the results, a demo ends at any key.
@@ -460,6 +469,12 @@ impl App {
             load_times,
             replay_setup: race.replay.clone(),
             replay: None,
+            photo_mode: false,
+            photo_started: false,
+            photo_confirm: false,
+            photo_result: None,
+            photo_replay_text: None,
+            photo_test_frames: 0,
             args,
             launched,
             race: Some(race),
@@ -3678,8 +3693,53 @@ impl App {
         self.replay = Some(view);
     }
 
+    /// Opens the post-race photo replay (`crate::photo`): the whole race's replay, paused, with the photo bar so the
+    /// player can scrub to a frame of their truck for the Mudroom poster. The replay's text and truck are kept for
+    /// the event's soft ghost.
+    pub(crate) fn begin_photo_replay(&mut self, file: &crate::replay::ReplayFile) {
+        if self.photo_started {
+            return;
+        }
+        self.photo_started = true;
+        let text = crate::replay::replay_text(&file.replay, file.conditions.as_ref());
+        let truck = file.replay.vehicles.first().map(|v| v.truck.clone()).unwrap_or_default();
+        self.photo_replay_text = Some((text, truck));
+        self.open_replay(file.replay.clone(), file.slot_models.clone(), file.names.clone(), true, file.conditions.clone());
+        self.photo_mode = true;
+        if let Some(v) = self.replay.as_mut() {
+            v.photo_pause();
+        }
+    }
+
+    pub(crate) fn photo_started(&self) -> bool {
+        self.photo_started
+    }
+
+    pub(crate) fn take_photo_result(&mut self) -> Option<crate::photo::PhotoResult> {
+        self.photo_result.take()
+    }
+
+    /// Closes the photo replay and records what it chose (the photo data URL, or None when skipped).
+    fn finish_photo(&mut self, data_url: Option<String>) {
+        if let Some(v) = self.replay.take() {
+            self.audio.close_replay(v.in_race);
+            if let Some(run) = self.run.as_mut() {
+                run.renderer.hold_sun_shadows(false);
+                run.renderer.film_rings(false);
+                run.renderer.draw_offscreen = self.args.hidden();
+            }
+        }
+        self.photo_mode = false;
+        let (replay_text, truck) = self.photo_replay_text.take().unwrap_or_default();
+        self.photo_result = Some(crate::photo::PhotoResult { data_url, replay_text, truck });
+    }
+
     /// The replay closed (Escape, Close): back to the paused race, to the menus, or out.
     fn close_replay(&mut self, event_loop: &ActiveEventLoop) {
+        if self.photo_mode {
+            self.finish_photo(None);
+            return;
+        }
         let Some(v) = self.replay.take() else { return };
         let in_race = v.in_race;
         self.audio.close_replay(in_race);
@@ -3720,6 +3780,16 @@ impl App {
                 self.shell.settings.fly_controls = scheme;
                 self.save_settings();
             }
+            K::UsePhoto => {
+                if self.photo_mode {
+                    self.photo_confirm = true;
+                }
+            }
+            K::SkipPhoto => {
+                if self.photo_mode {
+                    self.finish_photo(None);
+                }
+            }
         }
     }
 
@@ -3727,7 +3797,18 @@ impl App {
     fn open_replay_file(&mut self) {
         if let Some(f) = self.replay_setup.file.take() {
             self.set_paused(true);
+            let text = crate::replay::replay_text(&f.replay, f.conditions.as_ref());
+            let truck = f.replay.vehicles.first().map(|v| v.truck.clone()).unwrap_or_default();
             self.open_replay(f.replay, f.slot_models, f.names, false, f.conditions);
+            // Dev check: open a replay file straight in the post-race photo picker (`OMC_PHOTO_TEST=<out.png>`).
+            if std::env::var_os("OMC_PHOTO_TEST").is_some() {
+                self.photo_mode = true;
+                self.photo_started = true;
+                self.photo_replay_text = Some((text, truck));
+                if let Some(v) = self.replay.as_mut() {
+                    v.photo_pause();
+                }
+            }
         }
     }
 
@@ -3742,8 +3823,21 @@ impl App {
     /// The replay's frame in place of the race's; true when it drew one. Its controls' bar is drawn in the panels' egui
     /// pass, over the picture (replay.js `controls`).
     fn replay_frame(&mut self, dt: f64, time_s: f64, event_loop: &ActiveEventLoop) -> bool {
+        let photo = self.photo_mode;
+        if photo && (std::env::var_os("OMC_PHOTO_TEST").is_some() || std::env::var_os("OMC_MUDROOM_E2E").is_some()) {
+            self.photo_test_frames += 1;
+            if self.photo_test_frames == 12 {
+                self.photo_confirm = true;
+            }
+        }
+        let capture = photo && std::mem::take(&mut self.photo_confirm);
+        let mut photo_capture: Option<Option<String>> = None;
+        {
         let (Some(v), Some(run)) = (self.replay.as_mut(), self.run.as_mut()) else { return false };
-        run.renderer.draw_offscreen = self.args.hidden();
+        if photo {
+            v.hold_paused();
+        }
+        run.renderer.draw_offscreen = self.args.hidden() || capture;
         // The toggleable FPS counter, in the top right, as the race's (replay.js `fpsCounter`).
         if let Some(ui) = self.shell.ui.as_mut() {
             if ui.fps.visible() != self.shell.settings.fps_counter {
@@ -3798,6 +3892,10 @@ impl App {
         let mut bar = crate::replay_bar::BarOut::default();
         let mut actions = Vec::new();
         let film = v.frame(dt, scene, |renderer, hud, o| {
+            if capture {
+                // The poster photo is the clean scene: no names, caption, version mark or controls' bar.
+                return;
+            }
             let size = renderer.size();
             race_hud.replay_layer(
                 hud,
@@ -3818,9 +3916,16 @@ impl App {
                     bar_height: o.bar_height,
                 },
             );
-            actions = shell.frame_with(window, renderer, pads, hud, |ctx| bar = crate::replay_bar::show(ctx, &strings, &o.bar));
+            actions = shell.frame_with(window, renderer, pads, hud, |ctx| {
+                bar = if photo { crate::replay_bar::show_photo(ctx, &strings, &o.bar) } else { crate::replay_bar::show(ctx, &strings, &o.bar) };
+            });
         });
         v.bar_height = bar.height as f64;
+        if capture {
+            run.renderer.wait_idle();
+            let url = run.renderer.read_hidden_frame().and_then(|(w, h, px)| crate::photo::photo_from_frame(w as usize, h as usize, &px));
+            photo_capture = Some(url);
+        } else {
         // The film's sound (`crate::replay::ReplayAudio::hear`).
         self.audio.hear_replay(&film);
         // Driving the replay, no egui widget keeps the focus: its keys go to the window (replay.js blurs its box).
@@ -3838,6 +3943,24 @@ impl App {
             let Some(v) = self.replay.as_mut() else { break };
             let r = v.act(a);
             self.replay_result(r, event_loop);
+        }
+        }
+        }
+        if let Some(url) = photo_capture {
+            self.finish_photo(url);
+        }
+        if let Ok(path) = std::env::var("OMC_PHOTO_TEST") {
+            if let Some(res) = self.photo_result.take() {
+                let bytes = res
+                    .data_url
+                    .as_deref()
+                    .and_then(|u| u.strip_prefix("data:image/png;base64,"))
+                    .and_then(|b| base64::Engine::decode(&base64::engine::general_purpose::STANDARD, b).ok())
+                    .unwrap_or_default();
+                let ok = !bytes.is_empty() && std::fs::write(&path, &bytes).is_ok();
+                eprintln!("MUDROOM_PHOTO_TEST:{}:{}:{}", if ok { "ok" } else { "failed" }, bytes.len(), res.replay_text.len());
+                event_loop.exit();
+            }
         }
         true
     }

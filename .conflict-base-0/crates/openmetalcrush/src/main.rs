@@ -13,6 +13,7 @@ mod loose_parts;
 mod menu_preview;
 mod menu_race;
 mod menu_sound;
+mod mudroom_sync;
 mod name_sight;
 mod net;
 mod net_console;

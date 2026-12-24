@@ -2313,6 +2313,7 @@ name = "openmetalcrush"
 version = "0.8.2"
 dependencies = [
  "ab_glyph",
+ "base64 0.22.1",
  "crossbeam-channel",
  "egui",
  "egui-winit",
@@ -2330,6 +2331,7 @@ dependencies = [
  "omc-ui",
  "openphotex",
  "openphotex-sim",
+ "png",
  "rfd",
  "serde_json",
  "sha2",

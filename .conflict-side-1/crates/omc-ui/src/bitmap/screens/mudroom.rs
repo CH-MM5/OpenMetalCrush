@@ -5,7 +5,7 @@
 //! drawn helmet portraits and open slots.
 
 use super::Screen;
-use crate::bitmap::context::{MenuAction, MenuContext, RaceRequest};
+use crate::bitmap::context::{GhostRaceParams, MenuAction, MenuContext, RaceRequest};
 use crate::bitmap::menus::Nav;
 use crate::bitmap::nav::Rect;
 use crate::bitmap::stage::{frame, Bar, BarAction, FrameSpec};
@@ -83,11 +83,17 @@ impl Mudroom {
                 mud.draft.condition = "STORM".into();
                 mud.finish_draft_run(101_200, 2);
                 m.view = View::Make;
-            } else if v == "posted" {
+            } else if v == "posted" || v == "posted-photo" {
                 mud.new_draft();
                 mud.draft.title = "SUNDAY SUNDAY SUNDAY".into();
                 mud.draft.pos = 0.86;
                 mud.draft.cam = 1;
+                if v == "posted-photo" {
+                    mud.draft.title = "REPLAY PHOTO EVENT".into();
+                    mud.draft.photo_image = std::env::var("OMC_MUDROOM_PHOTO").ok();
+                    mud.draft.ghost_replay = Some("MTM2REPLAY 1 photo test".into());
+                    mud.draft.ghost_truck = Some("BIGFOOT.TRK".into());
+                }
                 mud.finish_draft_run(99_900, 0);
                 if let Some(id) = mud.post_draft(&name, now_unix_ms()) {
                     mud.request_post = true;
@@ -330,12 +336,25 @@ fn draw_helmet(ui: &mut Ui, r: Rect, name: &str, shot: Option<&MudroomShot>, dar
     ui.fill([cx - rad * 0.10, cy - rad * 0.95, rad * 0.20, rad * 0.70], [250, 250, 250, 220]);
 }
 
+fn draw_image_cover(ui: &mut Ui, img: &crate::bitmap::draw::Image, r: Rect, smooth: bool) {
+    let old = ui.clip_push(r);
+    let target = r[2] / r[3].max(1.0);
+    let src_aspect = img.width as f32 / img.height.max(1) as f32;
+    let (sw, sh) = if src_aspect > target { (img.height as f32 * target, img.height as f32) } else { (img.width as f32, img.width as f32 / target) };
+    let sx = (img.width as f32 - sw) / 2.0;
+    let sy = (img.height as f32 - sh) / 2.0;
+    ui.image(img, [sx, sy, sw, sh], r, smooth);
+    ui.clip_pop(old);
+}
+
 #[derive(Clone)]
 struct SheetRacer {
     name: String,
     best_ms: u32,
     wheels_lost: u8,
     shot: Option<MudroomShot>,
+    /// The photo captured from that racer's replay (a PNG data URL).
+    shot_image: Option<String>,
 }
 
 struct Sheet {
@@ -345,6 +364,8 @@ struct Sheet {
     photo: MudroomShot,
     has_photo: bool,
     time_ms: Option<u32>,
+    /// The presenter's replay photo (data URL), shown instead of the drawn track picture when present.
+    photo_image: Option<String>,
     /// Everyone in event order (host first).
     racers: Vec<SheetRacer>,
 }
@@ -358,7 +379,12 @@ impl Sheet {
             photo: e.photo.clone(),
             has_photo: true,
             time_ms: Some(e.best_ms()),
-            racers: e.racers.iter().map(|r| SheetRacer { name: r.name.clone(), best_ms: r.best_ms, wheels_lost: r.wheels_lost, shot: r.shot.clone() }).collect(),
+            photo_image: e.photo_image.clone(),
+            racers: e
+                .racers
+                .iter()
+                .map(|r| SheetRacer { name: r.name.clone(), best_ms: r.best_ms, wheels_lost: r.wheels_lost, shot: r.shot.clone(), shot_image: r.shot_image.clone() })
+                .collect(),
         }
     }
 
@@ -386,7 +412,12 @@ fn draw_sheet(ui: &mut Ui, ctx: &mut MenuContext, s: &Sheet, ox: f32, oy: f32, s
     }
     let hero = [lx(12.0), ly(16.0), 203.0 * scale, 112.0 * scale];
     if s.has_photo {
-        draw_photo(ui, ctx, hero, &s.photo, &s.rules.track, scale > 1.1);
+        let replay_photo = s.photo_image.as_deref().and_then(|data| ctx.art.decode_photo(data));
+        if let Some(img) = replay_photo.as_ref() {
+            draw_image_cover(ui, img, hero, scale > 1.1);
+        } else {
+            draw_photo(ui, ctx, hero, &s.photo, &s.rules.track, scale > 1.1);
+        }
         draw_ghost_badge(ui, ctx, [lx(12.0), ly(16.0), 50.0 * scale, 45.0 * scale]);
         draw_badge_tag(ui, ctx, [lx(139.0), ly(15.0), 76.0 * scale, 22.0 * scale], s.full());
     } else {
@@ -451,7 +482,10 @@ fn draw_sheet(ui: &mut Ui, ctx: &mut MenuContext, s: &Sheet, ox: f32, oy: f32, s
         let cell = [lx(cx), ly(206.0), cell_w * scale, photo_h * scale];
         let racer = s.racers.get(1 + i);
         if let Some(r) = racer {
-            draw_helmet(ui, cell, &r.name, r.shot.as_ref(), false);
+            match r.shot_image.as_deref().and_then(|data| ctx.art.decode_photo(data)) {
+                Some(img) => draw_image_cover(ui, &img, cell, false),
+                None => draw_helmet(ui, cell, &r.name, r.shot.as_ref(), false),
+            }
             let name = r.name.to_uppercase();
             let npx = fit_font(ui, &name, cell_w * scale, fp(8.0), fp(6.0), true);
             text_center(ui, FontKind::ArialPx(npx, true), cell[0] + cell[2] / 2.0, ly(253.0), &name, INK);
@@ -486,7 +520,10 @@ fn draw_sheet(ui: &mut Ui, ctx: &mut MenuContext, s: &Sheet, ox: f32, oy: f32, s
             let cell = [lx(cx), ly(286.0), scw * scale, 18.0 * scale];
             let racer = s.racers.get(1 + mid + j);
             if let Some(r) = racer {
-                draw_helmet(ui, cell, &r.name, r.shot.as_ref(), true);
+                match r.shot_image.as_deref().and_then(|data| ctx.art.decode_photo(data)) {
+                    Some(img) => draw_image_cover(ui, &img, cell, false),
+                    None => draw_helmet(ui, cell, &r.name, r.shot.as_ref(), true),
+                }
                 // name beside the icon
                 let name = r.name.to_uppercase();
                 let npx = fit_font(ui, &name, (scw - 22.0) * scale, fp(6.0), fp(5.0), true);
@@ -658,7 +695,6 @@ impl Mudroom {
         let name = player_name(ctx);
         let pid = ctx.data.mudroom.player_id.clone();
         let mine = ctx.data.mudroom.events.iter().find(|e| e.id == id).map_or(false, |e| e.is_mine(&pid));
-        let is_creek = ev.id == CREEK_ID;
         let sheet = Sheet::from_event(&ev);
         draw_sheet(ui, ctx, &sheet, 44.0, 20.0, 1.3, false, false);
         // Side panel (below the top-right corner controls).
@@ -688,34 +724,47 @@ impl Mudroom {
             self.set_view(ctx, View::Wall);
         }
         y += 34.0;
-        if is_creek {
-            let me = ev.racer(&pid);
+        let me = ev.racer(&pid);
+        let joined = me.is_some();
+        let can_race = !mine && (joined || !ev.full());
+        let mut racing = false;
+        if can_race {
             let attempts = me.map_or(0, |r| r.attempts);
             let limit = ev.rules.attempts;
             let left = limit < 0 || (attempts as i32) < limit;
             let label = if !left {
                 "OUT OF ATTEMPTS".to_string()
             } else if limit < 0 {
-                "▶ RACE".to_string()
+                "▶ RACE THE GHOST".to_string()
             } else {
                 format!("▶ RACE · ATTEMPT {} OF {}", attempts + 1, limit)
             };
             if ui.button("mudroom.race", [px + 10.0, y, 232.0, 34.0], &label, ButtonStyle::Primary, left) {
-                match self.start_race(ctx, &ev, "creek", &name) {
+                match self.start_race(ctx, &ev, "event", &name) {
                     Ok(()) => {}
                     Err(m) => toast_msg = Some(m),
                 }
             }
             if !left {
                 ui.text_clipped(FontKind::ArialPx(8, true), px + 10.0, y + 38.0, "BEST LAP STAYS ON THE POSTER", [190, 186, 176, 255], None);
+            } else if ev.ghost_replay.is_some() {
+                ui.text_clipped(FontKind::ArialPx(7, true), px + 10.0, y + 37.0, "SOFT GHOST · PASS RIGHT THROUGH IT", [150, 200, 150, 255], None);
             }
             y += 50.0;
+            racing = true;
         }
-        if mine {
-            if ui.button("mudroom.share", [px + 10.0, y, 232.0, 32.0], "↗ SHARE", if is_creek { ButtonStyle::Normal } else { ButtonStyle::Primary }, true) {
+        if mine || can_race {
+            if ui.button("mudroom.share", [px + 10.0, y, 232.0, 32.0], "↗ SHARE", if racing { ButtonStyle::Normal } else { ButtonStyle::Primary }, true) {
                 self.share(ctx, &ev.slug);
             }
             y += 40.0;
+        } else if !mine {
+            if ui.button("mudroom.share", [px + 10.0, y, 232.0, 34.0], "↗ SHARE", ButtonStyle::Primary, true) {
+                self.share(ctx, &ev.slug);
+            }
+            y += 42.0;
+        }
+        if mine {
             if ui.button("mudroom.copy", [px + 10.0, y, 232.0, 28.0], "COPY EVENT", ButtonStyle::Normal, true) {
                 let mud = &mut ctx.data.mudroom;
                 if mud.copy_event(&ev.id) {
@@ -725,11 +774,9 @@ impl Mudroom {
                 }
             }
             y += 38.0;
-        } else if !is_creek {
-            if ui.button("mudroom.share", [px + 10.0, y, 232.0, 34.0], "↗ SHARE", ButtonStyle::Primary, true) {
-                self.share(ctx, &ev.slug);
-            }
-            y += 42.0;
+        } else if !can_race {
+            ui.text_clipped(FontKind::ArialPx(8, true), px + 10.0, y + 2.0, "EVENT FULL", [244, 112, 78, 255], None);
+            y += 18.0;
         }
         // Lineup details in the panel: who is in (host + joiners).
         let lineup_y = y.max(310.0);
@@ -761,6 +808,12 @@ impl Mudroom {
             return Err("No truck is available to race.".into());
         };
         let driver = ctx.data.profiles.current_driver().clone();
+        let ghost = ev.ghost_replay.as_ref().filter(|r| !r.is_empty()).map(|text| GhostRaceParams {
+            replay_id: String::new(),
+            truck: ev.ghost_truck.clone().unwrap_or_else(|| truck.clone()),
+            conditions: None,
+            replay_text: Some(text.clone()),
+        });
         let req = RaceRequest {
             track: track.file.clone(),
             mode: if track.race_type.is_empty() { "circuit".into() } else { track.race_type.clone() },
@@ -778,7 +831,7 @@ impl Mudroom {
             drag: None,
             net: None,
             game_mode: String::new(),
-            ghost: None,
+            ghost,
         };
         // The mode must be one the race loader supports (a track with a rally script races as rally).
         let req = if req.mode == "freeroam" { RaceRequest { mode: "circuit".into(), ..req } } else { req };
@@ -805,6 +858,19 @@ impl Mudroom {
             return Err("No truck is available to race.".into());
         };
         let driver = ctx.data.profiles.current_driver().clone();
+        let ghost = ctx
+            .data
+            .mudroom
+            .draft
+            .ghost_replay
+            .as_ref()
+            .filter(|r| !r.is_empty() && ctx.data.mudroom.draft.runs > 0)
+            .map(|text| GhostRaceParams {
+                replay_id: String::new(),
+                truck: ctx.data.mudroom.draft.ghost_truck.clone().unwrap_or_else(|| truck.clone()),
+                conditions: None,
+                replay_text: Some(text.clone()),
+            });
         let req = RaceRequest {
             track: track.file.clone(),
             mode: if track.race_type.is_empty() || track.race_type == "freeroam" { "circuit".into() } else { track.race_type.clone() },
@@ -822,7 +888,7 @@ impl Mudroom {
             drag: None,
             net: None,
             game_mode: String::new(),
-            ghost: None,
+            ghost,
         };
         let _ = name;
         let mud = &mut ctx.data.mudroom;
@@ -851,10 +917,16 @@ impl Mudroom {
             .edit_id
             .as_deref()
             .and_then(|id| ctx.data.mudroom.event(id))
-            .map(|e| e.racers.iter().skip(1).map(|r| SheetRacer { name: r.name.clone(), best_ms: r.best_ms, wheels_lost: r.wheels_lost, shot: r.shot.clone() }).collect())
+            .map(|e| {
+                e.racers
+                    .iter()
+                    .skip(1)
+                    .map(|r| SheetRacer { name: r.name.clone(), best_ms: r.best_ms, wheels_lost: r.wheels_lost, shot: r.shot.clone(), shot_image: r.shot_image.clone() })
+                    .collect()
+            })
             .unwrap_or_default();
         let mut racers = Vec::new();
-        racers.push(SheetRacer { name: name.clone(), best_ms: draft.time_ms.unwrap_or(0), wheels_lost: draft.wheels_lost, shot: Some(draft.shot()) });
+        racers.push(SheetRacer { name: name.clone(), best_ms: draft.time_ms.unwrap_or(0), wheels_lost: draft.wheels_lost, shot: Some(draft.shot()), shot_image: draft.photo_image.clone() });
         racers.extend(editing_racers);
         let preview = Sheet {
             title: draft.title.clone(),
@@ -863,6 +935,7 @@ impl Mudroom {
             photo: draft.shot(),
             has_photo: draft.has_time(),
             time_ms: draft.time_ms,
+            photo_image: draft.photo_image.clone(),
             racers,
         };
         draw_sheet(ui, ctx, &preview, 10.0, 118.0, 1.0, false, true);
@@ -897,9 +970,6 @@ impl Mudroom {
         let mut do_race_again = false;
         let mut do_set_time = false;
         let mut do_post = false;
-        let mut do_cam = false;
-        let mut do_pos_left = false;
-        let mut do_pos_right = false;
         let mut do_back = false;
         let label_f = FontKind::ArialPx(8, true);
         let label_c = [200, 196, 184, 255];
@@ -913,26 +983,17 @@ impl Mudroom {
         if ui.button("mudroom.shuffle", [px + 316.0, 100.0, 58.0, 22.0], "SHUFFLE", ButtonStyle::Normal, true) {
             do_shuffle = true;
         }
-        // Photo studio row.
+        // Photo row: the poster picture is always a frame the player chose from their race replay.
         if has_time {
             ui.text_clipped(label_f, px + 8.0, 132.0, "PHOTO", label_c, None);
-            if ui.button("mudroom.pos.left", [px + 50.0, 126.0, 20.0, 20.0], "‹", ButtonStyle::Normal, true) {
-                do_pos_left = true;
-            }
-            let mut pos = mud.draft.pos as f64;
-            if ui.slider("mudroom.pos", [px + 74.0, 129.0, 118.0, 14.0], 0.0, 1.0, 0.01, &mut pos, true) {
-                mud.draft.pos = pos as f32;
-            }
-            if ui.button("mudroom.pos.right", [px + 196.0, 126.0, 20.0, 20.0], "›", ButtonStyle::Normal, true) {
-                do_pos_right = true;
-            }
-            let cam = CAMS[(mud.draft.cam as usize).min(3)];
-            let label = format!("CAM: {cam} ↻");
-            if ui.button("mudroom.cam", [px + 224.0, 126.0, 150.0, 20.0], &label, ButtonStyle::Normal, true) {
-                do_cam = true;
-            }
+            let (msg, color) = if mud.draft.photo_image.is_some() {
+                ("CHOSEN FROM YOUR RACE REPLAY ✓", [150, 220, 150, 255])
+            } else {
+                ("NO PHOTO — RACE AGAIN TO CAPTURE ONE", [190, 186, 176, 255])
+            };
+            ui.text_clipped(FontKind::ArialPx(8, true), px + 50.0, 132.0, msg, color, None);
         } else {
-            ui.text_clipped(label_f, px + 8.0, 132.0, "NO PHOTO YET · RUN A RACE TO GET YOUR SHOT", [150, 146, 136, 255], None);
+            ui.text_clipped(label_f, px + 8.0, 132.0, "NO PHOTO YET · SET A TIME, THEN PICK A SHOT FROM THE REPLAY", [150, 146, 136, 255], None);
         }
         // Stat line.
         let time_text = mud.draft.time_ms.map(fmt_time).unwrap_or_else(|| "—".into());
@@ -1027,26 +1088,15 @@ impl Mudroom {
             (false, _) => "BUILD THE FLYER, THEN SET A TIME TO GET YOUR RACE SHOT.",
         };
         ui.text_clipped(FontKind::ArialPx(7, true), px + 8.0, 368.0, hint, [170, 166, 156, 255], None);
-        let draft_edit_actions = (do_pos_left, do_pos_right, do_cam, do_shuffle, do_race_again, do_set_time, do_post, do_back);
+        let draft_edit_actions = (do_shuffle, do_race_again, do_set_time, do_post, do_back);
         // Apply the simple control edits now that the borrow of ctx.data has ended.
-        let (dl, dr, cam, shuffle, race_again, set_time, post, back) = draft_edit_actions;
+        let (shuffle, race_again, set_time, post, back) = draft_edit_actions;
         let mut toast_msg: Option<String> = None;
-        if dl || dr || cam || shuffle {
+        if shuffle {
             let mud = &mut ctx.data.mudroom;
-            if dl {
-                mud.draft.pos = (mud.draft.pos - 0.05).clamp(0.0, 1.0);
-            }
-            if dr {
-                mud.draft.pos = (mud.draft.pos + 0.05).clamp(0.0, 1.0);
-            }
-            if cam {
-                mud.draft.cam = (mud.draft.cam + 1) % 4;
-            }
-            if shuffle {
-                let at = self.shuffle_at.map(|a| (a + 1) % SUGGEST.len()).unwrap_or(0);
-                self.shuffle_at = Some(at);
-                mud.draft.title = SUGGEST[at].to_string();
-            }
+            let at = self.shuffle_at.map(|a| (a + 1) % SUGGEST.len()).unwrap_or(0);
+            self.shuffle_at = Some(at);
+            mud.draft.title = SUGGEST[at].to_string();
             ctx.data.dirty.mudroom = true;
         }
         if back {
@@ -1252,8 +1302,9 @@ mod tests {
         let (_, _) = h.frame(&mut s, &net, Some([200.0, 274.0]), "", vec![]);
         assert_eq!(h.data.mudroom.open, MudroomOpen::Detail { id: "creek".into() });
 
-        // In Creek's detail: the RACE button starts a real race on TPARK.SIT and marks the pending flow.
-        h.data.mudroom.online = Some(true);
+        // In Creek's detail: a recorded ghost replay rides along with the race request (soft ghost).
+        h.data.mudroom.event_mut("creek").unwrap().ghost_replay = Some("REPLAY TEXT".into());
+        h.data.mudroom.event_mut("creek").unwrap().ghost_truck = Some("BIGFOOT.TRK".into());
         let (_, actions) = h.frame(&mut s, &net, Some([450.0, 228.0]), "", vec![]);
         let started = actions.iter().find_map(|a| match a {
             MenuAction::StartRace(req) => Some(req),
@@ -1263,7 +1314,11 @@ mod tests {
         assert_eq!(req.track, "TPARK.SIT");
         assert_eq!(req.laps, 1);
         assert_eq!(req.weather, Some(0));
-        assert_eq!(h.data.mudroom.pending_race.as_ref().map(|p| p.kind.as_str()), Some("creek"));
+        let ghost = req.ghost.as_ref().expect("soft ghost from the event replay");
+        assert_eq!(ghost.truck, "BIGFOOT.TRK");
+        assert_eq!(ghost.replay_text.as_deref(), Some("REPLAY TEXT"));
+        assert_eq!(h.data.mudroom.pending_race.as_ref().map(|p| p.kind.as_str()), Some("event"));
+        assert_eq!(h.data.mudroom.pending_race.as_ref().map(|p| p.event_id.as_str()), Some("creek"));
 
         // Back to the wall, click NEW EVENT: the no-time editor opens.
         h.data.mudroom.open = MudroomOpen::Wall;
@@ -1301,5 +1356,43 @@ mod tests {
         server.local = false;
         h.data.mudroom.merge_wall(vec![server]);
         assert_eq!(h.data.mudroom.events.first().map(|e| e.id.as_str()), Some("e-server"));
+    }
+
+    #[test]
+    fn draft_race_again_races_the_previous_run_as_a_soft_ghost() {
+        let mut h = Harness::new();
+        h.catalog.tracks.push(omc_rules::catalog::CatalogTrack {
+            file: "TPARK.SIT".into(),
+            name: "Farm Road 29".into(),
+            race_type: "circuit".into(),
+            ..Default::default()
+        });
+        h.catalog.trucks.push(omc_rules::catalog::CatalogTruck { file: "BIGFOOT.TRK".into(), name: "Bigfoot".into(), ..Default::default() });
+        let net = NetView::default();
+        let (mut s, _) = h.with(&net, |ctx| Mudroom::new(ctx));
+        {
+            let d = &mut h.data.mudroom.draft;
+            d.title = "SOFT GHOST RUN".into();
+            d.time_ms = Some(101_200);
+            d.wheels_lost = 2;
+            d.runs = 1;
+            d.ghost_replay = Some("MY PREVIOUS RUN".into());
+            d.ghost_truck = Some("BIGFOOT.TRK".into());
+        }
+        h.data.mudroom.open = MudroomOpen::Make;
+        let _ = h.frame(&mut s, &net, None, "", vec![]);
+        // RACE AGAIN sits at (256, 228, 366, 26) in the editor.
+        let (_, actions) = h.frame(&mut s, &net, Some([300.0, 240.0]), "", vec![]);
+        let req = actions
+            .iter()
+            .find_map(|a| match a {
+                MenuAction::StartRace(req) => Some(req),
+                _ => None,
+            })
+            .expect("RACE AGAIN starts a race");
+        let ghost = req.ghost.as_ref().expect("previous run as soft ghost");
+        assert_eq!(ghost.replay_text.as_deref(), Some("MY PREVIOUS RUN"));
+        assert_eq!(ghost.truck, "BIGFOOT.TRK");
+        assert_eq!(h.data.mudroom.pending_race.as_ref().map(|p| p.kind.as_str()), Some("draft"));
     }
 }

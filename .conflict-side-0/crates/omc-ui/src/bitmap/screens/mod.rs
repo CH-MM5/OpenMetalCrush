@@ -13,6 +13,7 @@ pub mod hall;
 pub mod loading;
 pub mod manual;
 pub mod multiplayer;
+pub mod mudroom;
 pub mod net_kit;
 pub mod net_connect;
 pub mod net_weekend;

@@ -58,6 +58,11 @@ impl UserData {
         self.read("hall").map(|v| normalize_hall(Some(&v))).unwrap_or_else(empty_hall)
     }
 
+    /// The player's Mudroom Events state (`userdata/mudroom.json`); a fresh default when there is none.
+    pub fn mudroom(&self) -> omc_rules::mudroom::MudroomData {
+        self.read("mudroom").and_then(|v| serde_json::from_value(v).ok()).unwrap_or_default()
+    }
+
     /// The player's own tournaments (`listTournaments`' second half), tied to the catalogue.
     pub fn tournaments(&self, catalog: &Catalog) -> Vec<Tournament> {
         let list = self.read("tournaments").and_then(|v| v.as_array().cloned()).unwrap_or_default();

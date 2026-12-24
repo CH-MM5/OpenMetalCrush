@@ -2660,6 +2660,22 @@
   "text": "Repetición guardada"
  },
  {
+  "tag": "Choose a photo from your replay",
+  "text": "Elige una foto de tu repetición"
+ },
+ {
+  "tag": "Use this photo",
+  "text": "Usar esta foto"
+ },
+ {
+  "tag": "Skip photo",
+  "text": "Saltar foto"
+ },
+ {
+  "tag": "Poster picture",
+  "text": "Foto del cartel"
+ },
+ {
   "tag": "Not saved: Monster Truck Madness 2 cannot load a .TR2 truck that has no .TRK.",
   "text": "No se guardó: Monster Truck Madness 2 no puede cargar un camión .TR2 que no tiene .TRK."
  },

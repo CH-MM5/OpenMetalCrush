@@ -31,6 +31,8 @@ pub enum Route {
     Rooms { invite: Option<(String, String)> },
     /// The game this player is in (`multiplayer`).
     Multiplayer,
+    /// The Mudroom Events wall (OMC only).
+    Mudroom,
 }
 
 /// What a screen's frame leads to.
@@ -221,6 +223,7 @@ impl Menus {
             Go | Again | Continue if ctx.net.game.is_some() => self.go(Route::Multiplayer, true, ctx),
             Go | Again => self.go_race(ctx),
             Multi => self.go(if ctx.net.game.is_some() { Route::Multiplayer } else { Route::NetConnect }, true, ctx),
+            Mudroom => self.go(Route::Mudroom, true, ctx),
             Continue => self.go(Route::Races, true, ctx),
             Demo => self.go_demo(ctx),
             Web => ctx.actions.push(MenuAction::OpenUrl("https://mtm2.com/".into())),

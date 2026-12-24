@@ -14,6 +14,7 @@ mod loose_parts;
 mod menu_preview;
 mod menu_race;
 mod menu_sound;
+mod mudroom_sync;
 mod name_sight;
 mod lobby_missing;
 mod net;

@@ -15,10 +15,11 @@ use std::sync::OnceLock;
 /// Baked button rectangles `[x, y, w, h]` on the 640 x 480 art (`BUTTONS`).
 pub fn button_rect(name: &str) -> [f32; 4] {
     match name {
-        "driver" => [16.0, 410.0, 116.0, 40.0],
-        "races" => [136.0, 410.0, 116.0, 40.0],
-        "garage" => [256.0, 410.0, 114.0, 40.0],
-        "multi" => [374.0, 410.0, 116.0, 40.0],
+        "driver" => [8.0, 410.0, 94.0, 40.0],
+        "races" => [104.0, 410.0, 94.0, 40.0],
+        "garage" => [200.0, 410.0, 94.0, 40.0],
+        "multi" => [296.0, 410.0, 94.0, 40.0],
+        "mudroom" => [394.0, 410.0, 104.0, 40.0],
         "go" | "continue" | "back" => [508.0, 408.0, 118.0, 44.0],
         "hall" => [16.0, 408.0, 116.0, 44.0],
         "replay" => [136.0, 408.0, 116.0, 44.0],
@@ -54,6 +55,8 @@ pub enum BarAction {
     Races,
     Garage,
     Multi,
+    /// The Mudroom Events wall (OMC only).
+    Mudroom,
     Go,
     Back,
     Hall,
@@ -69,7 +72,7 @@ pub enum BarAction {
 pub fn bar_buttons(bar: Bar) -> &'static [(&'static str, &'static str, BarAction, bool)] {
     use BarAction::*;
     match bar {
-        Bar::Main => &[("driver", "Driver Check-in", Drivers, false), ("races", "Races", Races, false), ("garage", "Garage", Garage, false), ("multi", "Multiplayer", Multi, false), ("go", "GO", Go, false)],
+        Bar::Main => &[("driver", "Driver Check-in", Drivers, false), ("races", "Races", Races, false), ("garage", "Garage", Garage, false), ("multi", "Multiplayer", Multi, false), ("mudroom", "Mudroom Events", Mudroom, false), ("go", "GO", Go, false)],
         Bar::Net => &[("driver", "Driver Check-in", Drivers, false), ("races", "Races", Races, false), ("garage", "Garage", Garage, false), ("multi", "Multiplayer", Multi, false)],
         Bar::Hall => &[("continue", "Continue", Back, false)],
         Bar::About => &[("aboutContinue", "Continue", Back, false)],
@@ -216,6 +219,12 @@ pub fn frame(ui: &mut Ui, ctx: &mut MenuContext, spec: &FrameSpec) -> FrameOut {
         }
     }
     let mut action = None;
+    // The Mudroom wall's own buttons sit along the wall's foot, as the art pack's layer proof places them.
+    let wall = art && spec.backdrop == Some("MUDROOM");
+    // Other classic backdrops have their old four-key bar baked in: cover it before the six reflowed keys are drawn.
+    if art && spec.bar == Bar::Main && !wall {
+        ui.fill([0.0, 406.0, 640.0, 48.0], [8, 12, 16, 255]);
+    }
     for (button, label, act, modern_only) in bar_buttons(spec.bar) {
         if art && *modern_only {
             continue;
@@ -229,7 +238,7 @@ pub fn frame(ui: &mut Ui, ctx: &mut MenuContext, spec: &FrameSpec) -> FrameOut {
             match *button {
                 _ if ignition.is_some() => Some("SMREDBTN"),
                 "driver" => Some("DRVRGBTN"), "races" => Some("RACESBTN"), "garage" => Some("GARAGBTN"),
-                "multi" => Some("MULTIBTN"), "go" => Some("GOBTN"), "continue" | "aboutContinue" => Some("CONTBTN"),
+                "multi" => Some("MULTIBTN"), "mudroom" => Some("MUDRMBTN"), "go" => Some("GOBTN"), "continue" | "aboutContinue" => Some("CONTBTN"),
                 "hall" => Some("HALLGBTN"), "replay" => Some("REPLYBTN"), "startDriver" => Some("ODRIVBTN"),
                 _ => None,
             }.and_then(|name| ctx.art.ui_image(name)).or_else(|| (*button == "hall").then(|| ctx.art.ui_image("HALLBTN")).flatten())
@@ -253,12 +262,20 @@ pub fn frame(ui: &mut Ui, ctx: &mut MenuContext, spec: &FrameSpec) -> FrameOut {
         if let Some(x) = ignition.filter(|_| art) {
             rect = [x, 405.0, 50.0, 50.0];
         } else if sheet.is_some() {
-            let x = match *button { "driver" | "hall" => 17.0, "garage" => 255.0, "aboutContinue" => 449.0, _ => rect[0] };
-            rect = [x, if *button == "aboutContinue" { 404.0 } else { 410.0 }, 115.0, 40.0];
+            if spec.bar == Bar::Main {
+                if *button == "go" {
+                    rect = [508.0, if wall { 430.0 } else { 408.0 }, 118.0, 44.0];
+                } else {
+                    rect[1] = if wall { 432.0 } else { 410.0 };
+                }
+            } else {
+                let x = match *button { "driver" | "hall" => 17.0, "garage" => 255.0, "aboutContinue" => 449.0, _ => rect[0] };
+                rect = [x, if *button == "aboutContinue" { 404.0 } else { 410.0 }, 115.0, 40.0];
+            }
             // Bilinear filtering spreads the bright baked bevel half a texel into the black gutter.
             // Cover it under the current tab without moving the sprite or its hit target.
-            if current && matches!(*button, "driver" | "races" | "garage" | "multi") {
-                ui.fill([x - 0.5, rect[1] - 0.5, rect[2] + 1.0, rect[3] + 1.0], [0, 0, 0, 255]);
+            if current && matches!(*button, "driver" | "races" | "garage" | "multi" | "mudroom") {
+                ui.fill([rect[0] - 0.5, rect[1] - 0.5, rect[2] + 1.0, rect[3] + 1.0], [0, 0, 0, 255]);
             }
         }
         if ui.button_art(&format!("bar.{button}"), rect, &ctx.tr(label), style, enabled, sound, sheet.as_ref()) {
@@ -318,7 +335,7 @@ mod tests {
 
     #[test]
     fn the_bars() {
-        assert_eq!(bar_buttons(Bar::Main).len(), 5);
+        assert_eq!(bar_buttons(Bar::Main).len(), 6);
         assert_eq!(button_rect("go"), [508.0, 408.0, 118.0, 44.0]);
         // Race Again is the modern stage's own.
         assert!(bar_buttons(Bar::Results).iter().any(|b| b.0 == "again" && b.3));

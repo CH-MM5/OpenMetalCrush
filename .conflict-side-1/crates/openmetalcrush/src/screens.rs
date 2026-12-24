@@ -111,6 +111,18 @@ impl Art for ArtCache {
     fn text_file(&mut self, path: &str) -> Option<String> {
         self.text(path.to_string(), |v| ui_art::text_file(v, path))
     }
+    fn decode_photo(&mut self, data_url: &str) -> Option<Image> {
+        let mut h: u64 = 0xcbf29ce484222325;
+        for b in data_url.bytes() {
+            h ^= b as u64;
+            h = h.wrapping_mul(0x100000001b3);
+        }
+        self.image(format!("photo:{h:016x}:{}", data_url.len()), |_| {
+            let b64 = data_url.strip_prefix("data:image/png;base64,")?;
+            let bytes = base64::Engine::decode(&base64::engine::general_purpose::STANDARD, b64).ok()?;
+            omc_assets::image::decode_png_rgba(&bytes).ok()
+        })
+    }
 }
 
 /// Copies text to the system clipboard (`pbcopy`, `clip`, `wl-copy`/`xclip`/`xsel`), for the Mudroom SHARE link.
@@ -255,6 +267,8 @@ struct Racing {
     app: Box<App>,
     request: RaceRequest,
     built: Built,
+    /// The poster photo/replay chosen in the post-race photo replay (Mudroom races).
+    photo_result: Option<crate::photo::PhotoResult>,
 }
 
 enum Phase {
@@ -609,7 +623,60 @@ impl Game {
             *menus = Some(m);
         });
         self.strings_seen = self.panels.as_ref().map_or(0, |p| p.strings_generation());
+        // Hidden end-to-end check of the Mudroom race → replay photo → editor → post → server loop.
+        if std::env::var_os("OMC_MUDROOM_E2E").is_some() {
+            self.mudroom_e2e_start();
+        }
         Ok(())
+    }
+
+    /// The hidden Mudroom end-to-end harness (`OMC_MUDROOM_E2E=1`, with `--autopilot --hidden --menu mudroom`):
+    /// starts a one-lap race on the shortest raceable track with a draft pending, so the post-race photo replay, the
+    /// editor and posting to the Mudroom server all run as a player's would.
+    fn mudroom_e2e_start(&mut self) {
+        let track = self
+            .catalog
+            .tracks
+            .iter()
+            .filter(|t| !t.hidden && !t.free_roam_only && matches!(t.race_type.as_str(), "drag" | "circuit" | "rally"))
+            .min_by_key(|t| t.track_length.map(|l| l as i64).unwrap_or(i64::MAX))
+            .cloned();
+        let truck = self.catalog.trucks.iter().find(|t| !t.hidden).map(|t| t.file.clone());
+        let (Some(track), Some(truck), Some(data)) = (track, truck, self.data.as_mut()) else {
+            eprintln!("MUDROOM_E2E:no track or truck");
+            self.quit = true;
+            return;
+        };
+        let driver = data.profiles.current_driver().clone();
+        let event_flow = std::env::var("OMC_MUDROOM_E2E").map(|v| v == "event").unwrap_or(false);
+        data.mudroom.draft = omc_rules::mudroom::MudroomDraft::default();
+        data.mudroom.draft.title = if event_flow { String::new() } else { "E2E REPLAY PHOTO".into() };
+        data.mudroom.pending_race = Some(omc_rules::mudroom::MudroomPendingRace {
+            kind: if event_flow { "event".into() } else { "draft".into() },
+            event_id: if event_flow { omc_rules::mudroom::CREEK_ID.into() } else { String::new() },
+        });
+        data.mudroom.open = omc_rules::mudroom::MudroomOpen::Make;
+        let req = RaceRequest {
+            track: track.file.clone(),
+            mode: if track.race_type.is_empty() || track.race_type == "freeroam" { "circuit".into() } else { track.race_type.clone() },
+            laps: 1,
+            difficulty: 1,
+            opponents: Vec::new(),
+            weather: Some(0),
+            free_roam: false,
+            truck,
+            setup: Some(driver.garage),
+            demo: false,
+            spectator: false,
+            tournament: false,
+            ai_speed: None,
+            drag: None,
+            net: None,
+            game_mode: String::new(),
+            ghost: None,
+        };
+        eprintln!("MUDROOM_E2E:start:{}:{}", track.file, track.race_type);
+        self.start_loading(req);
     }
 
     /// Runs `f` with the menus and a context over the game's state, then stores what changed; the actions and the
@@ -1140,6 +1207,23 @@ impl Game {
                 sync.send(MudroomJob::Wall { base: base.clone() });
             }
         }
+        let e2e = std::env::var_os("OMC_MUDROOM_E2E").is_some();
+        if e2e && matches!(mud.open, omc_rules::mudroom::MudroomOpen::Make) && mud.draft.photo_image.is_some() {
+            if mud.draft.title.trim().chars().count() < 2 {
+                mud.draft.title = "E2E EVENT RACE".into();
+            }
+            let now = omc_rules::mudroom::now_unix_ms();
+            if let Some(id) = mud.post_draft(&pname, now) {
+                mud.request_post = true;
+                data.dirty.mudroom = true;
+                eprintln!(
+                    "MUDROOM_E2E:photo:{}:replay:{}:edited:{}",
+                    mud.draft.photo_image.as_ref().map_or(0, |p| p.len()),
+                    mud.draft.ghost_replay.as_ref().map_or(0, |r| r.len()),
+                    id
+                );
+            }
+        }
         if mud.request_post {
             if base.is_empty() {
                 mud.request_post = false;
@@ -1179,6 +1263,9 @@ impl Game {
                         "condition": mud.draft.condition,
                     },
                     "photo": { "pos": mud.draft.pos, "cam": mud.draft.cam, "condition": mud.draft.condition },
+                    "photoImage": mud.draft.photo_image,
+                    "replayText": mud.draft.ghost_replay,
+                    "truckFile": mud.draft.ghost_truck,
                     "editId": mud.draft.edit_id,
                 });
                 mud.request_post = false;
@@ -1200,8 +1287,34 @@ impl Game {
                     player: mud.player_id.clone(),
                     token: mud.player_token.clone(),
                     event_id,
-                    body: serde_json::json!({ "timeMs": time_ms, "wheelsLost": wheels, "shot": shot }),
+                    body: serde_json::json!({
+                        "timeMs": time_ms,
+                        "wheelsLost": wheels,
+                        "shot": shot,
+                        "shotImage": mud.draft.photo_image,
+                        "replayText": mud.draft.ghost_replay,
+                    }),
                 });
+            }
+        }
+        if e2e {
+            if let Some(d) = self.data.as_ref() {
+                if d.mudroom.online == Some(true) {
+                    if let omc_rules::mudroom::MudroomOpen::Posted { id } = &d.mudroom.open {
+                        if let Some(ev) = d.mudroom.event(id).filter(|e| !e.local) {
+                            if ev.photo_image.is_some() && ev.ghost_replay.is_some() {
+                                eprintln!(
+                                    "MUDROOM_E2E:ok:{}:photo:{}:ghost:{}:replay:{}",
+                                    ev.title,
+                                    ev.photo_image.as_ref().map_or(0, |p| p.len()),
+                                    ev.ghost_truck.as_deref().unwrap_or(""),
+                                    ev.ghost_replay.as_ref().map_or(0, |r| r.len())
+                                );
+                                self.quit = true;
+                            }
+                        }
+                    }
+                }
             }
         }
     }
@@ -1873,7 +1986,7 @@ impl Game {
                 app.net_test_leave = Some(Instant::now() + t.race_time());
             }
         }
-        self.phase = Phase::Racing(Box::new(Racing { app, request, built }));
+        self.phase = Phase::Racing(Box::new(Racing { app, request, built, photo_result: None }));
     }
 
     /// The race left (its end, Escape, a key in the demo): the window back to the menus, the results to their screen.
@@ -1882,9 +1995,10 @@ impl Game {
         // A Mudroom flow's race (Flow A Creek run or a draft SET A TIME / RACE AGAIN): its result goes back to the
         // Mudroom editor instead of the Winner's Circle.
         let mudroom_race = self.data.as_mut().and_then(|d| d.mudroom.pending_race.take());
+        let photo_result = r.photo_result.take();
         // The race side's way out (`RaceExit`), and the whole race's replay for the Winner's Circle.
         let flow = r.app.menu_flow.clone().unwrap_or_default();
-        if results.is_some() && !flow.replay_only {
+        if results.is_some() && !flow.replay_only && mudroom_race.is_none() {
             self.side.last_replay = r.app.last_replay();
         }
         let left_race = r.app.left_race();
@@ -1970,8 +2084,8 @@ impl Game {
                 for row in rows.iter_mut().filter(|row| row.player) {
                     row.left = left_race;
                 }
-                // A race a Mudroom flow started: record the player's lap in the draft (or in the Creek event for
-                // Flow A), then reopen the Mudroom editor at the recorded draft.
+                // A race a Mudroom flow started: record the lap, the photo chosen from the replay and the replay as a
+                // soft ghost, then reopen the Mudroom editor at the recorded draft.
                 if let Some(pending) = mudroom_race {
                     if let Some(data) = self.data.as_mut() {
                         let pname = data.profiles.current_driver().name.trim().to_uppercase();
@@ -1984,22 +2098,25 @@ impl Game {
                                 (secs.max(0.0) * 1000.0).round() as u32
                             })
                             .unwrap_or(0);
-                        let attempt = if pending.kind == "creek" {
-                            data.mudroom.creek().and_then(|c| c.racer(&data.mudroom.player_id)).map_or(1, |r| r.attempts + 1)
-                        } else {
+                        let event_id = pending.event_id.clone();
+                        let photo = photo_result.as_ref().and_then(|p| p.data_url.clone());
+                        let replay_text = photo_result.as_ref().map(|p| p.replay_text.clone()).filter(|s| !s.is_empty());
+                        let ghost_truck = photo_result
+                            .as_ref()
+                            .map(|p| p.truck.clone())
+                            .filter(|s| !s.is_empty())
+                            .or_else(|| r.built.entrants.iter().find(|e| e.player).map(|e| e.file.clone()));
+                        let is_draft = pending.kind == "draft";
+                        let attempt = if is_draft {
                             data.mudroom.draft.runs + 1
+                        } else {
+                            data.mudroom.event(&event_id).and_then(|c| c.racer(&data.mudroom.player_id)).map_or(1, |r| r.attempts + 1)
                         };
                         let wheels = omc_rules::mudroom::wheels_for_attempt(attempt);
-                        let toast = if pending.kind == "creek" {
-                            let t = data.mudroom.finish_creek_run(&pname, time_ms, wheels);
-                            data.mudroom.request_attempt = Some((pending.event_id.clone(), time_ms, wheels));
-                            t
-                        } else {
-                            data.mudroom.finish_draft_run(time_ms, wheels)
-                        };
+                        let toast = data.mudroom.apply_run(
+                            &pending, &pname, time_ms, wheels, photo, replay_text, ghost_truck,
+                        );
                         data.mudroom.toast = Some(toast);
-                        data.mudroom.open = omc_rules::mudroom::MudroomOpen::Make;
-                        data.dirty.mudroom = true;
                     }
                     self.save_data();
                     self.run_menus(|menus, _, ctx| {
@@ -2483,7 +2600,27 @@ impl ApplicationHandler for Game {
                 if left {
                     self.end_race(None);
                 } else if over.is_some() {
-                    self.end_race(over);
+                    // A Mudroom flow's race opens the replay for the player to pick a poster photo before the editor.
+                    let mud_flow = self.data.as_ref().is_some_and(|d| d.mudroom.pending_race.is_some());
+                    if mud_flow {
+                        if !r.app.photo_started() {
+                            match r.app.last_replay() {
+                                Some(file) => r.app.begin_photo_replay(&file),
+                                None => {
+                                    self.end_race(over);
+                                    return;
+                                }
+                            }
+                        }
+                        if let Some(res) = r.app.take_photo_result() {
+                            r.photo_result = Some(res);
+                        }
+                        if r.photo_result.is_some() {
+                            self.end_race(over);
+                        }
+                    } else {
+                        self.end_race(over);
+                    }
                 }
             }
             return;

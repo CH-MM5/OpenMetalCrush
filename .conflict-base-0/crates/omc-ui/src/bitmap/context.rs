@@ -14,6 +14,7 @@ use omc_rules::drag_weekend::{DragPass, DragWeekend};
 use omc_rules::tournament::{Run, Tournament};
 use omc_rules::winners::ResultRow;
 use omc_rules::race_conditions::RaceConditions;
+use omc_rules::mudroom::MudroomData;
 use omc_rules::settings::Physics;
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -52,6 +53,8 @@ pub struct GameData {
     pub tournament: Option<TournamentRun>,
     /// The drag weekend under way (`context.dragWeekend`): kept for the session only, as OpenMTM2 keeps it.
     pub drag_weekend: Option<DragWeekend>,
+    /// Mudroom Events (OMC only): the wall's events, the draft, identity and the Mudroom server.
+    pub mudroom: MudroomData,
     pub dirty: Dirty,
 }
 
@@ -62,6 +65,7 @@ pub struct Dirty {
     pub hall: bool,
     pub tournaments: bool,
     pub run: bool,
+    pub mudroom: bool,
 }
 
 /// `context.tournament` without its catalogue lists (the app's catalogue is at hand).
@@ -276,6 +280,8 @@ pub enum MenuAction {
     FlyBy { track: String, weather: Option<u32> },
     /// A message for the player (`showAlert`).
     Alert(String),
+    /// Copy text to the system clipboard (OMC only: the Mudroom SHARE link).
+    CopyText(String),
     /// A file to open (the page's file picker): the app asks for one and hands its bytes back in `MenuContext::file`
     /// with this `purpose`.
     OpenFile { purpose: &'static str, title: &'static str, extensions: &'static [&'static str] },
