@@ -308,29 +308,32 @@ pub const LINEUP_W: f32 = 203.0;
 pub const LINEUP_H: f32 = 106.0;
 pub const LINEUP_GAP: f32 = 4.0;
 
-/// The lineup picture cells for an event with `slots` (2..=8) trucks, in sheet coordinates.
+/// The lineup picture cells for an event with `slots` (2..=8) trucks, in sheet coordinates: after the big hero
+/// photo, three larger thumbnails fill the next row and up to four smaller thumbnails fill the last row.
 pub fn lineup_cells(slots: u8) -> Vec<[f32; 4]> {
     let n = slots.clamp(2, 8) as usize - 1;
-    let (cols, rows) = match n {
-        1 => (1, 1),
-        2 => (2, 1),
-        3 => (3, 1),
-        4 => (2, 2),
-        5 | 6 => (3, 2),
-        _ => (4, 2),
-    };
-    let w = (LINEUP_W - LINEUP_GAP * (cols as f32 - 1.0)) / cols as f32;
-    let h = (LINEUP_H - LINEUP_GAP * (rows as f32 - 1.0)) / rows as f32;
-    (0..n)
-        .map(|i| {
-            let row = i / cols;
-            let col = i % cols;
-            let in_row = (n - row * cols).min(cols);
-            let row_w = in_row as f32 * w + (in_row as f32 - 1.0) * LINEUP_GAP;
-            let offset = (LINEUP_W - row_w) / 2.0;
-            [LINEUP_X + offset + col as f32 * (w + LINEUP_GAP), LINEUP_Y + row as f32 * (h + LINEUP_GAP), w, h]
-        })
-        .collect()
+    if n <= 3 {
+        let w = (LINEUP_W - LINEUP_GAP * (n as f32 - 1.0)) / n as f32;
+        return (0..n)
+            .map(|i| [LINEUP_X + i as f32 * (w + LINEUP_GAP), LINEUP_Y, w, LINEUP_H])
+            .collect();
+    }
+    // Row 1: 3 larger thumbnails; row 2: the remaining 1..=4 smaller thumbnails, centred when fewer than 4.
+    let row1 = 3usize;
+    let row2 = n - row1;
+    let w1 = (LINEUP_W - LINEUP_GAP * (row1 as f32 - 1.0)) / row1 as f32;
+    let w2 = (LINEUP_W - LINEUP_GAP * 3.0) / 4.0;
+    let h = (LINEUP_H - LINEUP_GAP) / 2.0;
+    let mut cells = Vec::with_capacity(n);
+    for i in 0..row1 {
+        cells.push([LINEUP_X + i as f32 * (w1 + LINEUP_GAP), LINEUP_Y, w1, h]);
+    }
+    let row_w = row2 as f32 * w2 + (row2 as f32 - 1.0) * LINEUP_GAP;
+    let offset = (LINEUP_W - row_w) / 2.0;
+    for i in 0..row2 {
+        cells.push([LINEUP_X + offset + i as f32 * (w2 + LINEUP_GAP), LINEUP_Y + h + LINEUP_GAP, w2, h]);
+    }
+    cells
 }
 
 /// The paper caption strip at the bottom of a lineup picture cell (name and split sit on it); the picture fills the
@@ -1686,6 +1689,20 @@ mod tests {
         assert_eq!(e2e.draft.time_ms, draft_before.time_ms);
         assert_eq!(e2e.draft.title, draft_before.title);
         assert_eq!(e2e.draft.photo_image, draft_before.photo_image);
+    }
+
+    #[test]
+    fn posters_put_three_thumbnails_then_four_under_the_big_photo() {
+        let cells = lineup_cells(8);
+        assert_eq!(cells.len(), 7, "7 lineup pictures for 8 trucks");
+        let top_y = cells[0][1];
+        let bottom_y = cells[3][1];
+        assert!(cells[..3].iter().all(|c| (c[1] - top_y).abs() < 0.01), "3 on the first row");
+        assert!(cells[3..].iter().all(|c| (c[1] - bottom_y).abs() < 0.01 && c[1] > top_y), "4 on the last row");
+        assert!(cells[0][2] > cells[3][2], "the row of 3 is larger than the row of 4");
+        assert!((cells[6][0] + cells[6][2] - (LINEUP_X + LINEUP_W)).abs() < 0.01, "4-row spans the poster width");
+        assert_eq!(lineup_cells(6).len(), 5, "1 big + 3 + 2 for 6 trucks");
+        assert_eq!(lineup_cells(4).len(), 3, "1 big + 3 for 4 trucks");
     }
 
     #[test]
