@@ -35,6 +35,7 @@ mod party_layout;
 mod pause_menu;
 mod photo;
 mod pod_downloads;
+mod poster;
 mod product;
 mod race_audio;
 mod race_chat;

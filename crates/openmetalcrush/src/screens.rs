@@ -1257,6 +1257,13 @@ impl Game {
                 } else {
                     temp_id
                 };
+                let poster_event = mud.event(&temp_id).cloned();
+                let poster_image = poster_event.as_ref().and_then(crate::poster::poster_png_data_url);
+                if let Some(p) = &poster_image {
+                    if let Some(ev) = mud.events.iter_mut().find(|e| e.id == temp_id) {
+                        ev.poster_image = Some(p.clone());
+                    }
+                }
                 let body = serde_json::json!({
                     "title": mud.draft.title.trim().to_uppercase(),
                     "timeMs": mud.draft.time_ms.unwrap_or(0),
@@ -1273,6 +1280,7 @@ impl Game {
                     },
                     "photo": { "pos": mud.draft.pos, "cam": mud.draft.cam, "condition": mud.draft.condition },
                     "photoImage": mud.draft.photo_image.clone(),
+                    "posterImage": poster_image,
                     "replayText": mud.draft.ghost_replay,
                     "truckFile": mud.draft.ghost_truck,
                     "attemptLog": mud.draft.attempt_log,
@@ -1291,17 +1299,26 @@ impl Game {
         }
         if let Some(req) = mud.request_attempt.take() {
             if !base.is_empty() && !mud.player_token.is_empty() && !req.event_id.is_empty() {
-                let shot = serde_json::json!({ "pos": mud.draft.pos, "cam": mud.draft.cam, "condition": mud.draft.condition });
+                let ev = mud.event(&req.event_id).cloned();
+                let me = ev.as_ref().and_then(|e| e.racer(&mud.player_id)).cloned();
+                let shot = me
+                    .as_ref()
+                    .and_then(|r| r.shot.clone())
+                    .or_else(|| ev.as_ref().map(|e| e.photo.clone()))
+                    .unwrap_or_default();
+                let last = me.as_ref().and_then(|r| r.attempt_log.last()).cloned().unwrap_or_default();
+                let poster_image = if req.abandoned { None } else { ev.as_ref().and_then(crate::poster::poster_png_data_url) };
                 let body = if req.abandoned {
                     serde_json::json!({ "timeMs": 0, "wheelsLost": 0, "abandoned": true })
                 } else {
                     serde_json::json!({
                         "timeMs": req.time_ms,
                         "wheelsLost": req.wheels_lost,
-                        "shot": shot,
-                        "shotImage": mud.draft.photo_image,
-                        "replayText": mud.draft.ghost_replay,
-                        "truckFile": mud.draft.ghost_truck,
+                        "shot": { "pos": shot.pos, "cam": shot.cam, "condition": shot.condition },
+                        "shotImage": last.shot_image,
+                        "posterImage": poster_image,
+                        "replayText": last.replay_text,
+                        "truckFile": last.truck_file,
                     })
                 };
                 sync.send(MudroomJob::Attempt {
@@ -2033,6 +2050,7 @@ impl Game {
         let left_race = r.app.left_race();
         let save_replays = r.app.shell.settings.save_hall_replays;
         let human_slot = r.built.player_slot.unwrap_or(0);
+        let mudroom_wheels = r.app.wheels_lost_for(human_slot);
         // Time Attack's best lap, banked on leaving (race.js `bankTimeAttack`: `addEntry` then `saveHall`).
         let mut banked_replay = None;
         let mut banked_added = false;
@@ -2596,25 +2614,26 @@ fn photo_poster_for(
             racers: vec![PhotoRacer {
                 name: player_name.to_string(),
                 best_ms: d.time_ms.unwrap_or(0),
-                wheels_lost: d.wheels_lost,
                 shot_image: d.photo_image.clone(),
             }],
             hero_image: d.photo_image.clone(),
             live_slot: None,
+            cam: d.cam.min(2),
+            camera_locked: false,
         };
     }
     if let Some(ev) = mud.event(&pending.event_id) {
         let mut racers: Vec<PhotoRacer> = ev
             .racers
             .iter()
-            .map(|r| PhotoRacer { name: r.name.clone(), best_ms: r.best_ms, wheels_lost: r.wheels_lost, shot_image: r.shot_image.clone() })
+            .map(|r| PhotoRacer { name: r.name.clone(), best_ms: r.best_ms, shot_image: r.shot_image.clone() })
             .collect();
         let live_slot = if ev.host_id == mud.player_id {
             None
         } else if let Some(i) = ev.racers.iter().position(|r| r.id == mud.player_id) {
             if i > 0 { Some(i) } else { None }
         } else if racers.len() < ev.rules.slots as usize {
-            racers.push(PhotoRacer { name: player_name.to_string(), best_ms: 0, wheels_lost: 0, shot_image: None });
+            racers.push(PhotoRacer { name: player_name.to_string(), best_ms: 0, shot_image: None });
             Some(racers.len() - 1)
         } else {
             None
@@ -2627,6 +2646,8 @@ fn photo_poster_for(
             racers,
             hero_image: ev.photo_image.clone(),
             live_slot,
+            cam: ev.photo.cam.min(2),
+            camera_locked: ev.host_id != mud.player_id,
         };
     }
     PhotoPoster {

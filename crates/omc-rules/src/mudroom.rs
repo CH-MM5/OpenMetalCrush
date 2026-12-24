@@ -13,7 +13,7 @@ pub const TRACKS: [&str; 10] = [
     "THE EXCAVATION", "VOODOO ISLAND", "TUMBLEWEED FLATS", "BREAKNECK RIDGE", "TINHORN JUNCTION",
 ];
 pub const CONDITIONS: [&str; 4] = ["CLEAR", "CLOUDY", "DUSK", "STORM"];
-pub const CAMS: [&str; 4] = ["RIGHT", "COCKPIT", "RACE CAM", "BLIMP"];
+pub const CAMS: [&str; 3] = ["RIGHT", "COCKPIT", "RACE CAM"];
 pub const GHOSTS: [&str; 2] = ["soft", "hard"];
 pub const SLOT_OPTS: [u8; 7] = [2, 3, 4, 5, 6, 7, 8];
 pub const LAP_OPTS: u8 = 99;
@@ -113,7 +113,7 @@ impl MudroomRules {
 pub struct MudroomShot {
     /// Scrubber position 0..=1.
     pub pos: f32,
-    /// Camera 0..=3 (`CAMS`).
+    /// Camera 0..=2 (`CAMS`).
     pub cam: u8,
     pub condition: String,
 }
@@ -127,7 +127,7 @@ impl Default for MudroomShot {
 impl MudroomShot {
     pub fn clamped(mut self) -> MudroomShot {
         self.pos = self.pos.clamp(0.0, 1.0);
-        self.cam = self.cam.min(3);
+        self.cam = self.cam.min(2);
         let cond = self.condition.to_uppercase();
         self.condition = CONDITIONS.iter().find(|c| **c == cond).map(|c| c.to_string()).unwrap_or_else(|| "CLEAR".into());
         self
@@ -234,6 +234,9 @@ pub struct MudroomEvent {
     /// The presenter's poster photo, chosen from their race replay (a PNG data URL).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub photo_image: Option<String>,
+    /// The complete poster PNG rendered by the game and stored blindly by the server (a PNG data URL).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub poster_image: Option<String>,
     /// The presenter's best run as replay text, raced against as a see-through (soft) ghost.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ghost_replay: Option<String>,
@@ -261,9 +264,14 @@ impl MudroomEvent {
         format!("TRUCKS IN {} OF {}", self.filled(), self.rules.slots)
     }
 
-    /// The presenter's best time (what the poster's `TIME TO BEAT` shows).
+    /// The fastest finished time on the event (red on the poster and its poster's time to beat).
     pub fn best_ms(&self) -> u32 {
-        self.host().map_or(0, |r| r.best_ms)
+        self.racers.iter().map(|r| r.best_ms).filter(|&t| t > 0).min().unwrap_or(0)
+    }
+
+    /// A racer's split from the event's best time (`+0.00` for the fastest, `+1.25` slower, `NO TIME` unset).
+    pub fn split_text(&self, racer_best_ms: u32) -> String {
+        split_text(racer_best_ms, self.best_ms())
     }
 
     /// The presenter's wheels lost.
@@ -289,6 +297,15 @@ pub fn fmt_time(ms: u32) -> String {
     let s = total_s % 60;
     let m = total_s / 60;
     format!("{m:02}:{s:02}.{cs:02}")
+}
+
+/// A racer's split from the best time: `+0.00` for the fastest, `+1.25` slower, `NO TIME` for no finish.
+pub fn split_text(racer_best_ms: u32, best_ms: u32) -> String {
+    if racer_best_ms == 0 || best_ms == 0 {
+        "NO TIME".into()
+    } else {
+        format!("+{:.2}", racer_best_ms.saturating_sub(best_ms) as f64 / 1000.0)
+    }
 }
 
 /// Parses a `mm:ss.cc` or `ss.cc` time from the server's JSON into milliseconds.
@@ -400,6 +417,7 @@ pub fn fixtures(player_name: &str, player_id: &str) -> Vec<MudroomEvent> {
         created_ms,
         local: false,
         photo_image: None,
+        poster_image: None,
         ghost_replay: None,
         ghost_truck: None,
     };
@@ -430,7 +448,7 @@ pub fn fixtures(player_name: &str, player_id: &str) -> Vec<MudroomEvent> {
             MudroomShot { pos: 0.34, cam: 1, condition: "STORM".into() },
             vec![
                 racer("priya", "PRIYA", 101_800, 0, shot(0.34, 1, "STORM"), 2),
-                racer("devon", "DEVON", 108_200, 4, shot(0.72, 3, "CLOUDY"), 2),
+                racer("devon", "DEVON", 108_200, 4, shot(0.72, 2, "CLOUDY"), 2),
                 racer("rabbit", "RABBIT", 104_000, 1, shot(0.86, 1, "CLEAR"), 2),
                 racer("mud-goblin", "MUD GOBLIN", 103_100, 2, shot(0.62, 0, "CLEAR"), 2),
                 me(105_120, 1, shot(0.58, 0, "CLEAR"), 2, 4),
@@ -446,9 +464,9 @@ pub fn fixtures(player_name: &str, player_id: &str) -> Vec<MudroomEvent> {
             "CANYON RUN",
             ("rabbit", "RABBIT"),
             rules(8, 2, 2, "SIDEWINDER CANYON", "soft", "DUSK"),
-            MudroomShot { pos: 0.34, cam: 3, condition: "DUSK".into() },
+            MudroomShot { pos: 0.34, cam: 2, condition: "DUSK".into() },
             vec![
-                racer("rabbit", "RABBIT", 103_080, 1, shot(0.34, 3, "DUSK"), 2),
+                racer("rabbit", "RABBIT", 103_080, 1, shot(0.34, 2, "DUSK"), 2),
                 racer("tex", "TEX", 105_900, 3, shot(0.72, 0, "CLEAR"), 2),
                 racer("june", "JUNE", 106_300, 0, shot(0.88, 1, "CLOUDY"), 2),
                 racer("mud-goblin", "MUD GOBLIN", 103_100, 2, shot(0.62, 0, "CLEAR"), 2),
@@ -466,7 +484,7 @@ pub fn fixtures(player_name: &str, player_id: &str) -> Vec<MudroomEvent> {
             vec![
                 racer("priya", "PRIYA", 101_800, 0, shot(0.5, 1, "CLOUDY"), 3),
                 racer("mud-goblin", "MUD GOBLIN", 102_860, 2, shot(0.62, 0, "STORM"), 3),
-                racer("devon", "DEVON", 104_310, 4, shot(0.72, 3, "CLEAR"), 3),
+                racer("devon", "DEVON", 104_310, 4, shot(0.72, 2, "CLEAR"), 3),
                 racer("rabbit", "RABBIT", 103_080, 1, shot(0.86, 1, "CLEAR"), 3),
                 racer("tex", "TEX", 105_900, 3, None, 3),
                 racer("june", "JUNE", 106_300, 0, None, 3),
@@ -484,7 +502,7 @@ pub fn fixtures(player_name: &str, player_id: &str) -> Vec<MudroomEvent> {
             vec![
                 racer("otis", "OTIS", 107_150, 3, shot(0.62, 2, "CLEAR"), 1),
                 racer("june", "JUNE", 106_300, 0, shot(0.86, 1, "CLEAR"), 1),
-                racer("devon", "DEVON", 104_310, 4, shot(0.34, 3, "CLOUDY"), 1),
+                racer("devon", "DEVON", 104_310, 4, shot(0.34, 2, "CLOUDY"), 1),
                 me(107_900, 3, None, 1, 3),
             ],
             oldest,
@@ -786,37 +804,15 @@ impl MudroomData {
         self.open = MudroomOpen::Make;
     }
 
-    /// Seeds the draft from a finished event lap (race first, then the poster).
-    pub fn seed_from_event(&mut self, event_id: &str, time_ms: u32, wheels_lost: u8, runs: u32, slot: u8) -> bool {
-        let ev = self.event(event_id).cloned();
-        let mut d = MudroomDraft::default();
-        d.source = "joined".into();
-        d.time_ms = Some(time_ms);
-        d.wheels_lost = wheels_lost.min(4);
-        d.runs = runs.max(1);
-        d.slot = slot;
-        if let Some(c) = &ev {
-            d.slots = c.rules.slots;
-            d.attempts = c.rules.attempts;
-            d.laps = c.rules.laps;
-            d.track = c.rules.track.clone();
-            d.track_file = c.rules.track_file.clone();
-            d.condition = c.rules.condition.clone();
-            d.ghost = c.rules.ghost.clone();
-            d.pos = c.photo.pos;
-            d.cam = c.photo.cam;
-            d.slot = slot.clamp(1, d.slots.max(1));
-        }
-        self.draft = d;
-        self.open = MudroomOpen::Make;
-        ev.is_some()
-    }
-
-    /// Saves the photo chosen from the race replay on the draft and on the player's racer row in `event_id`.
+    /// Saves the photo chosen from the race replay on the draft (empty `event_id`) or on the player's racer row and
+    /// presenter picture of `event_id`.
     pub fn set_photo(&mut self, event_id: &str, photo: Option<String>) {
-        self.draft.photo_image = photo.clone();
-        if let Some(a) = self.draft.attempt_log.last_mut() {
-            a.shot_image = photo.clone();
+        if event_id.is_empty() {
+            self.draft.photo_image = photo.clone();
+            if let Some(a) = self.draft.attempt_log.last_mut() {
+                a.shot_image = photo;
+            }
+            return;
         }
         let pid = self.player_id.clone();
         if let Some(ev) = self.event_mut(event_id) {
@@ -964,6 +960,7 @@ impl MudroomData {
             created_ms: now_ms,
             local: true,
             photo_image: self.draft.photo_image.clone(),
+            poster_image: None,
             ghost_replay: self.draft.ghost_replay.clone(),
             ghost_truck: self.draft.ghost_truck.clone(),
         };
@@ -988,56 +985,63 @@ impl MudroomData {
     }
 
     /// Records a finished attempt on `event_id`: updates or adds the player's racer row (keeping the attempt in its
-    /// log), then seeds the draft from that event and its lap. Returns the toast line.
-    pub fn finish_event_run(&mut self, event_id: &str, player_name: &str, time_ms: u32, wheels_lost: u8) -> String {
+    /// log) and returns to the event's page. Racing someone's event is a response to their poster, not a new draft.
+    /// Returns the toast line.
+    pub fn record_event_run(&mut self, event_id: &str, player_name: &str, time_ms: u32, wheels_lost: u8) -> String {
         let pid = self.player_id.clone();
         let name = player_name.trim().to_string();
-        let (runs, slot, racer_log) = if let Some(ev) = self.event_mut(event_id) {
+        let mut member = false;
+        let mut slot = 0usize;
+        let mut slots = 8usize;
+        if let Some(ev) = self.event_mut(event_id) {
+            slots = ev.rules.slots.max(2) as usize;
             let pos = ev.racers.iter().position(|r| r.id == pid);
-            let (attempts, slot, log) = match pos {
+            match pos {
                 Some(i) => {
                     let r = &mut ev.racers[i];
                     r.attempts += 1;
                     if r.best_ms == 0 || time_ms < r.best_ms {
                         r.best_ms = time_ms;
                         r.wheels_lost = wheels_lost.min(4);
-                        r.shot = Some(MudroomShot { pos: 0.62, cam: 0, condition: "CLEAR".into() });
+                        r.shot = Some(MudroomShot::default());
                     }
                     r.name = name.clone();
                     r.mine = true;
                     r.attempt_log.push(MudroomAttempt { time_ms, wheels_lost: wheels_lost.min(4), shot: Some(MudroomShot::default()), abandoned: false, ..Default::default() });
-                    (r.attempts, i + 1, r.attempt_log.clone())
+                    member = true;
+                    slot = i + 1;
                 }
-                None => {
-                    if !ev.full() {
-                        let attempt = MudroomAttempt { time_ms, wheels_lost: wheels_lost.min(4), shot: Some(MudroomShot::default()), abandoned: false, ..Default::default() };
-                        ev.racers.push(MudroomRacer {
-                            id: pid.clone(),
-                            name: name.clone(),
-                            best_ms: time_ms,
-                            wheels_lost: wheels_lost.min(4),
-                            shot: Some(MudroomShot::default()),
-                            attempts: 1,
-                            attempt_log: vec![attempt.clone()],
-                            shot_image: None,
-                            ghost_replay: None,
-                            ghost_truck: None,
-                            mine: true,
-                        });
-                        (1, ev.racers.len(), vec![attempt])
-                    } else {
-                        (1, ev.racers.len(), Vec::new())
-                    }
+                None if !ev.full() => {
+                    let attempt = MudroomAttempt { time_ms, wheels_lost: wheels_lost.min(4), shot: Some(MudroomShot::default()), abandoned: false, ..Default::default() };
+                    ev.racers.push(MudroomRacer {
+                        id: pid.clone(),
+                        name: name.clone(),
+                        best_ms: time_ms,
+                        wheels_lost: wheels_lost.min(4),
+                        shot: Some(MudroomShot::default()),
+                        attempts: 1,
+                        attempt_log: vec![attempt],
+                        shot_image: None,
+                        ghost_replay: None,
+                        ghost_truck: None,
+                        mine: true,
+                    });
+                    member = true;
+                    slot = ev.racers.len();
                 }
-            };
-            (attempts, slot as u8, log)
+                None => {}
+            }
+        }
+        self.open = MudroomOpen::Detail { id: event_id.to_string() };
+        if !member {
+            "EVENT FULL".into()
+        } else if slot == 0 {
+            "TIME POSTED".into()
+        } else if self.event(event_id).is_some_and(|e| e.racers.iter().find(|r| r.id == pid).is_some_and(|r| r.attempts > 1)) {
+            format!("TIME POSTED · {}", fmt_time(time_ms))
         } else {
-            (1, 4, Vec::new())
-        };
-        self.seed_from_event(event_id, time_ms, wheels_lost, runs, slot);
-        self.draft.attempt_log = racer_log;
-        let s = self.draft.slot.clamp(1, self.draft.slots.max(1));
-        format!("YOU’RE IN! Slot {} of {}.", s, self.draft.slots)
+            format!("YOU’RE IN! Slot {} of {}.", slot, slots)
+        }
     }
 
     /// Records an attempt that ended before the finish on an event: it spends one attempt, sets no time and returns
@@ -1085,35 +1089,51 @@ impl MudroomData {
         }
     }
 
-    /// Applies a finished Mudroom race (`pending`) to the wall, draft, photo and replay; returns the toast line.
+    /// Applies a finished Mudroom race (`pending`) to the draft or to the event as a response; returns the toast line.
     /// `photo` is the PNG data URL chosen from the post-race replay (None when skipped), `replay`/`truck` the run's
-    /// replay text for the next soft ghost.
+    /// replay text for the next soft ghost, and `camera` the photo camera index chosen on the presenter's poster.
     #[allow(clippy::too_many_arguments)]
     pub fn apply_run(
         &mut self, pending: &MudroomPendingRace, player_name: &str, time_ms: u32, wheels_lost: u8,
-        photo: Option<String>, replay: Option<String>, truck: Option<String>,
+        photo: Option<String>, replay: Option<String>, truck: Option<String>, camera: u8,
     ) -> String {
-        let is_draft = pending.kind == "draft";
-        let event_id = if pending.event_id.is_empty() {
-            self.events.first().map(|e| e.id.clone()).unwrap_or_default()
-        } else {
-            pending.event_id.clone()
-        };
-        let toast = if is_draft {
-            self.finish_draft_run(time_ms, wheels_lost)
-        } else {
-            let t = self.finish_event_run(&event_id, player_name, time_ms, wheels_lost);
-            self.request_attempt = Some(MudroomAttemptRequest { event_id: event_id.clone(), time_ms, wheels_lost, abandoned: false });
-            t
-        };
-        if is_draft {
+        if pending.kind == "draft" {
+            let toast = self.finish_draft_run(time_ms, wheels_lost);
+            self.draft.cam = camera.min(2);
             self.set_photo("", photo);
-        } else {
-            self.set_photo(&event_id, photo);
-            self.set_racer_replay(&event_id, replay.clone(), truck.clone());
+            self.set_draft_replay(replay, truck);
+            self.open = MudroomOpen::Make;
+            return toast;
         }
-        self.set_draft_replay(replay, truck);
-        self.open = MudroomOpen::Make;
+        let event_id = pending.event_id.clone();
+        let toast = self.record_event_run(&event_id, player_name, time_ms, wheels_lost);
+        // The presenter's camera is the poster's camera: everyone else's shot uses it unchanged.
+        let pid = self.player_id.clone();
+        let cam = if let Some(ev) = self.event_mut(&event_id) {
+            let host = ev.host_id == pid;
+            let cam = if host { camera.min(2) } else { ev.photo.cam.min(2) };
+            if host {
+                ev.photo.cam = cam;
+            }
+            if let Some(r) = ev.racers.iter_mut().find(|r| r.id == pid) {
+                let mut shot = r.shot.clone().unwrap_or_default();
+                shot.cam = cam;
+                r.shot = Some(shot);
+                if let Some(a) = r.attempt_log.last_mut() {
+                    let mut ash = a.shot.clone().unwrap_or_default();
+                    ash.cam = cam;
+                    a.shot = Some(ash);
+                }
+            }
+            cam
+        } else {
+            camera.min(2)
+        };
+        let _ = cam;
+        self.request_attempt = Some(MudroomAttemptRequest { event_id: event_id.clone(), time_ms, wheels_lost, abandoned: false });
+        self.set_photo(&event_id, photo);
+        self.set_racer_replay(&event_id, replay, truck);
+        self.open = MudroomOpen::Detail { id: event_id };
         toast
     }
 
@@ -1255,15 +1275,6 @@ pub fn weather_index(condition: &str) -> u32 {
     }
 }
 
-/// The fun "wheels lost" stat for a finished attempt (the mock's 2 -> 1 -> 0 by attempt number).
-pub fn wheels_for_attempt(attempt: u32) -> u8 {
-    match attempt {
-        0 | 1 => 2,
-        2 => 1,
-        _ => 0,
-    }
-}
-
 /// Milliseconds since the Unix epoch (for ordering new events on the wall).
 pub fn now_unix_ms() -> u64 {
     std::time::SystemTime::now()
@@ -1397,9 +1408,11 @@ mod tests {
         // The displayed name keeps the capitalization the profile has.
         data.player_id = player_id_for("Sammy");
         data.ensure_seeded("Sammy");
-        data.finish_event_run(FIRST_EVENT_ID, "Sammy", 99_000, 0);
+        data.record_event_run(FIRST_EVENT_ID, "Sammy", 99_000, 0);
         assert_eq!(data.event(FIRST_EVENT_ID).unwrap().racer("sammy").unwrap().name, "Sammy");
+        data.new_draft();
         data.draft.title = "CASE EVENT".into();
+        data.finish_draft_run(99_000, 0);
         let id = data.post_draft("Sammy", 10_000).unwrap();
         assert_eq!(data.event(&id).unwrap().host_name, "Sammy");
         assert_eq!(data.event(&id).unwrap().racers[0].name, "Sammy");
@@ -1442,12 +1455,13 @@ mod tests {
         data.player_id = "me".into();
         data.ensure_seeded("SAM");
         let png = "data:image/png;base64,AAAA".to_string();
-        data.finish_event_run(FIRST_EVENT_ID, "SAM", 100_550, 1);
+        data.record_event_run(FIRST_EVENT_ID, "SAM", 100_550, 1);
         data.set_photo(FIRST_EVENT_ID, Some(png.clone()));
         data.set_draft_replay(Some("REPLAY TEXT".into()), Some("BIGFOOT.TRK".into()));
         data.set_racer_replay(FIRST_EVENT_ID, Some("REPLAY TEXT".into()), Some("BIGFOOT.TRK".into()));
-        assert_eq!(data.draft.photo_image.as_deref(), Some(png.as_str()));
-        assert_eq!(data.draft.ghost_replay.as_deref(), Some("REPLAY TEXT"));
+        // An event photo never touches the separate draft (racing an event is not a new poster).
+        assert_eq!(data.draft.photo_image, None);
+        assert_eq!(data.draft.time_ms, None);
         let joined = data.event(FIRST_EVENT_ID).unwrap();
         assert_eq!(joined.racer("me").unwrap().shot_image.as_deref(), Some(png.as_str()));
         // The racer's attempt log keeps the photo and replay for that attempt too.
@@ -1455,7 +1469,11 @@ mod tests {
         assert_eq!(last.shot_image.as_deref(), Some(png.as_str()));
         assert_eq!(last.replay_text.as_deref(), Some("REPLAY TEXT"));
         assert_eq!(last.truck_file.as_deref(), Some("BIGFOOT.TRK"));
+        data.new_draft();
         data.draft.title = "PHOTO EVENT".into();
+        data.finish_draft_run(100_550, 1);
+        data.set_photo("", Some(png.clone()));
+        data.set_draft_replay(Some("REPLAY TEXT".into()), Some("BIGFOOT.TRK".into()));
         let id = data.post_draft("SAM", 5_000).unwrap();
         let own = data.event(&id).unwrap();
         assert_eq!(own.photo_image.as_deref(), Some(png.as_str()));
@@ -1470,20 +1488,21 @@ mod tests {
         assert_eq!(copy.draft.ghost_replay.as_deref(), Some("REPLAY TEXT"));
         assert_eq!(copy.draft.ghost_truck.as_deref(), Some("BIGFOOT.TRK"));
 
-        // Racing another player's open event joins it and seeds a draft from that event.
+        // Racing another player's open event records an attempt on their poster and returns to it; it never
+        // seeds a draft where the racer would become the presenter.
         let mut other = MudroomData::default();
         other.player_id = "me".into();
         other.ensure_seeded("SAM");
-        let toast = other.finish_event_run("canyon", "SAM", 99_000, 1);
-        assert_eq!(toast, "YOU’RE IN! Slot 5 of 8.");
+        let toast = other.record_event_run("canyon", "SAM", 99_000, 1);
+        assert_eq!(toast, "TIME POSTED · 01:39.00");
+        assert_eq!(other.open, MudroomOpen::Detail { id: "canyon".into() });
         let canyon = other.event("canyon").unwrap();
         let me = canyon.racer("me").expect("joined canyon");
         assert_eq!(me.best_ms, 99_000);
         assert_eq!(me.attempts, 3);
         assert_eq!(me.attempt_log.len(), 3);
-        assert_eq!(other.draft.source, "joined");
-        assert_eq!(other.draft.banner_tag(), "YOU’RE IN!");
-        assert_eq!(other.draft.track, "SIDEWINDER CANYON");
+        assert_eq!(other.draft.time_ms, None, "no draft is seeded from racing an event");
+        assert_eq!(other.draft.title, "", "the poster stays someone else's");
 
         // apply_run (the app's end_race path): draft flow and event flow with photo and soft-ghost replay.
         let mut e2e = MudroomData::default();
@@ -1493,53 +1512,61 @@ mod tests {
         e2e.draft.title = "E2E EVENT".into();
         let toast = e2e.apply_run(
             &MudroomPendingRace { kind: "draft".into(), event_id: String::new() }, "SAM", 95_000, 0,
-            Some(png.clone()), Some("DRAFT REPLAY".into()), Some("BIGFOOT.TRK".into()),
+            Some(png.clone()), Some("DRAFT REPLAY".into()), Some("BIGFOOT.TRK".into()), 2,
         );
         assert_eq!(toast, "TIME SET · 01:35.00");
         assert_eq!(e2e.draft.photo_image.as_deref(), Some(png.as_str()));
         assert_eq!(e2e.draft.ghost_replay.as_deref(), Some("DRAFT REPLAY"));
+        assert_eq!(e2e.draft.cam, 2, "the presenter picks their own poster camera");
         assert_eq!(e2e.open, MudroomOpen::Make);
         let id = e2e.post_draft("SAM", 6_000).unwrap();
         let posted = e2e.event(&id).unwrap();
         assert_eq!(posted.photo_image.as_deref(), Some(png.as_str()));
         assert_eq!(posted.ghost_replay.as_deref(), Some("DRAFT REPLAY"));
+        let draft_before = e2e.draft.clone();
         let toast = e2e.apply_run(
             &MudroomPendingRace { kind: "event".into(), event_id: FIRST_EVENT_ID.into() }, "SAM", 98_000, 1,
-            Some(png.clone()), Some("JOINED REPLAY".into()), Some("BIGFOOT.TRK".into()),
+            Some(png.clone()), Some("JOINED REPLAY".into()), Some("BIGFOOT.TRK".into()), 2,
         );
-        assert_eq!(toast, "YOU’RE IN! Slot 4 of 8.");
+        assert_eq!(toast, "TIME POSTED · 01:38.00");
+        assert_eq!(e2e.open, MudroomOpen::Detail { id: FIRST_EVENT_ID.into() }, "racing returns to the event");
         assert_eq!(e2e.request_attempt, Some(MudroomAttemptRequest { event_id: FIRST_EVENT_ID.into(), time_ms: 98_000, wheels_lost: 1, abandoned: false }));
-        assert_eq!(e2e.event(FIRST_EVENT_ID).unwrap().racer("me").unwrap().shot_image.as_deref(), Some(png.as_str()));
-        assert_eq!(e2e.event(FIRST_EVENT_ID).unwrap().racer("me").unwrap().attempt_log.last().unwrap().replay_text.as_deref(), Some("JOINED REPLAY"));
-        assert_eq!(e2e.draft.photo_image.as_deref(), Some(png.as_str()));
+        let joined_ev = e2e.event(FIRST_EVENT_ID).unwrap();
+        assert_eq!(joined_ev.racer("me").unwrap().shot_image.as_deref(), Some(png.as_str()));
+        assert_eq!(joined_ev.racer("me").unwrap().attempt_log.last().unwrap().replay_text.as_deref(), Some("JOINED REPLAY"));
+        // A competitor's shot uses the presenter's camera, not their own pick.
+        assert_eq!(joined_ev.photo.cam, 0);
+        assert_eq!(joined_ev.racer("me").unwrap().shot.as_ref().unwrap().cam, 0);
+        assert_eq!(e2e.draft.time_ms, draft_before.time_ms);
+        assert_eq!(e2e.draft.title, draft_before.title);
+        assert_eq!(e2e.draft.photo_image, draft_before.photo_image);
     }
 
     #[test]
-    fn joined_event_seeds_and_keeps_attempts_separate() {
+    fn event_attempts_stay_on_the_event_and_never_seed_a_draft() {
         let mut data = MudroomData::default();
         data.player_id = "me".into();
         data.ensure_seeded("SAM");
-        let toast = data.finish_event_run(FIRST_EVENT_ID, "SAM", 100_550, 1);
-        assert_eq!(toast, "YOU’RE IN! Slot 4 of 8.");
-        let d = data.draft.clone();
-        assert_eq!(d.source, "joined");
-        assert_eq!(d.time_ms, Some(100_550));
-        assert_eq!(d.wheels_lost, 1);
-        assert_eq!(d.runs, 2);
-        assert_eq!(d.ghost, "hard");
-        assert_eq!(d.track, "SCRAPYARD RUN");
-        assert_eq!(d.banner_tag(), "YOU’RE IN!");
-        assert_eq!(d.race_again_label(), "RACE AGAIN · ATTEMPT 3 OF 3");
-        // Draft runs never touch the joined event's attempt count.
-        let joined_runs = data.event(FIRST_EVENT_ID).unwrap().racer("me").unwrap().attempts;
-        assert_eq!(joined_runs, 2);
-        assert_eq!(data.event(FIRST_EVENT_ID).unwrap().racer("me").unwrap().attempt_log.len(), 2);
-        data.finish_draft_run(99_900, 0);
-        assert_eq!(data.event(FIRST_EVENT_ID).unwrap().racer("me").unwrap().attempts, 2);
-        assert_eq!(data.draft.runs, 3);
-        data.finish_draft_run(99_500, 0);
-        assert_eq!(data.draft.time_ms, Some(99_500));
-        assert_eq!(data.draft.runs, 4);
+        let toast = data.record_event_run(FIRST_EVENT_ID, "SAM", 100_550, 1);
+        assert_eq!(toast, "TIME POSTED · 01:40.55");
+        assert_eq!(data.open, MudroomOpen::Detail { id: FIRST_EVENT_ID.into() });
+        assert_eq!(data.draft.time_ms, None);
+        assert_eq!(data.draft.source, "new");
+        let row = data.event(FIRST_EVENT_ID).unwrap().racer("me").unwrap();
+        assert_eq!(row.attempts, 2);
+        assert_eq!(row.best_ms, 100_550);
+        assert_eq!(row.wheels_lost, 1);
+        assert_eq!(row.attempt_log.len(), 2);
+        // A new racer joining an open slot becomes the last slot, still without a draft.
+        let mut fresh = MudroomData::default();
+        fresh.player_id = "me".into();
+        fresh.ensure_seeded("Newbie");
+        fresh.player_id = "newbie".into();
+        let toast = fresh.record_event_run(FIRST_EVENT_ID, "Newbie", 101_000, 0);
+        assert_eq!(toast, "YOU’RE IN! Slot 5 of 8.");
+        assert_eq!(fresh.open, MudroomOpen::Detail { id: FIRST_EVENT_ID.into() });
+        assert_eq!(fresh.draft.time_ms, None);
+        assert_eq!(fresh.event(FIRST_EVENT_ID).unwrap().racer("newbie").unwrap().attempts, 1);
     }
 
     #[test]
@@ -1595,9 +1622,9 @@ mod tests {
         let mut multi = MudroomData::default();
         multi.player_id = "me".into();
         multi.ensure_seeded("SAM");
-        multi.finish_event_run("canyon", "SAM", 105_000, 2);
+        multi.record_event_run("canyon", "SAM", 105_000, 2);
         multi.set_racer_replay("canyon", Some("SLOW REPLAY".into()), Some("BIGFOOT.TRK".into()));
-        multi.finish_event_run("canyon", "SAM", 98_000, 1);
+        multi.record_event_run("canyon", "SAM", 98_000, 1);
         multi.set_racer_replay("canyon", Some("FAST REPLAY".into()), Some("BIGFOOT.TRK".into()));
         let me = multi.event("canyon").unwrap().racer("me").unwrap();
         assert_eq!(me.attempts, 4);

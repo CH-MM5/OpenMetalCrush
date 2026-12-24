@@ -156,3 +156,85 @@ impl MudroomSync {
         self.done.try_recv().ok()
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+
+    /// Reads one HTTP request and answers with `body` as JSON.
+    fn serve_one(listener: TcpListener, body: &'static str, seen: std::sync::mpsc::Sender<String>) {
+        std::thread::spawn(move || {
+            let (mut s, _) = listener.accept().expect("accept");
+            let mut buf = Vec::new();
+            let mut chunk = [0u8; 8192];
+            let mut want = None;
+            loop {
+                let n = s.read(&mut chunk).expect("read");
+                if n == 0 {
+                    break;
+                }
+                buf.extend_from_slice(&chunk[..n]);
+                if want.is_none() {
+                    if let Some(i) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                        let head = String::from_utf8_lossy(&buf[..i]).to_string();
+                        let len = head
+                            .lines()
+                            .find_map(|l| l.to_ascii_lowercase().strip_prefix("content-length:").map(|v| v.trim().parse::<usize>().unwrap_or(0)))
+                            .unwrap_or(0);
+                        want = Some((i + 4, len, head));
+                    }
+                }
+                if let Some((start, len, _)) = &want {
+                    if buf.len() >= start + len {
+                        break;
+                    }
+                }
+            }
+            let (start, len, head) = want.expect("headers");
+            seen.send(format!("{head}\n\n{}", String::from_utf8_lossy(&buf[start..start + len]))).unwrap();
+            let resp = format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+            s.write_all(resp.as_bytes()).unwrap();
+        });
+    }
+
+    const EVENT: &str = r#"{"event":{"id":"e1","slug":"s","title":"POSTED","hostId":"me","hostName":"Sam","rules":{"slots":4,"attempts":1,"laps":1,"track":"THE EXCAVATION","ghost":"soft","condition":"CLEAR"},"photo":{"pos":0.6,"cam":0,"condition":"CLEAR"},"racers":[{"id":"me","name":"Sam","bestMs":99000,"wheelsLost":0,"shot":{"pos":0.6,"cam":0,"condition":"CLEAR"},"attempts":1,"attemptLog":[{"timeMs":99000,"wheelsLost":0,"abandoned":false,"atMs":1}],"mine":false}],"createdMs":1}}"#;
+
+    #[test]
+    fn a_post_job_sends_the_poster_and_returns_the_posted_event() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let (tx, rx) = std::sync::mpsc::channel();
+        serve_one(listener, EVENT, tx);
+        let sync = MudroomSync::start();
+        let body = json!({
+            "title": "POSTED", "timeMs": 99000, "rules": {"slots": 4},
+            "posterImage": "data:image/png;base64,iVBORw0KGgo=",
+        });
+        sync.send(MudroomJob::Post {
+            base: format!("http://127.0.0.1:{port}"), player: "me".into(), token: "tok".into(),
+            temp_id: "local-1".into(), body,
+        });
+        let mut done = None;
+        for _ in 0..200 {
+            if let Some(d) = sync.try_recv() {
+                done = Some(d);
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(25));
+        }
+        let request = rx.recv_timeout(std::time::Duration::from_secs(2)).expect("server got the POST");
+        match done.expect("post answer") {
+            MudroomDone::Posted { temp_id, event } => {
+                assert_eq!(temp_id, "local-1");
+                assert_eq!(event.title, "POSTED");
+                assert_eq!(event.best_ms(), 99_000);
+            }
+            other => panic!("unexpected {other:?}"),
+        }
+        assert!(request.starts_with("POST /api/mudroom/events HTTP/1.1"), "{request}");
+        assert!(request.to_ascii_lowercase().contains("x-mudroom-token: tok"), "{request}");
+        assert!(request.contains("\"posterImage\":\"data:image/png;base64,iVBORw0KGgo=\""), "{request}");
+    }
+}

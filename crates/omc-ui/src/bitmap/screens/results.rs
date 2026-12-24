@@ -7,9 +7,9 @@
 
 use super::Screen;
 use crate::bitmap::context::{GameData, HallFocus, MenuContext, PreviewRequest, RaceResults};
-use crate::bitmap::menus::{Nav, Route};
+use crate::bitmap::menus::Nav;
 use crate::bitmap::stage::{frame, Bar, FrameSpec};
-use crate::bitmap::ui::{colors, Align, ButtonStyle, FontKind, Ui, HARD_SHADOW};
+use crate::bitmap::ui::{colors, Align, FontKind, Ui, HARD_SHADOW};
 use omc_rules::catalog::Catalog;
 use omc_rules::hall_of_fame::{add_entry, replay_id, HallEntry};
 use omc_rules::profile::record_race;
@@ -280,13 +280,6 @@ impl Screen for Results {
             }
             below = top + me.detail.len().div_ceil(cols) as f32 * lh + 2.0;
         }
-        // Straight from the Winner's Circle to a new Mudroom event flyer.
-        let (bx, by) = if out.art { (470.0, 54.0) } else { (470.0, 46.0) };
-        if ui.button("results.mudroom_new", [bx, by, 156.0, 24.0], &ctx.tr("New Mudroom Event"), ButtonStyle::Normal, true) {
-            ctx.data.mudroom.new_draft();
-            ctx.data.dirty.mudroom = true;
-            return Nav::Go(Route::Mudroom);
-        }
         if let Some(n) = &res.note {
             if out.art {
                 ui.text_in_shadowed(FontKind::PxBold(11), [table[0], below.max(389.0), table[2], 17.0], &note_text(n, ctx), colors::GOLD, Align::Left, HARD_SHADOW);
@@ -329,7 +322,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_winners_circle_offers_a_new_mudroom_event() {
+    fn the_winners_circle_has_no_new_mudroom_event_entry() {
         use crate::bitmap::net::NetView;
         use crate::bitmap::screens::net_kit::test_support::Harness;
         let mut h = Harness::new();
@@ -345,11 +338,9 @@ mod tests {
         });
         let net = NetView::default();
         let (mut s, _) = h.with(&net, |ctx| Results::new(ctx));
-        // The New Mudroom Event button on the modern stage (470, 46, 156, 24).
-        let (nav, _) = h.frame(&mut s, &net, Some([530.0, 58.0]), "", vec![]);
-        assert_eq!(nav, Nav::Go(Route::Mudroom));
-        assert_eq!(h.data.mudroom.open, omc_rules::mudroom::MudroomOpen::Make);
-        assert!(h.data.mudroom.draft.time_ms.is_none());
+        let (_, _) = h.frame(&mut s, &net, Some([530.0, 58.0]), "", vec![]);
+        assert!(!h.texts.iter().any(|t| t.contains("New Mudroom Event")), "{:?}", h.texts);
+        assert_eq!(h.data.mudroom.open, omc_rules::mudroom::MudroomOpen::Wall);
     }
 
     #[test]

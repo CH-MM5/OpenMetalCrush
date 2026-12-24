@@ -1503,6 +1503,15 @@ impl App {
         Some((r.window, r.renderer))
     }
 
+    /// How many wheels truck `slot` actually lost in the race (0 with no wheel-damage view or none missing).
+    pub(crate) fn wheels_lost_for(&self, slot: usize) -> u8 {
+        let Some(wheels) = self.run.as_ref().and_then(|r| r.frame.wheels.as_ref()) else { return 0 };
+        if let Some(arr) = wheels.get("trucks").and_then(|t| t.get(slot)).and_then(|t| t.get("wheels")).and_then(serde_json::Value::as_array) {
+            return arr.iter().filter(|v| v.as_f64().is_some_and(|x| x < 0.0)).count() as u8;
+        }
+        0
+    }
+
     /// The race's results once it is over (the race end's, or Escape's).
     pub(crate) fn race_over(&self) -> Option<&omc_sim::session::RaceView> {
         if !self.finish_sent || self.audio.video_playing() {
@@ -3341,8 +3350,9 @@ impl ApplicationHandler for App {
                     self.on_key(code, event.state == ElementState::Pressed, event.repeat, event_loop);
                 }
             }
-            // The instant replay's mouse (replay.js `onLookMove`, `onWheel`, and its free camera's).
-            WindowEvent::CursorMoved { position, .. } if self.replay.is_some() => {
+            // The instant replay's mouse (replay.js `onLookMove`, `onWheel`, and its free camera's). The photo picker
+            // leaves the camera alone: the presenter's camera angle is kept for every shot on the poster.
+            WindowEvent::CursorMoved { position, .. } if self.replay.is_some() && !self.photo_mode => {
                 let (held, free_look) = (self.mouse_held != 0, self.shell.settings.replay_free_look);
                 let mouse_enabled = self.shell.settings.free_look;
                 if let Some(v) = self.replay.as_mut() {
@@ -3354,7 +3364,7 @@ impl ApplicationHandler for App {
                 }
                 self.last_cursor = Some((position.x, position.y));
             }
-            WindowEvent::MouseInput { state, button, .. } if self.replay.is_some() => {
+            WindowEvent::MouseInput { state, button, .. } if self.replay.is_some() && !self.photo_mode => {
                 let b = match button {
                     winit::event::MouseButton::Left => 0,
                     winit::event::MouseButton::Middle => 1,
@@ -3371,7 +3381,7 @@ impl ApplicationHandler for App {
                     if !pressed || self.shell.settings.free_look { v.mouse_button(b, pressed); }
                 }
             }
-            WindowEvent::MouseWheel { delta, .. } if self.replay.is_some() => {
+            WindowEvent::MouseWheel { delta, .. } if self.replay.is_some() && !self.photo_mode => {
                 let dy = match delta {
                     MouseScrollDelta::LineDelta(_, y) => -y as f64 * 100.0,
                     MouseScrollDelta::PixelDelta(p) => -p.y,
@@ -3381,7 +3391,9 @@ impl ApplicationHandler for App {
                 }
             }
             WindowEvent::CursorMoved { position, .. } => {
-                if self.run.as_ref().is_some_and(|r| r.renderer.xr_is_mock()) {
+                if self.photo_mode {
+                    self.last_cursor = Some((position.x, position.y));
+                } else if self.run.as_ref().is_some_and(|r| r.renderer.xr_is_mock()) {
                     if let (Some((x, y)), true) = (self.last_cursor, self.mouse_held != 0) {
                         self.vr.mock_yaw -= (position.x - x) as f32 * 0.005;
                         self.vr.mock_pitch = (self.vr.mock_pitch - (position.y - y) as f32 * 0.005).clamp(-1.2, 1.2);
@@ -3404,7 +3416,7 @@ impl ApplicationHandler for App {
                 }
                 self.last_cursor = Some((position.x, position.y));
             }
-            WindowEvent::MouseInput { state, button, .. } => {
+            WindowEvent::MouseInput { state, button, .. } if !self.photo_mode => {
                 let b = match button {
                     winit::event::MouseButton::Left => 0,
                     winit::event::MouseButton::Middle => 1,
@@ -3425,13 +3437,14 @@ impl ApplicationHandler for App {
                     }
                 }
             }
+            WindowEvent::MouseInput { .. } => {}
             WindowEvent::CursorLeft { .. } => {
                 self.last_cursor = None;
                 if let Some(v) = self.replay.as_mut() {
                     v.mouse_left();
                 }
             }
-            WindowEvent::MouseWheel { delta, .. } => {
+            WindowEvent::MouseWheel { delta, .. } if !self.photo_mode => {
                 let dy = match delta {
                     MouseScrollDelta::LineDelta(_, y) => -y as f64 * 100.0,
                     MouseScrollDelta::PixelDelta(p) => -p.y,
@@ -3714,7 +3727,7 @@ impl App {
         self.photo_mode = true;
         if let Some(v) = self.replay.as_mut() {
             v.photo_pause();
-            let _ = v.act(crate::replay_bar::ReplayAction::Camera(crate::replay_bar::PHOTO_CAMERAS[0].0));
+            let _ = v.act(crate::replay_bar::ReplayAction::Camera(self.photo_poster.camera_view()));
         }
     }
 
@@ -3728,6 +3741,7 @@ impl App {
 
     /// Closes the photo replay and records what it chose (the photo data URL, or None when skipped).
     fn finish_photo(&mut self, data_url: Option<String>) {
+        let cam = self.replay.as_ref().map_or(0, |v| v.photo_camera_index());
         if let Some(v) = self.replay.take() {
             self.audio.close_replay(v.in_race);
             if let Some(run) = self.run.as_mut() {
@@ -3738,7 +3752,7 @@ impl App {
         }
         self.photo_mode = false;
         let (replay_text, truck) = self.photo_replay_text.take().unwrap_or_default();
-        self.photo_result = Some(crate::photo::PhotoResult { data_url, replay_text, truck });
+        self.photo_result = Some(crate::photo::PhotoResult { data_url, replay_text, truck, cam });
     }
 
     /// The replay closed (Escape, Close): back to the paused race, to the menus, or out.
@@ -3815,7 +3829,7 @@ impl App {
                 self.photo_poster = crate::replay_bar::PhotoPoster::default();
                 if let Some(v) = self.replay.as_mut() {
                     v.photo_pause();
-                    let _ = v.act(crate::replay_bar::ReplayAction::Camera(crate::replay_bar::PHOTO_CAMERAS[0].0));
+                    let _ = v.act(crate::replay_bar::ReplayAction::Camera(self.photo_poster.camera_view()));
                 }
             }
         }
@@ -3823,6 +3837,11 @@ impl App {
 
     /// A key for the replay; true when it took it.
     fn replay_key(&mut self, key: crate::replay::ReplayKey, event_loop: &ActiveEventLoop) -> bool {
+        // In the photo picker only leaving is a key: the camera angle stays the presenter's and the frame is chosen
+        // by the slider.
+        if self.photo_mode && key.code != "Escape" {
+            return true;
+        }
         let Some(v) = self.replay.as_mut() else { return false };
         let r = v.on_key(key);
         self.replay_result(r, event_loop);

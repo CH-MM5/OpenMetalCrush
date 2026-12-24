@@ -68,17 +68,13 @@ impl Mudroom {
             MudroomOpen::Make => View::Make,
             MudroomOpen::Posted { id } => View::Posted(id.clone()),
         };
-        // A dev check for screenshots (`OMC_MUDROOM_VIEW=detail:scrapyard|make|make-joined|make-time|posted`).
+        // A dev check for screenshots (`OMC_MUDROOM_VIEW=detail:scrapyard|make|make-time|posted`).
         if let Ok(v) = std::env::var("OMC_MUDROOM_VIEW") {
             let mud = &mut ctx.data.mudroom;
             if let Some(id) = v.strip_prefix("detail:") {
                 m.view = View::Detail(id.to_string());
             } else if v == "make" {
                 mud.new_draft();
-                m.view = View::Make;
-            } else if v == "make-joined" {
-                mud.finish_event_run(FIRST_EVENT_ID, &name, 100_550, 1);
-                mud.draft.title = "SUNDAY SUNDAY SUNDAY".into();
                 m.view = View::Make;
             } else if v == "make-time" {
                 mud.new_draft();
@@ -344,7 +340,6 @@ fn draw_image_cover(ui: &mut Ui, img: &crate::bitmap::draw::Image, r: Rect, smoo
 struct SheetRacer {
     name: String,
     best_ms: u32,
-    wheels_lost: u8,
     shot: Option<MudroomShot>,
     /// The photo captured from that racer's replay (a PNG data URL).
     shot_image: Option<String>,
@@ -376,7 +371,7 @@ impl Sheet {
             racers: e
                 .racers
                 .iter()
-                .map(|r| SheetRacer { name: r.name.clone(), best_ms: r.best_ms, wheels_lost: r.wheels_lost, shot: r.shot.clone(), shot_image: r.shot_image.clone() })
+                .map(|r| SheetRacer { name: r.name.clone(), best_ms: r.best_ms, shot: r.shot.clone(), shot_image: r.shot_image.clone() })
                 .collect(),
         }
     }
@@ -470,6 +465,7 @@ fn draw_sheet(ui: &mut Ui, ctx: &mut MenuContext, s: &Sheet, ox: f32, oy: f32, s
     let cell_w = (204.0 - gap * 2.0) / 3.0;
     let photo_h = 44.0;
     let full = s.full();
+    let best_ms = s.time_ms.unwrap_or(0);
     for i in 0..mid {
         let cx = 16.0 + i as f32 * (cell_w + gap);
         let cell = [lx(cx), ly(206.0), cell_w * scale, photo_h * scale];
@@ -482,12 +478,8 @@ fn draw_sheet(ui: &mut Ui, ctx: &mut MenuContext, s: &Sheet, ox: f32, oy: f32, s
             let name = r.name.clone();
             let npx = fit_font(ui, &name, cell_w * scale, fp(8.0), fp(6.0), true);
             text_center(ui, FontKind::ArialPx(npx, true), cell[0] + cell[2] / 2.0, ly(253.0), &name, INK);
-            if !compact {
-                let t = if r.best_ms > 0 { fmt_time(r.best_ms) } else { "NO TIME".into() };
-                text_center(ui, FontKind::ArialPx(fp(7.0), true), cell[0] + cell[2] / 2.0, ly(264.0), &t, DARK_RED);
-                let wl = if r.wheels_lost == 1 { "1 WHEEL LOST".into() } else { format!("{} WHEELS LOST", r.wheels_lost) };
-                text_center(ui, FontKind::ArialPx(fp(6.0), true), cell[0] + cell[2] / 2.0, ly(273.0), &wl, MUTED_INK);
-            }
+            let split = split_text(r.best_ms, best_ms);
+            text_center(ui, FontKind::ArialPx(fp(7.0), true), cell[0] + cell[2] / 2.0, ly(264.0), &split, DARK_RED);
         } else if !full {
             // Dashed open slot.
             let dash = [150, 132, 106, 255];
@@ -520,14 +512,12 @@ fn draw_sheet(ui: &mut Ui, ctx: &mut MenuContext, s: &Sheet, ox: f32, oy: f32, s
                     }
                     None => draw_helmet(ui, [cell[0], cell[1], 18.0 * scale, 18.0 * scale], &r.name, r.shot.as_ref(), true),
                 }
-                // name beside the icon
+                // name beside the icon, split from the poster's best time below it
                 let name = r.name.clone();
                 let npx = fit_font(ui, &name, (scw - 22.0) * scale, fp(6.0), fp(5.0), true);
                 ui.text_clipped(FontKind::ArialPx(npx, true), cell[0] + 20.0 * scale, cell[1] - 1.0 * scale, &name, INK, None);
-                if !compact {
-                    let wl = format!("LOST {}", r.wheels_lost);
-                    ui.text_clipped(FontKind::ArialPx(fp(5.0), true), cell[0] + 20.0 * scale, cell[1] + 8.0 * scale, &wl, DARK_RED, None);
-                }
+                let split = split_text(r.best_ms, best_ms);
+                ui.text_clipped(FontKind::ArialPx(fp(5.0), true), cell[0] + 20.0 * scale, cell[1] + 8.0 * scale, &split, DARK_RED, None);
             } else if !full {
                 let dash = [150, 132, 106, 255];
                 // Dashed helmet outline or slot box.
@@ -809,7 +799,7 @@ impl Mudroom {
             if ly > panel[1] + panel[3] - 16.0 {
                 break;
             }
-            let line = format!("{}  {}  ·  {} WHEELS LOST", r.name, r.time_text(), r.wheels_lost);
+            let line = format!("{}  {}", r.name, ev.split_text(r.best_ms));
             let _ = i;
             ui.text_clipped(FontKind::ArialPx(8, true), px + 10.0, ly, &line, [232, 228, 216, 255], None);
             ly += 12.0;
@@ -957,20 +947,23 @@ impl Mudroom {
                 e.racers
                     .iter()
                     .skip(1)
-                    .map(|r| SheetRacer { name: r.name.clone(), best_ms: r.best_ms, wheels_lost: r.wheels_lost, shot: r.shot.clone(), shot_image: r.shot_image.clone() })
+                    .map(|r| SheetRacer { name: r.name.clone(), best_ms: r.best_ms, shot: r.shot.clone(), shot_image: r.shot_image.clone() })
                     .collect()
             })
             .unwrap_or_default();
         let mut racers = Vec::new();
-        racers.push(SheetRacer { name: name.clone(), best_ms: draft.time_ms.unwrap_or(0), wheels_lost: draft.wheels_lost, shot: Some(draft.shot()), shot_image: draft.photo_image.clone() });
+        racers.push(SheetRacer { name: name.clone(), best_ms: draft.time_ms.unwrap_or(0), shot: Some(draft.shot()), shot_image: draft.photo_image.clone() });
         racers.extend(editing_racers);
+        // The flyer's time to beat is the fastest finished time across everyone in the lineup (just the draft's own
+        // run until other racers exist, and an edit preview matches the posted event's overall best).
+        let preview_best = racers.iter().filter(|r| r.best_ms > 0).map(|r| r.best_ms).min().or(draft.time_ms);
         let preview = Sheet {
             title: draft.title.clone(),
             host_name: name.clone(),
             rules: draft.rules(),
             photo: draft.shot(),
             has_photo: draft.has_time(),
-            time_ms: draft.time_ms,
+            time_ms: preview_best,
             photo_image: draft.photo_image.clone(),
             racers,
         };
@@ -993,7 +986,6 @@ impl Mudroom {
             ui.text_clipped(FontKind::ArialPx(8, true), px + 8.0, 54.0, &draft.attempt_line(), [232, 228, 216, 255], None);
             let hint = match draft.source.as_str() {
                 "copy" => "EDITING A POSTED EVENT.",
-                "joined" => "YOUR LAP IS ON THE POSTER — TITLE YOUR OWN AND POST.",
                 _ => "TIME SET — TITLE IT AND POST.",
             };
             ui.text_clipped(FontKind::ArialPx(7, true), px + 8.0, 68.0, hint, [190, 186, 176, 255], None);
@@ -1160,7 +1152,12 @@ impl Mudroom {
         let panel = [px, 60.0, 252.0, 368.0];
         ui.round_box(panel, 6.0, 1.0, [18, 22, 26, 244], [12, 15, 18, 244], [120, 132, 140, 200], None);
         ui.text_clipped(FontKind::ArialPx(16, true), px + 10.0, 70.0, "EVENT POSTED!", [255, 236, 180, 255], None);
-        let cap = format!("Who's in? {} set {} — first {} racers get a slot.", ev.host_name, fmt_time(ev.best_ms()), ev.rules.slots);
+        let best = ev.best_ms();
+        let cap = format!(
+            "Who's in? Best time {} — first {} racers get a slot.",
+            if best > 0 { fmt_time(best) } else { "—".into() },
+            ev.rules.slots
+        );
         let cpx = 8u8;
         let mut y = 94.0;
         for line in wrap_text(ui, FontKind::ArialPx(cpx, true), &cap, 228.0) {
@@ -1198,7 +1195,7 @@ impl Mudroom {
             if y > panel[1] + panel[3] - 14.0 {
                 break;
             }
-            let line = format!("{} took slot {} · {}", r.name, i + 1, fmt_time(r.best_ms));
+            let line = format!("{} took slot {}  ·  {}", r.name, i + 1, ev.split_text(r.best_ms));
             ui.text_clipped(FontKind::ArialPx(8, true), px + 10.0, y, &line, [232, 228, 216, 255], None);
             y += 12.0;
         }

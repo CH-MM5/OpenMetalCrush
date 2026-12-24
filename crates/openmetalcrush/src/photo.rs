@@ -179,6 +179,8 @@ pub struct PhotoResult {
     pub data_url: Option<String>,
     pub replay_text: String,
     pub truck: String,
+    /// The Mudroom camera index of the chosen frame (0 RIGHT, 1 COCKPIT, 2 RACE CAM).
+    pub cam: u8,
 }
 
 /// A frame's pixels as the poster photo data URL (None when the frame is empty or encoding fails).

@@ -222,19 +222,25 @@
   `assets/mudroom/*.png` (high-resolution PNGs generated from `mudroom-art/source`, transparency already keyed) and
   used even when a mounted archive supplies only the low-resolution BMPs. An event opens on its detail page (`RACE` starts a real race on its track, `SHARE`). **NEW EVENT**
   opens the flyer editor: Flow B builds a no-time poster (title, slots, attempts and ghost editable; no photo;
-  `SET A TIME`); Flow A seeds the recorded draft from a lap. Track, laps and weather come from the Races screen, not
-  from extra Mudroom selects. Once a time is recorded, track, laps and weather lock while slots, attempts, ghost, title
-  and photo stay editable; `RACE AGAIN` runs the draft and `POST EVENT` puts the flyer on the wall. Races run through
-  the real game (`StartRace`) and their result returns to the editor (`end_race`). A background client (`mudroom_sync.rs`)
-  talks to the Mudroom server (`OpenMTM2-Server`, `mudroomd`): identify the device, fetch the wall, post events and
-  attempts, keeping the local fixtures and own events when offline. `--menu mudroom` opens the screen.
+  `SET A TIME`). Racing someone else's event is only an attempt/response on their poster: it updates the racer row and
+  returns to the event page, never seeding a new poster where the racer would be the presenter (the editor has no
+  Flow A). Track, laps and weather come from the Races screen, not from extra Mudroom selects. Once a time is
+  recorded, track, laps and weather lock while slots, attempts, ghost, title and photo stay editable; `RACE AGAIN`
+  runs the draft and `POST EVENT` puts the flyer on the wall. Races run through the real game (`StartRace`) and their
+  result returns to the editor (`end_race`); the actual wheels lost are read from the finished race simulation, not a
+  mock counter by attempt number. A background client (`mudroom_sync.rs`) talks to the Mudroom server
+  (`OpenMTM2-Server`, `mudroomd`): identify the device, fetch the wall, post events and attempts, keeping the local
+  fixtures and own events when offline. `--menu mudroom` opens the screen.
 - **Poster photos from the race replay** (`photo.rs`, `replay_bar::show_photo`): after a Mudroom race finishes, the race
-  replay opens paused in the photo picker on the actual `MUDROOM` wall and actual live poster (title, presenter, time,
-  rules and lineup), with the replay frame showing through the slot the photo will fill, a scrub slider, the four
-  Mudroom cameras (`RIGHT`, `COCKPIT`, `RACE CAM`, `BLIMP`), `Use this photo` and `Skip photo`. The chosen frame is
+  replay opens paused in the photo picker on the actual `MUDROOM` wall and actual live poster (title, presenter, best
+  time in red, rules and lineup splits), with the replay frame showing through the slot the photo will fill, a scrub
+  slider, the three Mudroom cameras (`RIGHT`, `COCKPIT`, `RACE CAM`), `Use this photo` and `Skip photo`. `BLIMP` is
+  gone. The presenter's chosen camera is stored on the poster and stays fixed (camera controls lock) for everyone else
+  who races the event; mouse movement never moves the camera in photo mode and only Escape leaves. The chosen frame is
   rendered without HUD or overlays, cropped to that slot, resized to 406 x 224 and encoded as a PNG data URL. The flyer's
-  main picture and lineup cells draw the replay photos (events and racers carry `photoImage`/`shotImage` to the server,
-  whose poster PNG draws them too).
+  main picture and lineup cells draw the replay photos; the game also renders the complete 456 x 620 poster PNG (with
+  those photos) and uploads it as `posterImage`. The server stores and serves those bytes blindly, with a static
+  placeholder fallback, and never draws posters from metadata (`photoImage`/`shotImage` remain on events/racers).
 - **Soft ghosts** (`GhostRaceParams::replay_text`): each finished Mudroom run also keeps its replay text; `RACE AGAIN`
   races the previous run as a see-through ghost, and events with a recorded presenter replay race that ghost (soft,
   pass-through) through the existing ghost pipeline. Hard (bumping) ghosts are left for later.
@@ -244,16 +250,17 @@
   with the photo and replay of each run for future all-attempts ghost modes), and a race ended before the finish spends
   one attempt and is logged as abandoned (`{ abandoned: true }`) without changing the best time. A player racing an
   event races all submitted ghosts except their own (the multi-ghost renderer draws a list of see-through trucks and all
-  of them appear on the course maps). The Winner's Circle has a **New Mudroom Event** button; the editor drops the
-  no-time banner, the odd slot line and Copy Event, has full-width Back to the Wall buttons (and the Mudroom key returns
-  to the wall from sub-views); the wall scrolls with horizontal wheel, arrow keys and its arrow buttons (which are
-  above the bar and take clicks before posters), and the New Event plate scrolls with the flyers. The fixture wall uses
-  real stock MTM2 track names (no mock Creek/Barn Yard names), and a new draft takes its track, laps and weather from
-  the Races screen (no duplicate track/laps/conditions selects on the Mudroom page; the selected track's SIT file rides
-  with the event as `trackFile`). The post-race photo picker previews the live replay in the actual poster on the
-  actual `MUDROOM` wall (title, presenter, time, rules, lineup and the four Mudroom cameras RIGHT, COCKPIT, RACE CAM,
-  BLIMP); the crop saved (406 x 224) is exactly the slot the photo fills. Posters use a warmer manila paper
-  (`#EFE3C8`) instead of near-white, in both the game and the server PNG. The classic Main bar uses the high-resolution
+  of them appear on the course maps). There is no event creation from the Hall of Fame or the Winner's Circle for now
+  (the Winner's Circle's **New Mudroom Event** button is gone; **NEW EVENT** lives on the Mudroom wall). The editor
+  drops the no-time banner, the odd slot line and Copy Event, has full-width Back to the Wall buttons (and the Mudroom
+  key returns to the wall from sub-views); the wall scrolls with horizontal wheel, arrow keys and its arrow buttons
+  (which are above the bar and take clicks before posters), and the New Event plate scrolls with the flyers. The
+  fixture wall uses real stock MTM2 track names (no mock Creek/Barn Yard names), and a new draft takes its track, laps
+  and weather from the Races screen (no duplicate track/laps/conditions selects on the Mudroom page; the selected
+  track's SIT file rides with the event as `trackFile`). Posters, the event page and the editor preview show the
+  event's overall best time in red (`TIME TO BEAT`) and next to each racer only their split from that best (`+0.00`
+  fastest, `+X.XX` slower, `NO TIME` if unset); wheels-lost and absolute racer times are not on posters. Posters use a
+  warmer manila paper (`#EFE3C8`) instead of near-white, in both the game and the uploaded PNG. The classic Main bar uses the high-resolution
   generic blank keys (`GCLASBTN`, `GNAVBTN`, `GOVALBTN` PNGs from `mudroom-art/buttons/masters`) with crisp drawn labels
   (including GO) and sits at the same place on every screen, Mudroom included.
 

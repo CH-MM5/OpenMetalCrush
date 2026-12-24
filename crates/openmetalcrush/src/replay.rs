@@ -523,6 +523,15 @@ impl ReplayView {
         self.playing = false;
     }
 
+    /// The photo picker's camera index for the current replay view (0 RIGHT, 1 COCKPIT, 2 RACE CAM).
+    pub fn photo_camera_index(&self) -> u8 {
+        match self.rig.view {
+            0 => 1,
+            4 => 2,
+            _ => 0,
+        }
+    }
+
     /// A message for the caption bar (`say`), two seconds unless said otherwise.
     fn say(&mut self, text: String, seconds: f64) {
         self.said = Some((text, seconds));
@@ -1202,9 +1211,16 @@ mod tests {
         assert_eq!(start_view(0), 1);
         assert_eq!(start_view(5), 5);
         assert_eq!(start_view(14), 2, "a view past the ten starts on Chase Far");
-        let v = view();
+        let mut v = view();
         assert_eq!(v.rig.view, 2);
         assert_eq!(v.bar_state(false).trucks, ["1. Mark, Bigfoot", "2. Ann, GRAVE"]);
+        // The poster cameras keep RIGHT / COCKPIT / RACE CAM indices for the round trip to the photo picker.
+        v.rig.view = 0;
+        assert_eq!(v.photo_camera_index(), 1, "cockpit is poster camera 1");
+        v.rig.view = 4;
+        assert_eq!(v.photo_camera_index(), 2, "race cam is poster camera 2");
+        v.rig.view = 7;
+        assert_eq!(v.photo_camera_index(), 0, "right is poster camera 0");
     }
 
     #[test]

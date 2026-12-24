@@ -293,15 +293,15 @@ pub fn show(ctx: &egui::Context, strings: &Strings, s: &BarState) -> BarOut {
     out
 }
 
-/// The four cameras the Mudroom photo picker offers: the game camera each uses and its label.
-pub const PHOTO_CAMERAS: [(u32, &str); 4] = [(7, "RIGHT"), (0, "COCKPIT"), (4, "RACE CAM"), (3, "BLIMP")];
+/// The three cameras the Mudroom photo picker offers: the game camera each uses and its label. Blimp cam is gone.
+pub const PHOTO_CAMERAS: [(u32, &str); 3] = [(7, "RIGHT"), (0, "COCKPIT"), (4, "RACE CAM")];
+const CAMERA_ORDER: [u8; 3] = [0, 1, 2];
 
 /// One racer as the photo picker's actual poster preview draws them (host first).
 #[derive(Clone, Debug, Default)]
 pub struct PhotoRacer {
     pub name: String,
     pub best_ms: u32,
-    pub wheels_lost: u8,
     pub shot_image: Option<String>,
 }
 
@@ -317,6 +317,20 @@ pub struct PhotoPoster {
     pub racers: Vec<PhotoRacer>,
     pub hero_image: Option<String>,
     pub live_slot: Option<usize>,
+    /// The presenter's poster camera index (0 RIGHT, 1 COCKPIT, 2 RACE CAM).
+    pub cam: u8,
+    /// True for competitors on someone else's event: the presenter's camera is fixed and cannot be changed.
+    pub camera_locked: bool,
+}
+
+impl PhotoPoster {
+    /// The replay view id for the poster's presenter camera.
+    pub fn camera_view(&self) -> u32 {
+        PHOTO_CAMERAS[(self.cam as usize).min(PHOTO_CAMERAS.len() - 1)].0
+    }
+    pub fn camera_label(&self) -> &'static str {
+        PHOTO_CAMERAS[(self.cam as usize).min(PHOTO_CAMERAS.len() - 1)].1
+    }
 }
 
 impl Default for PhotoPoster {
@@ -329,6 +343,8 @@ impl Default for PhotoPoster {
             racers: vec![PhotoRacer { name: "Driver".into(), ..Default::default() }],
             hero_image: None,
             live_slot: None,
+            cam: 0,
+            camera_locked: false,
         }
     }
 }
@@ -601,10 +617,8 @@ pub fn show_photo(ctx: &egui::Context, strings: &Strings, s: &BarState, poster: 
                 }
                 let npx = fit_text_size(&inter, &r.name, cell.width(), 8.0 * ps, 5.0 * ps);
                 inter.text(egui::pos2(cell.center().x, ly(253.0)), Align2::CENTER_CENTER, &r.name, egui::FontId::proportional(npx), ink);
-                let tt = if r.best_ms > 0 { omc_rules::mudroom::fmt_time(r.best_ms) } else { "NO TIME".into() };
-                inter.text(egui::pos2(cell.center().x, ly(264.0)), Align2::CENTER_CENTER, &tt, egui::FontId::proportional(7.0 * ps), dark_red);
-                let wl = if r.wheels_lost == 1 { "1 WHEEL LOST".to_string() } else { format!("{} WHEELS LOST", r.wheels_lost) };
-                inter.text(egui::pos2(cell.center().x, ly(274.0)), Align2::CENTER_CENTER, &wl, egui::FontId::proportional(6.0 * ps), muted);
+                let split = omc_rules::mudroom::split_text(r.best_ms, poster.time_ms);
+                inter.text(egui::pos2(cell.center().x, ly(264.0)), Align2::CENTER_CENTER, &split, egui::FontId::proportional(7.0 * ps), dark_red);
             } else if !full_event {
                 inter.rect_stroke(cell, 0.0, Stroke::new((1.0 * ps).max(1.0), rule), egui::StrokeKind::Inside);
                 inter.text(egui::pos2(cell.center().x, ly(253.0)), Align2::CENTER_CENTER, "OPEN SLOT", egui::FontId::proportional(7.0 * ps), muted);
@@ -626,8 +640,8 @@ pub fn show_photo(ctx: &egui::Context, strings: &Strings, s: &BarState, poster: 
                 }
                 let npx = fit_text_size(&inter, &r.name, (scw - 22.0) * ps, 6.0 * ps, 4.0 * ps);
                 inter.text(egui::pos2(cx + 20.0 * ps, cy + 4.0 * ps), Align2::LEFT_CENTER, &r.name, egui::FontId::proportional(npx), ink);
-                let wl = format!("LOST {}", r.wheels_lost);
-                inter.text(egui::pos2(cx + 20.0 * ps, cy + 13.0 * ps), Align2::LEFT_CENTER, &wl, egui::FontId::proportional(5.0 * ps), dark_red);
+                let split = omc_rules::mudroom::split_text(r.best_ms, poster.time_ms);
+                inter.text(egui::pos2(cx + 20.0 * ps, cy + 13.0 * ps), Align2::LEFT_CENTER, &split, egui::FontId::proportional(5.0 * ps), dark_red);
             } else if !full_event {
                 inter.rect_stroke(icon, 0.0, Stroke::new((1.0 * ps).max(1.0), rule), egui::StrokeKind::Inside);
                 inter.text(egui::pos2(cx + (20.0 + (scw - 22.0) / 2.0) * ps, cy + 8.0 * ps), Align2::CENTER_CENTER, "OPEN SLOT", egui::FontId::proportional(6.0 * ps), muted);
@@ -660,14 +674,19 @@ pub fn show_photo(ctx: &egui::Context, strings: &Strings, s: &BarState, poster: 
                     out.actions.push(ReplayAction::Seek(at));
                 }
                 ui.add_sized([size * 4.2, row], egui::Label::new(RichText::new(omc_rules::race_setup::format_race_time(s.clock)).size(size).strong()));
-                for (id, label) in PHOTO_CAMERAS {
-                    let active = s.view == id;
-                    let b = egui::Button::new(RichText::new(label).size(size).strong().color(if active { Color32::from_rgb(0x1a, 0x12, 0x06) } else { TEXT }))
-                        .fill(if active { ACCENT } else { PANEL })
-                        .stroke(Stroke::new(1.0, if active { ACCENT } else { PANEL_EDGE }))
-                        .corner_radius(CornerRadius::same(6));
-                    if ui.add(b).clicked() {
-                        out.actions.push(ReplayAction::Camera(id));
+                if poster.camera_locked {
+                    ui.add(egui::Label::new(RichText::new(format!("CAM {}", poster.camera_label())).size(size).strong().color(TEXT)));
+                } else {
+                    for idx in CAMERA_ORDER {
+                        let (id, label) = PHOTO_CAMERAS[idx as usize];
+                        let active = s.view == id;
+                        let b = egui::Button::new(RichText::new(label).size(size).strong().color(if active { Color32::from_rgb(0x1a, 0x12, 0x06) } else { TEXT }))
+                            .fill(if active { ACCENT } else { PANEL })
+                            .stroke(Stroke::new(1.0, if active { ACCENT } else { PANEL_EDGE }))
+                            .corner_radius(CornerRadius::same(6));
+                        if ui.add(b).clicked() {
+                            out.actions.push(ReplayAction::Camera(id));
+                        }
                     }
                 }
                 let use_btn = egui::Button::new(RichText::new(tr("Use this photo")).size(size).strong().color(Color32::from_rgb(0x1a, 0x12, 0x06)))
@@ -796,6 +815,27 @@ mod tests {
             assert!(bar.height > 20.0 && bar.height < h / 2.0, "{w}x{h}: {}", bar.height);
             assert!(bar.actions.is_empty());
         }
+        // Three poster cameras (RIGHT, COCKPIT, RACE CAM); BLIMP is gone. A locked poster (someone else's event)
+        // keeps the presenter's camera and clamps out-of-range indices.
+        assert_eq!(PHOTO_CAMERAS.len(), 3);
+        assert!(PHOTO_CAMERAS.iter().all(|(_, label)| *label != "BLIMP"));
+        let mut poster = PhotoPoster::default();
+        for (cam, view, label) in [(0, 7, "RIGHT"), (1, 0, "COCKPIT"), (2, 4, "RACE CAM"), (9, 4, "RACE CAM")] {
+            poster.cam = cam;
+            assert_eq!(poster.camera_view(), view);
+            assert_eq!(poster.camera_label(), label);
+        }
+        poster.cam = 1;
+        poster.camera_locked = true;
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(960.0, 540.0));
+        let mut bar = BarOut::default();
+        let mut art = PhotoUi::default();
+        for _ in 0..2 {
+            let input = egui::RawInput { screen_rect: Some(screen), ..Default::default() };
+            let mut out = ctx.run_pass(input, |ctx| bar = show_photo(ctx, &strings, &s, &poster, &mut art));
+            out.textures_delta.clear();
+        }
+        assert!(bar.actions.is_empty());
         let es = include_str!("../../omc-rules/assets/lang/es.json");
         for tag in ["Choose a photo from your replay", "Use this photo", "Skip photo", "Poster picture"] {
             let quoted = serde_json::to_string(tag).unwrap();
