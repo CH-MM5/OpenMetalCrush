@@ -5,7 +5,7 @@
 use ab_glyph::{Font, FontRef, PxScale, ScaleFont};
 use base64::Engine;
 use omc_assets::image::Image as AssetImage;
-use omc_rules::mudroom::{fmt_time, split_text, MudroomEvent};
+use omc_rules::mudroom::{fmt_time, lineup_cells, lineup_footer_h, lineup_picture, split_text, MudroomEvent};
 use std::sync::OnceLock;
 
 const W: u32 = 456;
@@ -273,15 +273,16 @@ fn fallback_picture(c: &mut Canvas, event: &MudroomEvent, x: f32, y: f32, w: f32
 fn draw_helmet(c: &mut Canvas, x: f32, y: f32, w: f32, h: f32, name: &str) {
     c.fill(x, y, w, h, [30, 28, 26, 255]);
     let col = accent(name);
-    let (cx, cy) = (x + w / 2.0, y + h * 0.54);
-    let r = 22.0f32.min((h * 0.36).floor());
+    let (cx, cy) = (x + w / 2.0, y + h * 0.52);
+    let r = (w.min(h) * 0.32).clamp(12.0, 70.0);
     c.circle(cx, cy, r, [40, 38, 36, 255]);
     c.circle(cx, cy, (r - 2.0).max(1.0), col);
-    c.fill(cx - r + 3.0, cy - 4.0, (r - 3.0) * 2.0, 10.0, [20, 24, 34, 255]);
-    c.fill(cx - r + 6.0, cy - 8.0, r, 4.0, [230, 238, 248, 255]);
+    c.fill(cx - r * 0.82, cy - r * 0.18, r * 1.64, r * 0.40, [20, 24, 34, 255]);
+    c.fill(cx - r * 0.64, cy - r * 0.30, r * 1.05, r * 0.14, [230, 238, 248, 255]);
     if let Some(ch) = name.chars().next() {
         let s = ch.to_uppercase().to_string();
-        c.text(&s, cx - 5.0, cy + 2.0, 18.0, 0, [255, 250, 240, 255]);
+        let px = (r * 0.85).max(10.0);
+        c.text(&s, cx - px * 0.30, cy + r * 0.05, px, 0, [255, 250, 240, 255]);
     }
 }
 
@@ -350,54 +351,48 @@ fn poster_canvas(event: &MudroomEvent) -> Canvas {
     Canvas::fit(&mut f2, 10.0, 408.0, &second);
     c.text(&second, 228.0, 353.0, f2, 1, INK);
     c.fill(24.0, 372.0, 408.0, 1.0, RULE);
-    c.text("THE LINEUP", 26.0, 378.0, 17.0, 0, INK);
-
-    let slots = event.rules.slots.clamp(2, 8) as usize;
-    let mids = (slots - 1).min(3);
-    let smalls = slots - 1 - mids;
-    let gap = 8.0f32;
-    let cell_w = (408.0 - gap * (mids as f32 - 1.0)) / mids as f32;
-    for i in 0..mids {
-        let x = 24.0 + i as f32 * (cell_w + gap);
-        let y = 420.0;
+    let slots = event.rules.slots.clamp(2, 8);
+    let cells = lineup_cells(slots);
+    for (i, cell) in cells.iter().enumerate() {
+        let tile = [cell[0] * 2.0, cell[1] * 2.0, cell[2] * 2.0, cell[3] * 2.0];
+        let pic = lineup_picture(*cell);
+        let image = [pic[0] * 2.0, pic[1] * 2.0, pic[2] * 2.0, pic[3] * 2.0];
+        let fh = lineup_footer_h(cell[3]) * 2.0;
+        let footer_y = tile[1] + image[3];
+        let wide = cell[2] >= 80.0;
+        let tall = cell[3] >= 80.0;
         if let Some(r) = event.racers.get(1 + i) {
             if let Some(img) = r.shot_image.as_deref().and_then(data_image) {
-                c.cover(&img, x, y, cell_w, 86.0);
+                c.cover(&img, image[0], image[1], image[2], image[3]);
             } else {
-                draw_helmet(&mut c, x, y, cell_w, 86.0, &r.name);
+                draw_helmet(&mut c, image[0], image[1], image[2], image[3], &r.name);
             }
-            let mut ns = 17.0f32;
-            Canvas::fit(&mut ns, 10.0, cell_w - 4.0, &r.name);
-            c.text(&r.name, x + cell_w / 2.0, 512.0, ns, 1, INK);
+            c.fill(tile[0], footer_y, tile[2], fh, [246, 237, 216, 255]);
+            c.fill(tile[0], footer_y, tile[2], 2.0, [188, 168, 136, 255]);
             let split = split_text(r.best_ms, best);
-            c.text(&split, x + cell_w / 2.0, 532.0, 15.0, 1, DARK_RED);
+            let (name_y, split_y, name_px, split_px) = if tall { (footer_y + 2.0, footer_y + 18.0, 16.0, 14.0) } else { (footer_y + 1.0, footer_y + 15.0, 14.0, 12.0) };
+            let mut ns = name_px;
+            Canvas::fit(&mut ns, 8.0, tile[2] - 8.0, &r.name);
+            let mut ss = split_px;
+            Canvas::fit(&mut ss, 8.0, tile[2] - 8.0, &split);
+            c.text(&r.name, tile[0] + tile[2] / 2.0, name_y, ns, 1, INK);
+            c.text(&split, tile[0] + tile[2] / 2.0, split_y, ss, 1, DARK_RED);
+            c.border(tile[0], tile[1], tile[2], tile[3], 2.5, [78, 62, 46, 255]);
         } else if !full {
-            c.border(x, y, cell_w, 86.0, 2.0, [150, 132, 106, 255]);
-            c.text("OPEN SLOT", x + cell_w / 2.0, 512.0, 14.0, 1, MUTED);
-            c.text("PHOTO", x + cell_w / 2.0, 532.0, 11.0, 1, MUTED);
-        }
-    }
-    if smalls > 0 {
-        let sg = 6.0f32;
-        let sw = (408.0 - sg * (smalls as f32 - 1.0)) / smalls as f32;
-        for j in 0..smalls {
-            let x = 24.0 + j as f32 * (sw + sg);
-            let y = 568.0;
-            if let Some(r) = event.racers.get(1 + mids + j) {
-                if let Some(img) = r.shot_image.as_deref().and_then(data_image) {
-                    c.cover(&img, x, y, 30.0, 30.0);
-                } else {
-                    draw_helmet(&mut c, x, y, 30.0, 30.0, &r.name);
-                }
-                let mut ns = 13.0f32;
-                Canvas::fit(&mut ns, 7.0, sw - 36.0, &r.name);
-                c.text(&r.name, x + 36.0, y + 2.0, ns, 0, INK);
-                let split = split_text(r.best_ms, best);
-                c.text(&split, x + 36.0, y + 19.0, 11.0, 0, DARK_RED);
-            } else if !full {
-                c.border(x, y, 30.0, 30.0, 1.0, [150, 132, 106, 255]);
-                c.text("OPEN SLOT", x + 36.0, y + 8.0, 11.0, 0, MUTED);
-            }
+            c.fill(tile[0], tile[1], tile[2], tile[3], [232, 219, 192, 255]);
+            c.fill(image[0], image[1], image[2], image[3], [224, 208, 179, 255]);
+            c.fill(tile[0], footer_y, tile[2], fh, [244, 234, 211, 255]);
+            let (cx, cy) = (image[0] + image[2] / 2.0, image[1] + image[3] / 2.0);
+            let rad = (image[2].min(image[3]) * 0.17).clamp(10.0, 32.0);
+            c.circle(cx, cy, rad, [203, 185, 156, 255]);
+            let arm = rad * 0.62;
+            let th = (rad * 0.28).max(3.0);
+            c.fill(cx - arm, cy - th / 2.0, arm * 2.0, th, [112, 94, 72, 255]);
+            c.fill(cx - th / 2.0, cy - arm, th, arm * 2.0, [112, 94, 72, 255]);
+            let mut lpx = if wide { 14.0 } else { 12.0 };
+            Canvas::fit(&mut lpx, 8.0, tile[2] - 8.0, "OPEN SLOT");
+            c.text("OPEN SLOT", tile[0] + tile[2] / 2.0, footer_y + if tall { 10.0 } else { 9.0 }, lpx, 1, MUTED);
+            c.border(tile[0], tile[1], tile[2], tile[3], 2.5, [150, 132, 106, 255]);
         }
     }
     c
