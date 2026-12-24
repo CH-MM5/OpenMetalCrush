@@ -130,6 +130,11 @@ pub struct MudroomRacer {
     /// The photo this racer chose from their race replay (a PNG data URL shown in the lineup and sent to the server).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub shot_image: Option<String>,
+    /// This racer's best run as replay text and the truck it drove: another ghost to race against.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ghost_replay: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ghost_truck: Option<String>,
     /// Whether this is the local player's racer row (the app sets it; the server derives it from the device id).
     #[serde(default)]
     pub mine: bool,
@@ -239,6 +244,23 @@ pub fn parse_time_ms(v: &serde_json::Value) -> Option<u32> {
     Some(((m * 60 + s) * 1000) + cs * 10)
 }
 
+/// The stable identity of a driver, from their name: lower case, spaces to hyphens, letters/digits/`_`/`-` kept.
+/// Changing the name in Driver Check-in gives a new identity (a new racer on events, new attempts).
+pub fn player_id_for(name: &str) -> String {
+    let mut out = String::new();
+    for c in name.trim().chars() {
+        if c.is_whitespace() {
+            if !out.ends_with('-') && !out.is_empty() {
+                out.push('-');
+            }
+        } else if c.is_ascii_alphanumeric() || c == '_' || c == '-' {
+            out.push(c.to_ascii_lowercase());
+        }
+    }
+    let trimmed = out.trim_matches('-').to_string();
+    if trimmed.is_empty() { "driver".into() } else { trimmed }
+}
+
 /// A URL-safe slug of an event title (`SUNDAY SUNDAY SUNDAY` -> `sunday-sunday-sunday`).
 pub fn slugify(title: &str) -> String {
     let mut out = String::new();
@@ -261,12 +283,14 @@ pub fn slugify(title: &str) -> String {
 pub fn fixtures(player_name: &str, player_id: &str) -> Vec<MudroomEvent> {
     let me = |best_ms: u32, wheels_lost: u8, shot: Option<MudroomShot>, attempts: u32, _slot: usize| MudroomRacer {
         id: player_id.to_string(),
-        name: player_name.to_uppercase(),
+        name: player_name.to_string(),
         best_ms,
         wheels_lost,
         shot,
         attempts,
         shot_image: None,
+        ghost_replay: None,
+        ghost_truck: None,
         mine: true,
     };
     let racer = |id: &str, name: &str, best_ms: u32, wheels_lost: u8, shot: Option<MudroomShot>, attempts: u32| MudroomRacer {
@@ -277,6 +301,8 @@ pub fn fixtures(player_name: &str, player_id: &str) -> Vec<MudroomEvent> {
         shot,
         attempts,
         shot_image: None,
+        ghost_replay: None,
+        ghost_truck: None,
         mine: false,
     };
     let shot = |pos: f32, cam: u8, condition: &str| Some(MudroomShot { pos, cam, condition: condition.into() });
@@ -623,6 +649,16 @@ impl Default for MudroomData {
 }
 
 impl MudroomData {
+    /// The player's identity is their driver name (Driver Check-in): a changed name is a new person, so its token is
+    /// dropped (the server makes or finds the name's player) while the old name's racers and attempts stay.
+    pub fn sync_identity(&mut self, player_name: &str) {
+        let id = player_id_for(player_name);
+        if self.player_id != id {
+            self.player_id = id;
+            self.player_token.clear();
+        }
+    }
+
     /// Seeds the stock fixtures once, with the player in SAM's place.
     pub fn ensure_seeded(&mut self, player_name: &str) {
         if !self.seeded {
@@ -704,6 +740,44 @@ impl MudroomData {
         self.draft.ghost_truck = truck;
     }
 
+    /// Saves a racer's replay text/truck on their row in `event_id` (a submitted ghost for other racers).
+    pub fn set_racer_replay(&mut self, event_id: &str, replay: Option<String>, truck: Option<String>) {
+        let pid = self.player_id.clone();
+        if let Some(ev) = self.event_mut(event_id) {
+            if let Some(r) = ev.racers.iter_mut().find(|r| r.id == pid) {
+                r.ghost_replay = replay;
+                r.ghost_truck = truck;
+            }
+        }
+    }
+
+    /// The soft ghosts of an event: every racer who submitted a replay, except `player_id`'s own (their own run is
+    /// set aside while choosing a new one). Each is `(truck, replay_text)`.
+    pub fn event_ghosts(&self, event_id: &str, player_id: &str) -> Vec<(String, String)> {
+        let Some(ev) = self.event(event_id) else { return Vec::new() };
+        let mut out: Vec<(String, String)> = Vec::new();
+        for r in &ev.racers {
+            if r.id == player_id {
+                continue;
+            }
+            if let Some(text) = r.ghost_replay.as_ref().filter(|t| !t.is_empty()) {
+                let truck = r.ghost_truck.clone().or_else(|| ev.ghost_truck.clone()).unwrap_or_else(|| "BIGFOOT.TRK".into());
+                if !out.iter().any(|(_, t)| t == text) {
+                    out.push((truck, text.clone()));
+                }
+            }
+        }
+        if out.is_empty() {
+            if let Some(text) = ev.ghost_replay.as_ref().filter(|t| !t.is_empty()) {
+                if ev.host_id != player_id {
+                    let truck = ev.ghost_truck.clone().unwrap_or_else(|| "BIGFOOT.TRK".into());
+                    out.push((truck, text.clone()));
+                }
+            }
+        }
+        out
+    }
+
     /// Copies an own event back into the draft (COPY EVENT).
     pub fn copy_event(&mut self, id: &str) -> bool {
         let Some(e) = self.event(id).cloned() else { return false };
@@ -740,12 +814,14 @@ impl MudroomData {
         let rules = self.draft.rules();
         let me = MudroomRacer {
             id: self.player_id.clone(),
-            name: player_name.to_uppercase(),
+            name: player_name.trim().to_string(),
             best_ms: self.draft.time_ms.unwrap_or(0),
             wheels_lost: self.draft.wheels_lost.min(4),
             shot: Some(self.draft.shot()),
             attempts: self.draft.runs.max(1),
             shot_image: self.draft.photo_image.clone(),
+            ghost_replay: self.draft.ghost_replay.clone(),
+            ghost_truck: self.draft.ghost_truck.clone(),
             mine: true,
         };
         self.local_seq += 1;
@@ -759,7 +835,7 @@ impl MudroomData {
             slug,
             title,
             host_id: self.player_id.clone(),
-            host_name: player_name.to_uppercase(),
+            host_name: player_name.trim().to_string(),
             rules,
             photo: self.draft.shot(),
             racers: vec![me],
@@ -793,7 +869,7 @@ impl MudroomData {
     /// draft from that event and its lap. Returns the toast line.
     pub fn finish_event_run(&mut self, event_id: &str, player_name: &str, time_ms: u32, wheels_lost: u8) -> String {
         let pid = self.player_id.clone();
-        let name = player_name.to_uppercase();
+        let name = player_name.trim().to_string();
         let (runs, slot, slots) = if let Some(ev) = self.event_mut(event_id) {
             let pos = ev.racers.iter().position(|r| r.id == pid);
             let (attempts, slot) = match pos {
@@ -819,6 +895,8 @@ impl MudroomData {
                             shot: Some(MudroomShot::default()),
                             attempts: 1,
                             shot_image: None,
+                            ghost_replay: None,
+                            ghost_truck: None,
                             mine: true,
                         });
                         (1, ev.racers.len())
@@ -858,6 +936,7 @@ impl MudroomData {
             self.set_photo("", photo);
         } else {
             self.set_photo(&event_id, photo);
+            self.set_racer_replay(&event_id, replay.clone(), truck.clone());
         }
         self.set_draft_replay(replay, truck);
         self.open = MudroomOpen::Make;
@@ -934,7 +1013,7 @@ impl MudroomData {
     /// Records an attempt on an event that is not the Creek flow (another player's event) locally.
     pub fn record_local_attempt(&mut self, event_id: &str, player_name: &str, time_ms: u32, wheels_lost: u8, shot: MudroomShot) -> bool {
         let pid = self.player_id.clone();
-        let name = player_name.to_uppercase();
+        let name = player_name.trim().to_string();
         let Some(ev) = self.event_mut(event_id) else { return false };
         if let Some(r) = ev.racers.iter_mut().find(|r| r.id == pid) {
             r.name = name;
@@ -949,7 +1028,7 @@ impl MudroomData {
         if ev.racers.len() >= ev.rules.slots as usize {
             return false;
         }
-        ev.racers.push(MudroomRacer { id: pid, name, best_ms: time_ms, wheels_lost: wheels_lost.min(4), shot: Some(shot), attempts: 1, shot_image: None, mine: true });
+        ev.racers.push(MudroomRacer { id: pid, name, best_ms: time_ms, wheels_lost: wheels_lost.min(4), shot: Some(shot), attempts: 1, shot_image: None, ghost_replay: None, ghost_truck: None, mine: true });
         true
     }
 }
@@ -1087,6 +1166,64 @@ mod tests {
         assert_eq!(d2.draft.runs, 3);
         assert_eq!(d2.draft.source, "copy");
         assert_eq!(d2.draft.banner_tag(), "READY TO EDIT!");
+    }
+
+    #[test]
+    fn names_keep_their_case_and_identity_is_the_driver_name() {
+        let mut data = MudroomData::default();
+        data.sync_identity("Sam");
+        assert_eq!(data.player_id, "sam");
+        data.player_token = "tok".into();
+        data.sync_identity("Sam");
+        assert_eq!(data.player_token, "tok", "same name keeps the token");
+        data.sync_identity("Sammy");
+        assert_eq!(data.player_id, "sammy");
+        assert!(data.player_token.is_empty(), "a changed name is a new person");
+        data.sync_identity("SAMMY");
+        assert_eq!(data.player_id, "sammy", "case does not change identity");
+        assert_eq!(player_id_for("Mud Goblin"), "mud-goblin");
+        assert_eq!(player_id_for("  Big Foot!  "), "big-foot");
+
+        // The displayed name keeps the capitalization the profile has.
+        data.player_id = player_id_for("Sammy");
+        data.ensure_seeded("Sammy");
+        data.finish_event_run("creek", "Sammy", 99_000, 0);
+        assert_eq!(data.event(CREEK_ID).unwrap().racer("sammy").unwrap().name, "Sammy");
+        data.draft.title = "CASE EVENT".into();
+        let id = data.post_draft("Sammy", 10_000).unwrap();
+        assert_eq!(data.event(&id).unwrap().host_name, "Sammy");
+        assert_eq!(data.event(&id).unwrap().racers[0].name, "Sammy");
+    }
+
+    #[test]
+    fn event_ghosts_are_every_racer_but_the_player() {
+        let mut data = MudroomData::default();
+        data.player_id = "me".into();
+        data.ensure_seeded("Sam");
+        let ev = data.event_mut(CREEK_ID).unwrap();
+        ev.racers[0].ghost_replay = Some("HOST REPLAY".into());
+        ev.racers[0].ghost_truck = Some("BIGFOOT.TRK".into());
+        ev.racers[1].ghost_replay = Some("RABBIT REPLAY".into());
+        ev.racers[1].ghost_truck = Some("RABBIT.TRK".into());
+        ev.racers[3].ghost_replay = Some("MY REPLAY".into());
+        ev.racers[3].ghost_truck = Some("MYTRUCK.TRK".into());
+        // My own ghost is left out while I choose a new run.
+        let ghosts = data.event_ghosts(CREEK_ID, "me");
+        assert_eq!(ghosts, vec![("BIGFOOT.TRK".to_string(), "HOST REPLAY".to_string()), ("RABBIT.TRK".to_string(), "RABBIT REPLAY".to_string())]);
+        // For someone else my ghost is included and theirs is left out.
+        let other = data.event_ghosts(CREEK_ID, "rabbit");
+        assert!(other.iter().any(|(_, r)| r == "HOST REPLAY"));
+        assert!(other.iter().any(|(_, r)| r == "MY REPLAY"));
+        assert!(!other.iter().any(|(_, r)| r == "RABBIT REPLAY"));
+        // An event with only the host's event-level replay falls back to it for other players.
+        let ev = data.event_mut(CREEK_ID).unwrap();
+        for r in ev.racers.iter_mut().skip(1) {
+            r.ghost_replay = None;
+        }
+        ev.ghost_replay = Some("HOST REPLAY".into());
+        ev.ghost_truck = Some("BIGFOOT.TRK".into());
+        assert_eq!(data.event_ghosts(CREEK_ID, "me").len(), 1);
+        assert!(data.event_ghosts(CREEK_ID, "mud-goblin").is_empty());
     }
 
     #[test]

@@ -303,7 +303,7 @@ pub struct App {
     pane_lasers: crate::vr_pane::PaneLasers,
     /// Whether the race's pane was up last frame: the lasers are armed when it comes up (`PaneLasers::arm`).
     pane_was_up: bool,
-    /// Recorded runs raced against live as see-through ghosts (OMC only).
+    /// Recorded runs raced against live as see-through ghosts: Hall of Fame recordings and Mudroom events (OMC only).
     ghosts: Vec<crate::ghost_race::LiveGhost>,
     /// The settings the race reads (`race_settings`), fixed at its start as race.js reads them at mount.
     pad_settings: crate::race_settings::PadSettings,
@@ -3708,6 +3708,7 @@ impl App {
         self.photo_mode = true;
         if let Some(v) = self.replay.as_mut() {
             v.photo_pause();
+            let _ = v.act(crate::replay_bar::ReplayAction::Camera(crate::replay_bar::PHOTO_CAMERAS[0].0));
         }
     }
 
@@ -3807,6 +3808,7 @@ impl App {
                 self.photo_replay_text = Some((text, truck));
                 if let Some(v) = self.replay.as_mut() {
                     v.photo_pause();
+                    let _ = v.act(crate::replay_bar::ReplayAction::Camera(crate::replay_bar::PHOTO_CAMERAS[0].0));
                 }
             }
         }
@@ -3921,6 +3923,14 @@ impl App {
             });
         });
         v.bar_height = bar.height as f64;
+        if photo && self.photo_test_frames == 10 {
+            if let Ok(shot) = std::env::var("OMC_PHOTO_SHOT") {
+                run.renderer.wait_idle();
+                if let Some((w, h, px)) = run.renderer.read_hidden_frame() {
+                    let _ = crate::bench::write_bmp(&shot, w, h, &px);
+                }
+            }
+        }
         if capture {
             run.renderer.wait_idle();
             let url = run.renderer.read_hidden_frame().and_then(|(w, h, px)| crate::photo::photo_from_frame(w as usize, h as usize, &px));

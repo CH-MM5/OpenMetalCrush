@@ -9,18 +9,30 @@ pub const PHOTO_H: usize = 224;
 /// The hero picture's aspect (203 / 112).
 pub const PHOTO_ASPECT: f32 = 203.0 / 112.0;
 
-/// The centered crop rectangle `(x, y, w, h)` of a `w` x `h` frame that fills the poster hero's aspect.
+/// The photo picker's window inside a `w` x `h` screen (same proportions in stage points or frame pixels): the scene
+/// is masked to this small centered window on the Mudroom wall, and the poster photo is exactly this crop.
+pub fn window_rect(w: f32, h: f32) -> (f32, f32, f32, f32) {
+    if w <= 0.0 || h <= 0.0 {
+        return (0.0, 0.0, 0.0, 0.0);
+    }
+    let vw = (w * 0.66).min(h * 0.70 * PHOTO_ASPECT).max(1.0);
+    let vh = (vw / PHOTO_ASPECT).max(1.0);
+    let x = (w - vw) / 2.0;
+    let y = ((h - vh) * 0.32).max(0.0);
+    (x, y, vw, vh)
+}
+
+/// The centered crop rectangle `(x, y, w, h)` of a frame that fills the poster hero's aspect: the photo window.
 pub fn crop_rect(w: usize, h: usize) -> (usize, usize, usize, usize) {
     if w == 0 || h == 0 {
         return (0, 0, 0, 0);
     }
-    let aspect = w as f32 / h as f32;
-    let (cw, ch) = if aspect > PHOTO_ASPECT {
-        (((h as f32 * PHOTO_ASPECT).round() as usize).clamp(1, w), h)
-    } else {
-        (w, ((w as f32 / PHOTO_ASPECT).round() as usize).clamp(1, h))
-    };
-    ((w - cw) / 2, (h - ch) / 2, cw, ch)
+    let (x, y, vw, vh) = window_rect(w as f32, h as f32);
+    let cw = (vw.round() as usize).clamp(1, w);
+    let ch = (vh.round() as usize).clamp(1, h);
+    let cx = (x.round() as usize).min(w - cw);
+    let cy = (y.round() as usize).min(h - ch);
+    (cx, cy, cw, ch)
 }
 
 /// Crops the frame to the hero aspect and resamples it to `PHOTO_W` x `PHOTO_H` RGBA (bilinear).
@@ -105,10 +117,14 @@ mod tests {
 
     #[test]
     fn crop_fits_the_hero_aspect_and_centres() {
-        assert_eq!(crop_rect(1280, 720), (0, 7, 1280, 706));
-        assert_eq!(crop_rect(720, 1280), (0, 441, 720, 397));
-        // Already the hero aspect: the whole frame.
-        assert_eq!(crop_rect(406, 224), (0, 0, 406, 224));
+        // The crop is the photo picker's small window: about two thirds of the width, centered, above middle.
+        let (x, y, w, h) = crop_rect(1280, 720);
+        assert_eq!((x, y, w, h), (218, 81, 845, 466));
+        assert!((w as f32 / h as f32 - PHOTO_ASPECT).abs() < 0.01);
+        assert!(x > 0 && x + w < 1280 && y > 0 && y + h < 720);
+        let (x, y, w, h) = crop_rect(720, 1280);
+        assert!(x > 0 && y > 0 && x + w < 720 && y + h < 1280);
+        assert!((w as f32 / h as f32 - PHOTO_ASPECT).abs() < 0.01);
         assert_eq!(crop_rect(0, 0), (0, 0, 0, 0));
     }
 

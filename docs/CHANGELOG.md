@@ -235,6 +235,16 @@
 - **Soft ghosts** (`GhostRaceParams::replay_text`): each finished Mudroom run also keeps its replay text; `RACE AGAIN`
   races the previous run as a see-through ghost, and events with a recorded presenter replay race that ghost (soft,
   pass-through) through the existing ghost pipeline. Hard (bumping) ghosts are left for later.
+- **Mudroom refinements**: the driver name is the identity, with its capitalization kept (`sync_identity`): changing the
+  name in Driver Check-in is a new player (new slot, new attempts), and the server checks the device token and known IP
+  addresses before accepting a name, event or attempt. Every racer's replay is kept on the server and a player racing an
+  event races all submitted ghosts except their own (the multi-ghost renderer draws a list of see-through trucks and all
+  of them appear on the course maps). The Winner's Circle has a **New Mudroom Event** button; the editor drops the
+  no-time banner, the odd slot line and Copy Event, has full-width Back to the Wall buttons (and the Mudroom key returns
+  to the wall from sub-views); the wall scrolls with horizontal wheel, arrow keys and its arrow buttons (which are
+  above the bar and take clicks before posters), and the New Event plate scrolls with the flyers. The post-race photo
+  picker is a small replay window on a Mudroom wall with only the four cameras (RIGHT, COCKPIT, RACE CAM, BLIMP) and the
+  chosen crop is exactly what the poster shows.
 
 ### Display
 

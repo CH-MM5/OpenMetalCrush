@@ -43,6 +43,8 @@ fn agent() -> ureq::Agent {
 
 fn err_text(e: ureq::Error) -> String {
     match e {
+        ureq::Error::StatusCode(409) => "that name is already playing from another address".into(),
+        ureq::Error::StatusCode(401) => "the server did not recognize this player here".into(),
         ureq::Error::StatusCode(code) => format!("server answered {code}"),
         _ => "can't reach the Mudroom server".into(),
     }

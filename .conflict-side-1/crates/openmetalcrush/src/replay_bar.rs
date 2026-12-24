@@ -282,34 +282,94 @@ pub fn show(ctx: &egui::Context, strings: &Strings, s: &BarState) -> BarOut {
     out
 }
 
-/// The photo replay's bar: choose a frame of the race replay as the Mudroom poster photo. It draws the crop guide
-/// (what the flyer's hero picture will show) over the scene and the slider, time, truck and camera controls, then
-/// Use this photo and Skip.
+/// The four cameras the Mudroom photo picker offers: the game camera each uses and its label.
+pub const PHOTO_CAMERAS: [(u32, &str); 4] = [(7, "RIGHT"), (0, "COCKPIT"), (4, "RACE CAM"), (3, "BLIMP")];
+
+/// The photo picker, drawn as a small replay window on the Mudroom wall: the scene shows through the window (the same
+/// crop the poster photo takes), the wall masks the rest, and a compact bar below has the scrub slider, the four
+/// Mudroom cameras, Use this photo and Skip photo.
 pub fn show_photo(ctx: &egui::Context, strings: &Strings, s: &BarState) -> BarOut {
     let mut out = BarOut::default();
     let screen = ctx.content_rect();
     let tr = |tag: &str| strings.tr(tag);
-    // Crop guide: the largest centered rectangle with the hero picture's aspect (203:112), the rest dimmed.
-    let aspect = 203.0 / 112.0;
-    let (cw, ch) = if screen.width() / screen.height() > aspect { (screen.height() * aspect, screen.height()) } else { (screen.width(), screen.width() / aspect) };
-    let crop = egui::Rect::from_center_size(screen.center(), Vec2::new(cw, ch));
+    let (wx, wy, ww, wh) = crate::photo::window_rect(screen.width(), screen.height());
+    let win = egui::Rect::from_min_size(egui::pos2(screen.left() + wx, screen.top() + wy), Vec2::new(ww, wh));
     let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Background, Id::new("omc-photo-guide")));
-    let dim = Color32::from_black_alpha(165);
-    painter.rect_filled(egui::Rect::from_min_max(screen.left_top(), egui::pos2(screen.right(), crop.top())), 0.0, dim);
-    painter.rect_filled(egui::Rect::from_min_max(egui::pos2(screen.left(), crop.bottom()), screen.right_bottom()), 0.0, dim);
-    painter.rect_filled(egui::Rect::from_min_max(egui::pos2(screen.left(), crop.top()), egui::pos2(crop.left(), crop.bottom())), 0.0, dim);
-    painter.rect_filled(egui::Rect::from_min_max(egui::pos2(crop.right(), crop.top()), egui::pos2(screen.right(), crop.bottom())), 0.0, dim);
-    let edge = 2.0;
-    painter.rect_filled(egui::Rect::from_min_max(crop.left_top(), egui::pos2(crop.right(), crop.top() + edge)), 0.0, ACCENT);
-    painter.rect_filled(egui::Rect::from_min_max(egui::pos2(crop.left(), crop.bottom() - edge), crop.right_bottom()), 0.0, ACCENT);
-    painter.rect_filled(egui::Rect::from_min_max(crop.left_top(), egui::pos2(crop.left() + edge, crop.bottom())), 0.0, ACCENT);
-    painter.rect_filled(egui::Rect::from_min_max(egui::pos2(crop.right() - edge, crop.top()), crop.right_bottom()), 0.0, ACCENT);
-    painter.text(egui::pos2(crop.left() + 8.0, crop.top() + 6.0), Align2::LEFT_TOP, tr("Poster picture"), egui::FontId::proportional(14.0), Color32::from_rgb(0xf2, 0xc1, 0x4e));
-    let r = egui::Area::new(Id::unique("omc-photo-bar")).anchor(Align2::LEFT_BOTTOM, Vec2::ZERO).order(egui::Order::Middle).show(ctx, |ui| {
-        egui::Frame::new().fill(BAR).inner_margin(egui::Margin::symmetric(12, 8)).show(ui, |ui| {
-            ui.set_width(screen.width() - 24.0);
-            ui.spacing_mut().item_spacing = Vec2::splat(8.0);
-            ui.spacing_mut().button_padding = Vec2::new(8.0, 4.0);
+    let wall = Color32::from_rgb(15, 39, 26);
+    let mortar = Color32::from_rgb(21, 52, 34);
+    // The cinder-block wall around the small replay window.
+    let strips = [
+        egui::Rect::from_min_max(screen.left_top(), egui::pos2(screen.right(), win.top())),
+        egui::Rect::from_min_max(egui::pos2(screen.left(), win.bottom()), screen.right_bottom()),
+        egui::Rect::from_min_max(egui::pos2(screen.left(), win.top()), egui::pos2(win.left(), win.bottom())),
+        egui::Rect::from_min_max(egui::pos2(win.right(), win.top()), egui::pos2(screen.right(), win.bottom())),
+    ];
+    for r in strips {
+        painter.rect_filled(r, 0.0, wall);
+    }
+    // Block seams on the wall (kept outside the window).
+    let brick_h = 26.0;
+    let mut row = 0;
+    let mut y = screen.top() + brick_h;
+    while y < screen.bottom() {
+        if y < win.top() || y > win.bottom() {
+            painter.rect_filled(egui::Rect::from_min_max(egui::pos2(screen.left(), y - 0.5), egui::pos2(screen.right(), y + 0.5)), 0.0, mortar);
+        } else {
+            if win.left() - screen.left() > 1.0 {
+                painter.rect_filled(egui::Rect::from_min_max(egui::pos2(screen.left(), y - 0.5), egui::pos2(win.left(), y + 0.5)), 0.0, mortar);
+            }
+            if screen.right() - win.right() > 1.0 {
+                painter.rect_filled(egui::Rect::from_min_max(egui::pos2(win.right(), y - 0.5), egui::pos2(screen.right(), y + 0.5)), 0.0, mortar);
+            }
+        }
+        let mut col = if row % 2 == 0 { 0.0 } else { 34.0 };
+        while col < screen.width() {
+            let x = screen.left() + col;
+            if x < win.left() - 0.5 || x > win.right() + 0.5 {
+                let y0 = if y - brick_h < win.top() && y > win.bottom() { y + 0.5 } else { (y - brick_h).max(screen.top()) };
+                let y1 = if y > win.top() && y - brick_h < win.bottom() { (y - brick_h).min(win.bottom()) } else { y.min(screen.bottom()) };
+                if y1 > y0 {
+                    painter.rect_filled(egui::Rect::from_min_max(egui::pos2(x - 0.5, y0), egui::pos2(x + 0.5, y1)), 0.0, mortar);
+                }
+            }
+            col += 68.0;
+        }
+        y += brick_h;
+        row += 1;
+    }
+    // Paper/wood frame around the window and the Mudroom Events heading on the wall above it.
+    let outer = win.expand(6.0);
+    let frame_col = Color32::from_rgb(0x8a, 0x5a, 0x2b);
+    let edge_w = outer.width();
+    let edge_h = outer.height();
+    let ox = outer.left();
+    let oy = outer.top();
+    for r in [
+        egui::Rect::from_min_size(egui::pos2(ox, oy), Vec2::new(edge_w, 6.0)),
+        egui::Rect::from_min_size(egui::pos2(ox, outer.bottom() - 6.0), Vec2::new(edge_w, 6.0)),
+        egui::Rect::from_min_size(egui::pos2(ox, oy + 6.0), Vec2::new(6.0, edge_h - 12.0)),
+        egui::Rect::from_min_size(egui::pos2(outer.right() - 6.0, oy + 6.0), Vec2::new(6.0, edge_h - 12.0)),
+    ] {
+        painter.rect_filled(r, 0.0, frame_col);
+    }
+    let inner = win.expand(1.0);
+    for r in [
+        egui::Rect::from_min_size(inner.left_top(), Vec2::new(inner.width(), 2.0)),
+        egui::Rect::from_min_size(egui::pos2(inner.left(), inner.bottom() - 2.0), Vec2::new(inner.width(), 2.0)),
+        egui::Rect::from_min_size(inner.left_top(), Vec2::new(2.0, inner.height())),
+        egui::Rect::from_min_size(egui::pos2(inner.right() - 2.0, inner.top()), Vec2::new(2.0, inner.height())),
+    ] {
+        painter.rect_filled(r, 0.0, ACCENT);
+    }
+    let title_y = (win.top() - 30.0).max(screen.top() + 4.0);
+    painter.text(egui::pos2(win.left(), title_y), Align2::LEFT_TOP, "MUDROOM EVENTS", egui::FontId::proportional(20.0), Color32::from_rgb(0xf2, 0xc1, 0x4e));
+    painter.text(egui::pos2(win.right(), title_y + 5.0), Align2::RIGHT_TOP, tr("Choose a photo from your replay"), egui::FontId::proportional(SIZE + 1.0), Color32::from_rgb(0xe8, 0xe4, 0xd8));
+    let compact = screen.width() < 900.0;
+    let size = if compact { 11.0 } else { SIZE };
+    let r = egui::Area::new(Id::unique("omc-photo-bar")).anchor(Align2::CENTER_BOTTOM, Vec2::new(0.0, if compact { -4.0 } else { -8.0 })).order(egui::Order::Middle).show(ctx, |ui| {
+        egui::Frame::new().fill(BAR).corner_radius(CornerRadius::same(10)).inner_margin(egui::Margin::symmetric(if compact { 6 } else { 12 }, if compact { 4 } else { 7 })).show(ui, |ui| {
+            ui.spacing_mut().item_spacing = Vec2::splat(if compact { 4.0 } else { 7.0 });
+            ui.spacing_mut().button_padding = Vec2::new(if compact { 5.0 } else { 8.0 }, if compact { 2.0 } else { 4.0 });
             let v = ui.visuals_mut();
             v.widgets.hovered.bg_stroke = Stroke::new(1.0, ACCENT);
             v.widgets.inactive.bg_stroke = Stroke::new(1.0, PANEL_EDGE);
@@ -317,48 +377,36 @@ pub fn show_photo(ctx: &egui::Context, strings: &Strings, s: &BarState) -> BarOu
             v.widgets.hovered.weak_bg_fill = PANEL;
             v.widgets.active.weak_bg_fill = PANEL;
             v.override_text_color = Some(BAR_TEXT);
-            ui.horizontal_wrapped(|ui| {
-                let row = ui.ctx().fonts_mut(|f| f.row_height(&egui::FontId::proportional(SIZE)));
-                ui.add(egui::Label::new(RichText::new(tr("Choose a photo from your replay")).size(SIZE + 2.0).strong().color(ACCENT)));
+            ui.horizontal(|ui| {
+                let row = ui.ctx().fonts_mut(|f| f.row_height(&egui::FontId::proportional(size)));
                 let mut at = scrub_value(s.clock, s.duration);
-                ui.spacing_mut().slider_width = 320.0;
+                ui.spacing_mut().slider_width = if compact { 90.0 } else { 260.0 };
                 let slider = ui.add(egui::Slider::new(&mut at, 0.0..=1000.0).step_by(1.0).show_value(false)).on_hover_text(tr("Position"));
                 if slider.changed() {
                     out.actions.push(ReplayAction::Seek(at));
                 }
-                let em = SIZE * 4.5;
-                ui.add_sized([em, row], egui::Label::new(RichText::new(omc_rules::race_setup::format_race_time(s.clock)).size(SIZE).strong()));
-                let shown = s.trucks.get(s.focus).cloned().unwrap_or_default();
-                egui::ComboBox::from_id_salt("omc-photo-truck").selected_text(RichText::new(shown).size(SIZE).strong()).show_ui(ui, |ui| {
-                    for (i, name) in s.trucks.iter().enumerate() {
-                        if ui.selectable_label(i == s.focus, name.as_str()).clicked() {
-                            out.actions.push(ReplayAction::Truck(i));
-                        }
+                ui.add_sized([size * 4.2, row], egui::Label::new(RichText::new(omc_rules::race_setup::format_race_time(s.clock)).size(size).strong()));
+                for (id, label) in PHOTO_CAMERAS {
+                    let active = s.view == id;
+                    let b = egui::Button::new(RichText::new(label).size(size).strong().color(if active { Color32::from_rgb(0x1a, 0x12, 0x06) } else { TEXT }))
+                        .fill(if active { ACCENT } else { PANEL })
+                        .stroke(Stroke::new(1.0, if active { ACCENT } else { PANEL_EDGE }))
+                        .corner_radius(CornerRadius::same(6));
+                    if ui.add(b).clicked() {
+                        out.actions.push(ReplayAction::Camera(id));
                     }
-                })
-                .response
-                .on_hover_text(tr("Truck"));
-                let view_name = CAMERA_MODES.iter().find(|m| m.id == s.view).map(|m| camera_display_name(m, strings)).unwrap_or_default();
-                egui::ComboBox::from_id_salt("omc-photo-camera").selected_text(RichText::new(view_name).size(SIZE).strong()).show_ui(ui, |ui| {
-                    for m in &CAMERA_MODES {
-                        if ui.selectable_label(m.id == s.view, camera_display_name(m, strings)).clicked() {
-                            out.actions.push(ReplayAction::Camera(m.id));
-                        }
-                    }
-                })
-                .response
-                .on_hover_text(tr("Camera"));
-                let use_btn = egui::Button::new(RichText::new(tr("Use this photo")).size(SIZE).strong().color(Color32::from_rgb(0x1a, 0x12, 0x06)))
+                }
+                let use_btn = egui::Button::new(RichText::new(tr("Use this photo")).size(size).strong().color(Color32::from_rgb(0x1a, 0x12, 0x06)))
                     .fill(ACCENT)
                     .stroke(Stroke::NONE)
-                    .corner_radius(CornerRadius::same(8));
+                    .corner_radius(CornerRadius::same(6));
                 if ui.add(use_btn).clicked() {
                     out.actions.push(ReplayAction::UsePhoto);
                 }
-                let skip = egui::Button::new(RichText::new(tr("Skip photo")).size(SIZE).strong().color(TEXT))
+                let skip = egui::Button::new(RichText::new(tr("Skip photo")).size(size).strong().color(TEXT))
                     .fill(PANEL)
                     .stroke(Stroke::new(1.0, PANEL_EDGE))
-                    .corner_radius(CornerRadius::same(8));
+                    .corner_radius(CornerRadius::same(6));
                 if ui.add(skip).on_hover_text(tr("Close")).clicked() {
                     out.actions.push(ReplayAction::SkipPhoto);
                 }
@@ -443,7 +491,7 @@ mod tests {
                 out.textures_delta.clear();
             }
             let rect = ctx.memory(|m| m.area_rect(Id::unique("omc-photo-bar"))).expect("the photo bar");
-            assert!((rect.bottom() - h).abs() < 1.0 && rect.left().abs() < 1.0 && rect.width() <= w + 1.0, "{w}x{h}: {rect:?}");
+            assert!((rect.bottom() - h).abs() <= 10.0 && (rect.center().x - w / 2.0).abs() < 1.0 && rect.width() <= w + 1.0, "{w}x{h}: {rect:?}");
             assert!(bar.height > 20.0 && bar.height < h / 2.0, "{w}x{h}: {}", bar.height);
             assert!(bar.actions.is_empty());
         }

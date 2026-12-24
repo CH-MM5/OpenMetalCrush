@@ -8,16 +8,23 @@
   640 x 480 bitmap menus. A **Mudroom Events** key joins the bottom bar (the art pack's six-key layout: Driver Check-in,
   Races, Garage, Multiplayer, Mudroom Events, GO). The wall draws the `MUDROOM.POD` backdrop, the fixed `NEWEVBTN` plate,
   taped flyers (`PSTRBTN`) in a clipped, wheel and button scrolling row with track previews, `GHSTBTN`, one
-  `EOPENBTN`/`EFULLBTN` tag, live title, presenter, time to beat, settings, and a drawn helmet-portrait lineup with open
-  slots. The art pack is bundled as `assets/mudroom/UI/*.BMP` (24-bit BMP, magenta keyed on `BTN` stems) and used when no
-  mounted archive supplies the name. An event opens on its detail page (`RACE` starts a real race on its track for Creek,
-  `SHARE`, `COPY EVENT`). **NEW EVENT** opens the flyer editor: Flow B builds a no-time poster (all fields editable, no
-  photo, `SET A TIME`); Flow A seeds the recorded draft from a Creek lap. Once a time is recorded, track, laps and weather
-  lock while slots, attempts, ghost, title and photo stay editable; `RACE AGAIN` runs the draft and `POST EVENT` puts the
-  flyer on the wall. Races run through the real game (`StartRace`) and their result returns to the editor (`end_race`). A
-  background client (`mudroom_sync.rs`) talks to the Mudroom server (`OpenMTM2-Server`, `mudroomd`): identify the device,
-  fetch the wall, post events and Creek attempts, keeping the local fixtures and own events when offline. `--menu mudroom`
-  opens the screen.
+  `EOPENBTN`/`EFULLBTN` tag, live title, presenter, time to beat, settings, and a lineup. The art pack is bundled as
+  `assets/mudroom/UI/*.BMP` (24-bit BMP, magenta keyed on `BTN` stems) and used when no mounted archive supplies the
+  name. An event opens on its detail page (`RACE` starts a real race on its track, `SHARE`, `COPY EVENT`). **NEW EVENT**
+  opens the flyer editor: Flow B builds a no-time poster (all fields editable, no photo, `SET A TIME`); Flow A seeds the
+  recorded draft from a lap. Once a time is recorded, track, laps and weather lock while slots, attempts, ghost, title and
+  photo stay editable; `RACE AGAIN` runs the draft and `POST EVENT` puts the flyer on the wall. Races run through the
+  real game (`StartRace`) and their result returns to the editor (`end_race`). A background client (`mudroom_sync.rs`)
+  talks to the Mudroom server (`OpenMTM2-Server`, `mudroomd`): identify the device, fetch the wall, post events and
+  attempts, keeping the local fixtures and own events when offline. `--menu mudroom` opens the screen.
+- **Poster photos from the race replay** (`photo.rs`, `replay_bar::show_photo`): after a Mudroom race finishes, the race
+  replay opens paused in the photo picker with a crop guide for the flyer's hero picture, a scrub slider, frame/ camera/
+  truck controls, `Use this photo` and `Skip photo`. The chosen frame is rendered without HUD or overlays, cropped to
+  203:112, resized to 406 x 224 and encoded as a PNG data URL. The flyer's main picture and lineup cells draw the
+  replay photos (events and racers carry `photoImage`/`shotImage` to the server, whose poster PNG draws them too).
+- **Soft ghosts** (`GhostRaceParams::replay_text`): each finished Mudroom run also keeps its replay text; `RACE AGAIN`
+  races the previous run as a see-through ghost, and events with a recorded presenter replay race that ghost (soft,
+  pass-through) through the existing ghost pipeline. Hard (bumping) ghosts are left for later.
 
 ### Display
 

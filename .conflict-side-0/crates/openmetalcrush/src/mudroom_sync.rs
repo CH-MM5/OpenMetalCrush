@@ -35,7 +35,7 @@ pub struct MudroomSync {
 fn agent() -> ureq::Agent {
     ureq::Agent::config_builder()
         .timeout_connect(Some(Duration::from_secs(3)))
-        .timeout_global(Some(Duration::from_secs(7)))
+        .timeout_global(Some(Duration::from_secs(20)))
         .user_agent(format!("{}/{}", crate::product::NAME, crate::product::VERSION))
         .build()
         .into()
@@ -68,7 +68,7 @@ fn call_json(agent: &ureq::Agent, method: &str, url: &str, body: Option<&Value>,
     let text = resp
         .body_mut()
         .with_config()
-        .limit(2 * 1024 * 1024)
+        .limit(32 * 1024 * 1024)
         .read_to_string()
         .map_err(|e| e.to_string())?;
     serde_json::from_str(&text).map_err(|e| format!("bad server answer: {e}"))

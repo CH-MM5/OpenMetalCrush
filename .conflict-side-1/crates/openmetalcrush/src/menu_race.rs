@@ -409,7 +409,7 @@ pub fn build_with(
     let sit_text = vfs.read(&sit).ok().flatten().map(|b| openphotex::text::decode_latin1(&b));
     let tile_overlap = build.render.tile_overlap;
     let mode = extension.map(|e| (e, ext_race.map(|x| x.dress)));
-    // The recorded trucks of the ghosts (Hall of Fame recordings and other recorded runs) and the model each is drawn with.
+    // The recorded trucks of the ghosts (Hall of Fame or Mudroom events) and the model each is drawn with.
     let ghost_models: Vec<(String, usize)> = req
         .ghost
         .as_ref()

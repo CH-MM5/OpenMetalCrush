@@ -33,6 +33,10 @@ pub trait Art {
     fn ui_text(&mut self, name: &str) -> Option<String>;
     /// Any text file in the archives (a track's description).
     fn text_file(&mut self, path: &str) -> Option<String>;
+    /// A PNG data URL (a poster photo captured from a race replay) as a drawable image.
+    fn decode_photo(&mut self, _data_url: &str) -> Option<Image> {
+        None
+    }
 }
 
 /// The player's data the app keeps in its config folder; `dirty` says what to write back.

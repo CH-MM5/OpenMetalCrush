@@ -33,6 +33,8 @@ ureq.workspace = true
 sha2.workspace = true
 getrandom.workspace = true
 zune-jpeg.workspace = true
+png = "0.18.1"
+base64 = "0.22"
 egui = { workspace = true }
 egui-winit = { version = "0.37.0", default-features = false, features = ["clipboard"] }
 ab_glyph.workspace = true

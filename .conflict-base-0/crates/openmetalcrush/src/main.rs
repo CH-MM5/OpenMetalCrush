@@ -30,6 +30,7 @@ mod kpodman_lite;
 mod panels;
 mod party_layout;
 mod pause_menu;
+mod photo;
 mod pod_downloads;
 mod product;
 mod race_audio;

@@ -49,6 +49,10 @@ pub enum ReplayAction {
     Hide,
     /// Close (Esc).
     Close,
+    /// Photo replay: use the current frame as the poster photo.
+    UsePhoto,
+    /// Photo replay: skip the photo.
+    SkipPhoto,
 }
 
 /// What the bar shows this frame.
@@ -286,6 +290,93 @@ pub fn show(ctx: &egui::Context, strings: &Strings, s: &BarState) -> BarOut {
     out
 }
 
+/// The photo replay's bar: choose a frame of the race replay as the Mudroom poster photo. It draws the crop guide
+/// (what the flyer's hero picture will show) over the scene and the slider, time, truck and camera controls, then
+/// Use this photo and Skip.
+pub fn show_photo(ctx: &egui::Context, strings: &Strings, s: &BarState) -> BarOut {
+    let mut out = BarOut::default();
+    let screen = ctx.content_rect();
+    let tr = |tag: &str| strings.tr(tag);
+    // Crop guide: the largest centered rectangle with the hero picture's aspect (203:112), the rest dimmed.
+    let aspect = 203.0 / 112.0;
+    let (cw, ch) = if screen.width() / screen.height() > aspect { (screen.height() * aspect, screen.height()) } else { (screen.width(), screen.width() / aspect) };
+    let crop = egui::Rect::from_center_size(screen.center(), Vec2::new(cw, ch));
+    let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Background, Id::new("omc-photo-guide")));
+    let dim = Color32::from_black_alpha(165);
+    painter.rect_filled(egui::Rect::from_min_max(screen.left_top(), egui::pos2(screen.right(), crop.top())), 0.0, dim);
+    painter.rect_filled(egui::Rect::from_min_max(egui::pos2(screen.left(), crop.bottom()), screen.right_bottom()), 0.0, dim);
+    painter.rect_filled(egui::Rect::from_min_max(egui::pos2(screen.left(), crop.top()), egui::pos2(crop.left(), crop.bottom())), 0.0, dim);
+    painter.rect_filled(egui::Rect::from_min_max(egui::pos2(crop.right(), crop.top()), egui::pos2(screen.right(), crop.bottom())), 0.0, dim);
+    let edge = 2.0;
+    painter.rect_filled(egui::Rect::from_min_max(crop.left_top(), egui::pos2(crop.right(), crop.top() + edge)), 0.0, ACCENT);
+    painter.rect_filled(egui::Rect::from_min_max(egui::pos2(crop.left(), crop.bottom() - edge), crop.right_bottom()), 0.0, ACCENT);
+    painter.rect_filled(egui::Rect::from_min_max(crop.left_top(), egui::pos2(crop.left() + edge, crop.bottom())), 0.0, ACCENT);
+    painter.rect_filled(egui::Rect::from_min_max(egui::pos2(crop.right() - edge, crop.top()), crop.right_bottom()), 0.0, ACCENT);
+    painter.text(egui::pos2(crop.left() + 8.0, crop.top() + 6.0), Align2::LEFT_TOP, tr("Poster picture"), egui::FontId::proportional(14.0), Color32::from_rgb(0xf2, 0xc1, 0x4e));
+    let r = egui::Area::new(Id::unique("omc-photo-bar")).anchor(Align2::LEFT_BOTTOM, Vec2::ZERO).order(egui::Order::Middle).show(ctx, |ui| {
+        egui::Frame::new().fill(BAR).inner_margin(egui::Margin::symmetric(12, 8)).show(ui, |ui| {
+            ui.set_width(screen.width() - 24.0);
+            ui.spacing_mut().item_spacing = Vec2::splat(8.0);
+            ui.spacing_mut().button_padding = Vec2::new(8.0, 4.0);
+            let v = ui.visuals_mut();
+            v.widgets.hovered.bg_stroke = Stroke::new(1.0, ACCENT);
+            v.widgets.inactive.bg_stroke = Stroke::new(1.0, PANEL_EDGE);
+            v.widgets.inactive.weak_bg_fill = PANEL;
+            v.widgets.hovered.weak_bg_fill = PANEL;
+            v.widgets.active.weak_bg_fill = PANEL;
+            v.override_text_color = Some(BAR_TEXT);
+            ui.horizontal_wrapped(|ui| {
+                let row = ui.ctx().fonts_mut(|f| f.row_height(&egui::FontId::proportional(SIZE)));
+                ui.add(egui::Label::new(RichText::new(tr("Choose a photo from your replay")).size(SIZE + 2.0).strong().color(ACCENT)));
+                let mut at = scrub_value(s.clock, s.duration);
+                ui.spacing_mut().slider_width = 320.0;
+                let slider = ui.add(egui::Slider::new(&mut at, 0.0..=1000.0).step_by(1.0).show_value(false)).on_hover_text(tr("Position"));
+                if slider.changed() {
+                    out.actions.push(ReplayAction::Seek(at));
+                }
+                let em = SIZE * 4.5;
+                ui.add_sized([em, row], egui::Label::new(RichText::new(omc_rules::race_setup::format_race_time(s.clock)).size(SIZE).strong()));
+                let shown = s.trucks.get(s.focus).cloned().unwrap_or_default();
+                egui::ComboBox::from_id_salt("omc-photo-truck").selected_text(RichText::new(shown).size(SIZE).strong()).show_ui(ui, |ui| {
+                    for (i, name) in s.trucks.iter().enumerate() {
+                        if ui.selectable_label(i == s.focus, name.as_str()).clicked() {
+                            out.actions.push(ReplayAction::Truck(i));
+                        }
+                    }
+                })
+                .response
+                .on_hover_text(tr("Truck"));
+                let view_name = CAMERA_MODES.iter().find(|m| m.id == s.view).map(|m| camera_display_name(m, strings)).unwrap_or_default();
+                egui::ComboBox::from_id_salt("omc-photo-camera").selected_text(RichText::new(view_name).size(SIZE).strong()).show_ui(ui, |ui| {
+                    for m in &CAMERA_MODES {
+                        if ui.selectable_label(m.id == s.view, camera_display_name(m, strings)).clicked() {
+                            out.actions.push(ReplayAction::Camera(m.id));
+                        }
+                    }
+                })
+                .response
+                .on_hover_text(tr("Camera"));
+                let use_btn = egui::Button::new(RichText::new(tr("Use this photo")).size(SIZE).strong().color(Color32::from_rgb(0x1a, 0x12, 0x06)))
+                    .fill(ACCENT)
+                    .stroke(Stroke::NONE)
+                    .corner_radius(CornerRadius::same(8));
+                if ui.add(use_btn).clicked() {
+                    out.actions.push(ReplayAction::UsePhoto);
+                }
+                let skip = egui::Button::new(RichText::new(tr("Skip photo")).size(SIZE).strong().color(TEXT))
+                    .fill(PANEL)
+                    .stroke(Stroke::new(1.0, PANEL_EDGE))
+                    .corner_radius(CornerRadius::same(8));
+                if ui.add(skip).on_hover_text(tr("Close")).clicked() {
+                    out.actions.push(ReplayAction::SkipPhoto);
+                }
+            });
+        });
+    });
+    out.height = r.response.rect.height();
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -346,6 +437,31 @@ mod tests {
         }
         tags.extend(["Position", "paused", "Truck", "Camera", "Free mouse look", "The mouse looks round on the outside cameras", "Replay saved", "Press H to show the controls", "<<1>> of <<2>>"]);
         for tag in tags {
+            let quoted = serde_json::to_string(tag).unwrap();
+            assert!(es.contains(&format!("\"tag\": {quoted}")), "{tag}");
+        }
+    }
+
+    #[test]
+    fn the_photo_bar_fits_and_offers_use_and_skip() {
+        let ctx = egui::Context::default();
+        let strings = Strings::default();
+        let s = BarState { playing: false, rate: 1.0, clock: 30.0, duration: 60.0, trucks: vec!["1. Me, Bigfoot".into()], view: 2, ..Default::default() };
+        for (w, h) in [(1280.0, 720.0), (640.0, 480.0)] {
+            let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(w, h));
+            let mut bar = BarOut::default();
+            for _ in 0..3 {
+                let input = egui::RawInput { screen_rect: Some(screen), ..Default::default() };
+                let mut out = ctx.run_pass(input, |ctx| bar = show_photo(ctx, &strings, &s));
+                out.textures_delta.clear();
+            }
+            let rect = ctx.memory(|m| m.area_rect(Id::unique("omc-photo-bar"))).expect("the photo bar");
+            assert!((rect.bottom() - h).abs() < 1.0 && rect.left().abs() < 1.0 && rect.width() <= w + 1.0, "{w}x{h}: {rect:?}");
+            assert!(bar.height > 20.0 && bar.height < h / 2.0, "{w}x{h}: {}", bar.height);
+            assert!(bar.actions.is_empty());
+        }
+        let es = include_str!("../../omc-rules/assets/lang/es.json");
+        for tag in ["Choose a photo from your replay", "Use this photo", "Skip photo", "Poster picture"] {
             let quoted = serde_json::to_string(tag).unwrap();
             assert!(es.contains(&format!("\"tag\": {quoted}")), "{tag}");
         }

@@ -177,8 +177,9 @@ pub struct Input {
     /// The primary button went down this frame.
     pub pressed: bool,
     pub down: bool,
-    /// Wheel lines, down positive.
+    /// Wheel lines, down positive; horizontal lines, right positive.
     pub wheel: f32,
+    pub wheel_x: f32,
     /// Characters typed.
     pub text: String,
     pub keys: Vec<Key>,
