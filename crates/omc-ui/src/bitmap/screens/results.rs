@@ -329,7 +329,7 @@ mod tests {
         let req = crate::bitmap::context::RaceRequest {
             track: "TPARK.SIT".into(), mode: "circuit".into(), laps: 1, difficulty: 1, opponents: Vec::new(), weather: Some(0),
             free_roam: false, truck: "BIGFOOT.TRK".into(), setup: None, demo: false, spectator: false, tournament: false,
-            ai_speed: None, drag: None, net: None, game_mode: String::new(), ghost: None,
+            ai_speed: None, drag: None, net: None, game_mode: String::new(), ghost: None, conditions: None,
         };
         h.results = Some(RaceResults {
             request: req,
@@ -365,7 +365,7 @@ mod tests {
         let req = crate::bitmap::context::RaceRequest {
             track: "TPARK.SIT".into(), mode: "circuit".into(), laps: 1, difficulty: 1, opponents: Vec::new(), weather: Some(0),
             free_roam: false, truck: "BIGFOOT.TRK".into(), setup: None, demo: false, spectator: false, tournament: false,
-            ai_speed: None, drag: None, net: None, game_mode: String::new(), ghost: None,
+            ai_speed: None, drag: None, net: None, game_mode: String::new(), ghost: None, conditions: None,
         };
         let results = RaceResults {
             request: req,
@@ -399,7 +399,7 @@ mod tests {
         let req = crate::bitmap::context::RaceRequest {
             track: "TPARK.SIT".into(), mode: "circuit".into(), laps: 1, difficulty: 1, opponents: Vec::new(), weather: Some(0),
             free_roam: false, truck: "BIGFOOT.TRK".into(), setup: None, demo: false, spectator: false, tournament: false,
-            ai_speed: None, drag: None, net: None, game_mode: String::new(), ghost: None,
+            ai_speed: None, drag: None, net: None, game_mode: String::new(), ghost: None, conditions: None,
         };
         let results = RaceResults {
             request: req,

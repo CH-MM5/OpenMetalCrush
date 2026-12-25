@@ -242,6 +242,13 @@
   photos; the game also renders the complete 456 x 620 poster PNG (with those photos) and uploads it as
   `posterImage`. The server stores and serves those bytes blindly, with a static placeholder fallback, and never draws
   posters from metadata (`photoImage`/`shotImage` remain on events/racers).
+- **Event rule snapshots** (`RaceConditions`, `host_rules`): creating/editing a new Mudroom event captures the host's
+  shared physics and race rules into an opaque flat `conditions` map on the draft and event (every key
+  `host_rules::is_shared_race_rule` marks shared, plus resolved physics, actual difficulty and start place). Both
+  event attempts and draft runs race with that snapshot applied over the local settings, and their ghost replays keep
+  the conditions block. The server stores/returns `conditions` as an opaque map with generic key/primitive validation
+  (unknown/future rule names survive), so a new shared rule added to settings/host-rules works automatically without
+  Mudroom or server changes; older events without `conditions` keep the old per-player local settings.
 - **Soft ghosts** (`GhostRaceParams::replay_text`): each finished Mudroom run also keeps its replay text; `RACE AGAIN`
   races the previous run as a see-through ghost, and events with a recorded presenter replay race that ghost (soft,
   pass-through) through the existing ghost pipeline. Hard (bumping) ghosts are left for later.

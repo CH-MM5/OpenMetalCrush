@@ -58,6 +58,11 @@ impl RaceConditions {
         &self.rules
     }
 
+    /// No rules recorded (an old event/replay without a conditions block).
+    pub fn is_empty(&self) -> bool {
+        self.rules.is_empty()
+    }
+
     /// The resolved physics model stored for the race.
     pub fn physics(&self) -> Option<Physics> {
         self.rules.get("physics").and_then(Value::as_str).and_then(Physics::parse)
@@ -203,6 +208,20 @@ mod tests {
         assert_eq!(back.loose_wheels_repair_s, 12);
         assert_eq!(back.cpr_skill, CprSkill::Professional);
         assert!(back.cp4_substeps_offline && back.cp4_low_speed_neutral);
+    }
+
+    #[test]
+    fn unknown_future_rules_stay_in_the_map_and_are_ignored_when_older_clients_apply_it() {
+        let c: RaceConditions = serde_json::from_value(serde_json::json!({
+            "physics": "cp4", "difficulty": 2, "futureRule": true, "futureMode": "x"
+        }))
+        .unwrap();
+        assert_eq!(c.physics(), Some(Physics::Cp4));
+        assert_eq!(c.rules().get("futureRule"), Some(&serde_json::json!(true)));
+        let mut s = Settings::default();
+        c.apply_to_settings(&mut s);
+        assert_eq!(s.physics, Physics::Cp4);
+        assert_eq!(s.difficulty, 2);
     }
 
     #[test]

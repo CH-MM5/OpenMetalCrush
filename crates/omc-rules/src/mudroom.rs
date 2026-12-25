@@ -4,6 +4,7 @@
 //! the event wall's events, the draft being built in the editor, the two creation flows of `FLOWS.md` and the
 //! attempt/posting rules. No IO: the screens and the app own the drawing and the network.
 
+use crate::race_conditions::RaceConditions;
 use serde::{Deserialize, Serialize};
 
 pub const TITLE: &str = "MUDROOM EVENTS";
@@ -238,6 +239,9 @@ pub struct MudroomEvent {
     pub host_id: String,
     pub host_name: String,
     pub rules: MudroomRules,
+    /// Shared physics and race-rule snapshot the event is raced under (flat map, so new shared rules ride along).
+    #[serde(default)]
+    pub conditions: RaceConditions,
     /// The presenter's main photo (the hero shot).
     pub photo: MudroomShot,
     /// Presenter first (`racers[0]`), then the lineup in joining order.
@@ -486,6 +490,7 @@ pub fn fixtures(player_name: &str, player_id: &str) -> Vec<MudroomEvent> {
         host_id: host.0.into(),
         host_name: host.1.into(),
         rules: r,
+        conditions: RaceConditions::default(),
         photo,
         racers,
         created_ms,
@@ -600,6 +605,9 @@ pub struct MudroomDraft {
     pub track_file: Option<String>,
     pub ghost: String,
     pub condition: String,
+    /// Shared physics and race-rule snapshot captured from the host's settings for this event.
+    #[serde(default)]
+    pub conditions: RaceConditions,
     /// The slot the player took on the flyer (`SLOT 4 OF 8`).
     #[serde(default = "default_slot")]
     pub slot: u8,
@@ -644,6 +652,7 @@ impl Default for MudroomDraft {
             track_file: None,
             ghost: "soft".into(),
             condition: CONDITIONS[0].into(),
+            conditions: RaceConditions::default(),
             slot: 4,
             time_ms: None,
             wheels_lost: 0,
@@ -988,6 +997,7 @@ impl MudroomData {
         d.track_file = e.rules.track_file.clone();
         d.ghost = e.rules.ghost.clone();
         d.condition = e.rules.condition.clone();
+        d.conditions = e.conditions.clone();
         d.time_ms = Some(me.as_ref().map_or(e.best_ms(), |r| r.best_ms));
         d.wheels_lost = me.as_ref().map_or(e.wheels_lost(), |r| r.wheels_lost);
         d.runs = me.as_ref().map_or(0, |r| r.attempts).max(1);
@@ -1057,6 +1067,7 @@ impl MudroomData {
                     host_id: old.host_id,
                     host_name: player_name.trim().to_string(),
                     rules,
+                    conditions: if self.draft.conditions.is_empty() { old.conditions.clone() } else { self.draft.conditions.clone() },
                     photo: self.draft.shot(),
                     racers,
                     created_ms: old.created_ms,
@@ -1083,6 +1094,7 @@ impl MudroomData {
             host_id: self.player_id.clone(),
             host_name: player_name.trim().to_string(),
             rules,
+            conditions: self.draft.conditions.clone(),
             photo: self.draft.shot(),
             racers: vec![me],
             created_ms: now_ms,
@@ -1709,6 +1721,45 @@ mod tests {
         assert_eq!(e2e.draft.time_ms, draft_before.time_ms);
         assert_eq!(e2e.draft.title, draft_before.title);
         assert_eq!(e2e.draft.photo_image, draft_before.photo_image);
+    }
+
+    #[test]
+    fn events_keep_shared_rule_snapshots_through_save_edit_and_copy() {
+        use crate::race_conditions::RaceConditions;
+        use crate::settings::{Physics, Settings};
+        let settings = Settings { physics: Physics::Cp4, difficulty: 2, loose_wheels: true, ..Default::default() };
+        let conditions = RaceConditions::from_settings(&settings, Physics::Cp4, 2, None);
+        let mut data = MudroomData::default();
+        data.player_id = "me".into();
+        data.ensure_seeded("Sam");
+        data.new_draft();
+        data.draft.title = "RULES SNAPSHOT".into();
+        data.draft.conditions = conditions.clone();
+        data.finish_draft_run(99_000, 0);
+        let id = data.save_draft("Sam", 5_000).expect("timed draft saves");
+        let ev = data.event(&id).unwrap().clone();
+        assert_eq!(ev.conditions, conditions);
+        assert_eq!(ev.conditions.physics(), Some(Physics::Cp4));
+        assert_eq!(ev.conditions.difficulty(), Some(2));
+        assert_eq!(ev.conditions.rules().get("looseWheels"), Some(&serde_json::json!(true)));
+        // Editing with an empty draft snapshot keeps the event's original conditions.
+        data.new_draft();
+        data.draft.title = "RULES EDITED".into();
+        data.draft.time_ms = Some(98_000);
+        data.draft.edit_id = Some(id.clone());
+        data.save_draft("Sam", 6_000);
+        assert_eq!(data.event(&id).unwrap().conditions, conditions);
+        // Copying restores the snapshot into the draft.
+        let mut copy = MudroomData::default();
+        copy.player_id = "me".into();
+        copy.events = data.events.clone();
+        assert!(copy.copy_event(&id));
+        assert_eq!(copy.draft.conditions, conditions);
+        // An older event JSON without conditions still reads (empty snapshot).
+        let mut json = serde_json::to_value(&ev).unwrap();
+        json.as_object_mut().unwrap().remove("conditions");
+        let old: MudroomEvent = serde_json::from_value(json).unwrap();
+        assert!(old.conditions.is_empty());
     }
 
     #[test]

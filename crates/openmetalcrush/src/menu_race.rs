@@ -527,6 +527,7 @@ mod tests {
             net: None,
             game_mode: String::new(),
             ghost: None,
+            conditions: None,
         };
         let mut s = 7u64;
         let mut random = move || {

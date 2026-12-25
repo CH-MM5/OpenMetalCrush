@@ -72,6 +72,7 @@ pub fn run_pass(ctx: &mut MenuContext, lane: usize) {
         net: None,
         game_mode: String::new(),
         ghost: None,
+        conditions: None,
     }));
 }
 

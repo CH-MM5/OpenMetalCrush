@@ -697,6 +697,7 @@ impl Game {
             net: None,
             game_mode: String::new(),
             ghost: None,
+            conditions: None,
         };
         eprintln!("MUDROOM_E2E:start:{}:{}", track.file, track.race_type);
         self.start_loading(req);
@@ -1313,6 +1314,7 @@ impl Game {
                     "truckFile": mud.draft.ghost_truck,
                     "attemptLog": mud.draft.attempt_log,
                     "editId": mud.draft.edit_id,
+                    "conditions": mud.draft.conditions,
                 });
                 mud.request_post = false;
                 mud.status = "POSTING…".into();
@@ -1788,6 +1790,10 @@ impl Game {
         // conditions (physics, rescue rules, difficulty, start position: `RaceConditions`).
         let mut settings = omc_rules::host_rules::with_host_rules(&panels.settings, req.net.as_ref().and_then(|n| n.rules.as_ref()));
         if let Some(c) = req.ghost.as_ref().and_then(|g| g.conditions.as_ref()) {
+            c.apply_to_settings(&mut settings);
+        }
+        // Shared event rules (Mudroom events, OMC only) go over the player's own settings for this race only.
+        if let Some(c) = req.conditions.as_ref() {
             c.apply_to_settings(&mut settings);
         }
         let name = data.profiles.current_driver().name.clone();
@@ -2493,6 +2499,7 @@ impl Game {
             net: None,
             game_mode,
             ghost: Some(GhostRaceParams { replay_id: id.to_string(), truck: ghost_truck, conditions, replay_text: None, extra: Vec::new() }),
+            conditions: None,
         };
         // A ghost race starts outside the normal Races flow: leave Hall off the stack beneath the Winner's Circle, or
         // its Hall of Fame link / Continue would walk back into a second Hall instead of the normal race screens.
@@ -2540,6 +2547,7 @@ impl Game {
                     net: None,
                     game_mode: String::new(),
                     ghost: None,
+                    conditions: None,
                 });
                 let built = Built { entrants: Vec::new(), player_slot: None, sit_text: None, laps: 1, tile_overlap: true, grid: Vec::new(), net: Vec::new(), mode: None, mutators: Vec::new(), ghost_models: Vec::new() };
                 self.start_race_now(race, times, built, request);

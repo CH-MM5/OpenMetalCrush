@@ -144,6 +144,7 @@ impl TournamentScreen {
             net: None,
             game_mode: String::new(),
             ghost: None,
+            conditions: None,
         }));
         Ok(false)
     }

@@ -195,6 +195,8 @@ pub struct RaceRequest {
     pub game_mode: String,
     /// A Hall of Fame recording to race against as a ghost (OMC only).
     pub ghost: Option<GhostRaceParams>,
+    /// Shared race rules snapshot to apply to this race's settings (a Mudroom event; OMC only).
+    pub conditions: Option<omc_rules::race_conditions::RaceConditions>,
 }
 
 /// A network race's part of the race's params (`params.net`): the session's entrants and seating, the host, how remote

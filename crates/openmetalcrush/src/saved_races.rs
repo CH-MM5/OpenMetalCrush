@@ -89,6 +89,7 @@ pub fn load(bytes: &[u8], catalog: &omc_rules::catalog::Catalog) -> Result<(omc_
         net: None,
         game_mode: String::new(),
         ghost: None,
+        conditions: None,
     };
     Ok((req, (race.saved, race.damage)))
 }

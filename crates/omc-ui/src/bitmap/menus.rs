@@ -310,6 +310,7 @@ impl Menus {
                     net: None,
                     game_mode: game_mode.clone(),
                     ghost: None,
+                    conditions: None,
                 };
                 self.confirm = Some((SPECTATOR_WARNING.into(), req));
                 return;
@@ -335,6 +336,7 @@ impl Menus {
             net: None,
             game_mode,
             ghost: None,
+            conditions: None,
         }));
     }
 
@@ -364,6 +366,7 @@ impl Menus {
             net: None,
             game_mode: String::new(),
             ghost: None,
+            conditions: None,
         }));
     }
 }
@@ -416,7 +419,7 @@ mod tests {
             request: RaceRequest {
                 track: "TPARK.SIT".into(), mode: "circuit".into(), laps: 1, difficulty: 1, opponents: Vec::new(), weather: Some(0),
                 free_roam: false, truck: "BIGFOOT.TRK".into(), setup: None, demo: false, spectator: false, tournament: false,
-                ai_speed: None, drag: None, net: None, game_mode: String::new(), ghost: None,
+                ai_speed: None, drag: None, net: None, game_mode: String::new(), ghost: None, conditions: None,
             },
             rows: Vec::new(),
             replay: false,

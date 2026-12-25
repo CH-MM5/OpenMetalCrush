@@ -943,11 +943,12 @@ impl Mudroom {
                 extra,
             }
         });
+        let conditions = ev.conditions.clone();
         let req = RaceRequest {
             track: track.file.clone(),
             mode: if track.race_type.is_empty() { "circuit".into() } else { track.race_type.clone() },
             laps: rules.laps as u32,
-            difficulty: 1,
+            difficulty: conditions.difficulty().unwrap_or(1),
             opponents: Vec::new(),
             weather: Some(weather_index(&rules.condition)),
             free_roam: false,
@@ -961,6 +962,7 @@ impl Mudroom {
             net: None,
             game_mode: String::new(),
             ghost,
+            conditions: Some(conditions),
         };
         // The mode must be one the race loader supports (a track with a rally script races as rally).
         let req = if req.mode == "freeroam" { RaceRequest { mode: "circuit".into(), ..req } } else { req };
@@ -1004,11 +1006,12 @@ impl Mudroom {
                 replay_text: Some(text.clone()),
                 extra: Vec::new(),
             });
+        let conditions = ctx.data.mudroom.draft.conditions.clone();
         let req = RaceRequest {
             track: track.file.clone(),
             mode: if track.race_type.is_empty() || track.race_type == "freeroam" { "circuit".into() } else { track.race_type.clone() },
             laps: rules.laps as u32,
-            difficulty: 1,
+            difficulty: conditions.difficulty().unwrap_or(1),
             opponents: Vec::new(),
             weather: Some(weather_index(&rules.condition)),
             free_roam: false,
@@ -1022,6 +1025,7 @@ impl Mudroom {
             net: None,
             game_mode: String::new(),
             ghost,
+            conditions: Some(conditions),
         };
         let _ = name;
         let mud = &mut ctx.data.mudroom;
@@ -1306,14 +1310,21 @@ fn races_setup(ctx: &MenuContext) -> (String, String, u8, String) {
     (name.to_uppercase(), file, laps.clamp(1, LAP_OPTS as u32) as u8, cond.to_string())
 }
 
-/// Syncs a no-time draft's track, laps and weather from the Races screen (they are never edited on the Mudroom page).
+/// Syncs a no-time draft's track, laps and weather from the Races screen (they are never edited on the Mudroom page),
+/// and captures the host's shared physics/race rules into the event snapshot (all keys `host_rules` marks shared, so
+/// future shared rules join it automatically).
 fn sync_draft_to_races(ctx: &mut MenuContext) {
     let (track, file, laps, condition) = races_setup(ctx);
+    let settings = ctx.data.settings.clone();
+    let game = ctx.catalog.track(&file).map(|t| t.game.clone());
+    let physics = omc_rules::settings::resolve_physics(settings.physics, ctx.player_truck().as_deref(), game.as_deref());
+    let conditions = omc_rules::race_conditions::RaceConditions::from_settings(&settings, physics, settings.difficulty as u32, None);
     let d = &mut ctx.data.mudroom.draft;
     d.track = track;
     d.track_file = Some(file);
     d.laps = laps;
     d.condition = condition;
+    d.conditions = conditions;
 }
 
 /// The track file a Mudroom event races on: its carried file first, then the stock name map, then a catalogue match.
@@ -1467,6 +1478,38 @@ mod tests {
         server.local = false;
         h.data.mudroom.merge_wall(vec![server]);
         assert_eq!(h.data.mudroom.events.first().map(|e| e.id.as_str()), Some("e-server"));
+    }
+
+    #[test]
+    fn new_events_snapshot_shared_rules_and_race_with_them() {
+        let mut h = Harness::new();
+        h.catalog.tracks.push(omc_rules::catalog::CatalogTrack { file: "TPARK.SIT".into(), name: "Farm Road 129".into(), race_type: "circuit".into(), ..Default::default() });
+        h.catalog.trucks.push(omc_rules::catalog::CatalogTruck { file: "BIGFOOT.TRK".into(), name: "Bigfoot".into(), ..Default::default() });
+        let net = NetView::default();
+        h.data.settings.physics = omc_rules::settings::Physics::Cp4;
+        h.data.settings.difficulty = 2;
+        h.data.settings.loose_wheels = true;
+        let (mut s, _) = h.with(&net, |ctx| {
+            ctx.data.mudroom.open = MudroomOpen::Make;
+            Mudroom::new(ctx)
+        });
+        let _ = h.frame(&mut s, &net, None, "", vec![]);
+        let cond = &h.data.mudroom.draft.conditions;
+        assert_eq!(cond.physics(), Some(omc_rules::settings::Physics::Cp4));
+        assert_eq!(cond.difficulty(), Some(2));
+        assert_eq!(cond.rules().get("looseWheels"), Some(&serde_json::json!(true)));
+        // SET A TIME starts the race under the event's snapshot and difficulty.
+        let (_, actions) = h.frame(&mut s, &net, Some([143.0, 251.0]), "", vec![]);
+        let req = actions
+            .iter()
+            .find_map(|a| match a {
+                MenuAction::StartRace(req) => Some(req),
+                _ => None,
+            })
+            .expect("SET A TIME starts a race");
+        assert_eq!(req.difficulty, 2);
+        assert_eq!(req.conditions.as_ref().and_then(|c| c.physics()), Some(omc_rules::settings::Physics::Cp4));
+        assert_eq!(req.conditions.as_ref().and_then(|c| c.rules().get("looseWheels")), Some(&serde_json::json!(true)));
     }
 
     #[test]
