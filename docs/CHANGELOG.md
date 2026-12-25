@@ -265,9 +265,12 @@
   an image-first tile wall (no "THE LINEUP" heading): every racer picture, including the 4th-row slots, is a full
   thumbnail with a small paper name/split caption, and empty slots are inviting photo cards with a plus medallion.
   The zoomed event page, editor and posted page are one **big poster page**: the sheet fills the stage height on the
-  left (`8..472`) with the edit/detail panel on the right and only a lone **Continue** button (no main-menu bar); the
-  main wall flyers are the only smaller poster view. `tools/mudroom-poster-parity.py` captures the bitmap big poster
-  and the in-renderer poster from the same event JSON and diffs the poster crop to keep the two views in step. A timed
+  left (`8..472`) with a compact controls-only panel on the right (no repeated title, host, time, rules, trucks-in
+  or lineup), no dimming over the art, and only a lone **Continue** button (no second Back button, no main-menu
+  bar); the main wall flyers are the only smaller poster view. Classic menu bars, including Continue and the other
+  Mudroom-page keys, now all draw on the bundled high-resolution blank sheets with crisp labels rather than the
+  old low-resolution UI.POD button bitmaps. `tools/mudroom-poster-parity.py` captures the bitmap big poster and the
+  in-renderer poster from the same event JSON and diffs the poster crop to keep the two views in step. A timed
   draft (set by racing) auto-saves to the wall and server by default: there is no **Post Event** button, racing is
   the host's primary action (`SET A TIME`, then `RACE AGAIN`), later edits/photo choices update the same saved event
   (keeping its lineup), and leaving the editor auto-saves. The classic Main bar uses the high-resolution

@@ -219,11 +219,12 @@ pub fn frame(ui: &mut Ui, ctx: &mut MenuContext, spec: &FrameSpec) -> FrameOut {
         }
     }
     let mut action = None;
-    // The classic Main bar (Mudroom included) uses the generic blank keys with crisp drawn labels, all on one line at
-    // the same place. Other classic backdrops have their old four-key bar baked in: cover it before drawing the bar.
-    let blank_main = art && spec.bar == Bar::Main;
-    if art && spec.bar == Bar::Main {
-        ui.fill([0.0, 406.0, 640.0, 48.0], [8, 12, 16, 255]);
+    // Every classic bar (Mudroom included) uses the bundled high-resolution blank keys with crisp drawn labels,
+    // never the low-resolution UI.POD button bitmaps. The classic backdrops have their old bar baked in: cover it
+    // before drawing the blank buttons. (The Start screen's own ignition buttons keep their special layout.)
+    let blank_bar = art && matches!(spec.bar, Bar::Main | Bar::Net | Bar::Hall | Bar::About | Bar::Tournament | Bar::Results | Bar::Back);
+    if blank_bar {
+        ui.fill([0.0, 398.0, 640.0, 56.0], [8, 12, 16, 255]);
     }
     for (button, label, act, modern_only) in bar_buttons(spec.bar) {
         if art && *modern_only {
@@ -234,9 +235,9 @@ pub fn frame(ui: &mut Ui, ctx: &mut MenuContext, spec: &FrameSpec) -> FrameOut {
         let ignition = match *button {
             "startWeb" => Some(62.0), "startDemo" => Some(214.0), "startManual" => Some(382.0), _ => None,
         };
-        let sheet = if blank_main {
+        let sheet = if blank_bar {
             match *button {
-                "go" => Some("GOVALBTN"),
+                "go" | "continue" | "aboutContinue" | "again" | "back" => Some("GOVALBTN"),
                 "mudroom" => Some("GNAVBTN"),
                 _ => Some("GCLASBTN"),
             }.and_then(|name| ctx.art.ui_image(name))
@@ -249,7 +250,7 @@ pub fn frame(ui: &mut Ui, ctx: &mut MenuContext, spec: &FrameSpec) -> FrameOut {
                 _ => None,
             }.and_then(|name| ctx.art.ui_image(name)).or_else(|| (*button == "hall").then(|| ctx.art.ui_image("HALLBTN")).flatten())
         } else { None };
-        let style = if blank_main {
+        let style = if blank_bar {
             ButtonStyle::ClassicBlank { go: *button == "go" }
         } else if art && matches!(*button, "go" | "startDriver" | "hall") {
             ButtonStyle::AnimatedGo
@@ -269,7 +270,7 @@ pub fn frame(ui: &mut Ui, ctx: &mut MenuContext, spec: &FrameSpec) -> FrameOut {
         let mut rect = button_rect(button);
         if let Some(x) = ignition.filter(|_| art) {
             rect = [x, 405.0, 50.0, 50.0];
-        } else if sheet.is_some() && !blank_main {
+        } else if sheet.is_some() && !blank_bar {
             let x = match *button { "driver" | "hall" => 17.0, "garage" => 255.0, "aboutContinue" => 449.0, _ => rect[0] };
             rect = [x, if *button == "aboutContinue" { 404.0 } else { 410.0 }, 115.0, 40.0];
             // Bilinear filtering spreads the bright baked bevel half a texel into the black gutter.

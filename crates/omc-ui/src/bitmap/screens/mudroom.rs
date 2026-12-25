@@ -36,7 +36,6 @@ const BIG_SCALE: f32 = BIG_POSTER_SCALE;
 const PANEL_X: f32 = 360.0;
 const PANEL_Y: f32 = 8.0;
 const PANEL_W: f32 = 270.0;
-const PANEL_H: f32 = 392.0;
 
 #[derive(Debug, Clone, PartialEq)]
 enum View {
@@ -727,7 +726,6 @@ impl Mudroom {
             self.set_view(ctx, View::Wall);
             return Nav::Stay;
         }
-        ui.fill([0.0, 0.0, 640.0, 432.0], [6, 10, 8, 168]);
         // The event is looked up at the start; actions modify data after drawing.
         let Some(ev) = ctx.data.mudroom.event(id).cloned() else {
             self.set_view(ctx, View::Wall);
@@ -735,41 +733,18 @@ impl Mudroom {
         };
         let name = player_name(ctx);
         let pid = ctx.data.mudroom.player_id.clone();
-        let mine = ctx.data.mudroom.events.iter().find(|e| e.id == id).map_or(false, |e| e.is_mine(&pid));
         let sheet = Sheet::from_event(&ev);
         draw_sheet(ui, ctx, &sheet, BIG_X, BIG_Y, BIG_SCALE, false, false);
-        // Side panel (below the top-right corner controls).
-        let (px, py, pw, ph) = (PANEL_X, PANEL_Y, PANEL_W, PANEL_H);
-        let panel = [px, py, pw, ph];
-        ui.round_box(panel, 6.0, 1.0, [18, 22, 26, 244], [12, 15, 18, 244], [120, 132, 140, 200], None);
-        let mut toast_msg = None;
-        // Header.
-        let title = ev.title.clone();
-        let tpx = fit_font(ui, &title, pw - 20.0, 15, 8, true);
-        ui.text_clipped(FontKind::ArialPx(tpx, true), px + 10.0, py + 10.0, &title, [255, 236, 180, 255], None);
-        ui.text_clipped(FontKind::ArialPx(9, true), px + 10.0, py + 28.0, &format!("Hosted by {}.", ev.host_name), [232, 228, 216, 255], None);
-        // Trucks-in plate (paper and ink).
-        let plate = [px + 10.0, py + 44.0, pw - 20.0, 22.0];
-        ui.fill(plate, [232, 222, 200, 255]);
-        ui.frame_rect(plate, [90, 76, 58, 255]);
-        ui.text_in(FontKind::ArialPx(10, true), plate, &ev.trucks_in(), INK, Align::Centre);
-        // Best time line.
-        ui.text_clipped(FontKind::ArialPx(8, true), px + 10.0, py + 72.0, "TIME TO BEAT", [200, 196, 184, 255], None);
-        ui.text_clipped(FontKind::ArialPx(14, true), px + 10.0, py + 82.0, &fmt_time(ev.best_ms()), [244, 112, 78, 255], None);
-        let settings = ev.rules.settings_line();
-        let spx = fit_font(ui, &settings, pw - 20.0, 8, 5, true);
-        ui.text_clipped(FontKind::ArialPx(spx, true), px + 10.0, py + 100.0, &settings, [232, 228, 216, 255], None);
-        let mut y = py + 118.0;
-        // ← Wall: a full-width way back.
-        if ui.button("mudroom.back", [px + 10.0, y, pw - 20.0, 28.0], "← BACK TO THE WALL", ButtonStyle::Normal, true) {
-            self.set_view(ctx, View::Wall);
-        }
-        y += 36.0;
+        // Side panel: only the event's controls. The poster already carries the title, host, rules, best time
+        // and lineup, so the panel does not repeat any of it.
         let me = ev.racer(&pid);
         let joined = me.is_some();
-        // Anyone can try again, the presenter included, while a slot is theirs or the event has room.
         let can_race = joined || !ev.full();
         let ghosts = ctx.data.mudroom.event_ghosts(&ev.id, &pid);
+        let (px, py, pw, ph) = (PANEL_X, PANEL_Y, PANEL_W, if can_race { 122.0 } else { 84.0 });
+        ui.round_box([px, py, pw, ph], 6.0, 1.0, [18, 22, 26, 244], [12, 15, 18, 244], [120, 132, 140, 200], None);
+        let mut toast_msg = None;
+        let mut y = py + 10.0;
         let mut racing = false;
         if can_race {
             let attempts = me.map_or(0, |r| r.attempts);
@@ -782,47 +757,26 @@ impl Mudroom {
             } else {
                 format!("▶ RACE · ATTEMPT {} OF {}", attempts + 1, limit)
             };
-            if ui.button("mudroom.race", [px + 10.0, y, pw - 20.0, 34.0], &label, ButtonStyle::Primary, left) {
+            if ui.button("mudroom.race", [px + 10.0, y, pw - 20.0, 36.0], &label, ButtonStyle::Primary, left) {
                 match self.start_race(ctx, &ev, "event", &name) {
                     Ok(()) => {}
                     Err(m) => toast_msg = Some(m),
                 }
             }
             if !left {
-                ui.text_clipped(FontKind::ArialPx(8, true), px + 10.0, y + 38.0, "BEST LAP STAYS ON THE POSTER", [190, 186, 176, 255], None);
+                ui.text_clipped(FontKind::ArialPx(8, true), px + 10.0, y + 40.0, "BEST LAP STAYS ON THE POSTER", [190, 186, 176, 255], None);
             } else if !ghosts.is_empty() {
                 let msg = if ghosts.len() == 1 { "1 SOFT GHOST · PASS RIGHT THROUGH IT".to_string() } else { format!("{} SOFT GHOSTS · PASS RIGHT THROUGH THEM", ghosts.len()) };
-                ui.text_clipped(FontKind::ArialPx(7, true), px + 10.0, y + 37.0, &msg, [150, 200, 150, 255], None);
+                ui.text_clipped(FontKind::ArialPx(7, true), px + 10.0, y + 40.0, &msg, [150, 200, 150, 255], None);
             }
-            y += 50.0;
+            y += 52.0;
             racing = true;
-        }
-        if mine || can_race {
-            if ui.button("mudroom.share", [px + 10.0, y, pw - 20.0, 32.0], "↗ SHARE", if racing { ButtonStyle::Normal } else { ButtonStyle::Primary }, true) {
-                self.share(ctx, &ev.slug);
-            }
-            y += 40.0;
-        } else if !mine {
-            if ui.button("mudroom.share", [px + 10.0, y, pw - 20.0, 34.0], "↗ SHARE", ButtonStyle::Primary, true) {
-                self.share(ctx, &ev.slug);
-            }
-            y += 42.0;
-        }
-        if !can_race && !mine {
-            ui.text_clipped(FontKind::ArialPx(8, true), px + 10.0, y + 2.0, "EVENT FULL", [244, 112, 78, 255], None);
+        } else if !ev.is_mine(&pid) {
+            ui.text_clipped(FontKind::ArialPx(9, true), px + 10.0, y, "EVENT FULL", [244, 112, 78, 255], None);
             y += 18.0;
         }
-        // Lineup details in the panel: who is in (host + joiners).
-        let lineup_y = y.max(py + 236.0);
-        ui.text_clipped(FontKind::ArialPx(8, true), px + 10.0, lineup_y, "WHO'S IN", [200, 196, 184, 255], None);
-        let mut ly = lineup_y + 14.0;
-        for r in ev.racers.iter().skip(1).take(6) {
-            if ly > panel[1] + panel[3] - 14.0 {
-                break;
-            }
-            let line = format!("{}  {}", r.name, ev.split_text(r.best_ms));
-            ui.text_clipped(FontKind::ArialPx(8, true), px + 10.0, ly, &line, [232, 228, 216, 255], None);
-            ly += 12.0;
+        if ui.button("mudroom.share", [px + 10.0, y, pw - 20.0, 34.0], "↗ SHARE", if racing { ButtonStyle::Normal } else { ButtonStyle::Primary }, true) {
+            self.share(ctx, &ev.slug);
         }
         if let Some(m) = toast_msg {
             self.toast(m, ctx.now_ms);
@@ -954,13 +908,11 @@ impl Mudroom {
             self.set_view(ctx, View::Wall);
             return Nav::Stay;
         }
-        ui.fill([0.0, 0.0, 640.0, 432.0], [6, 10, 8, 168]);
         // A draft with no time yet takes its track, laps and weather from the Races screen's current setup.
         if !ctx.data.mudroom.draft.has_time() {
             sync_draft_to_races(ctx);
         }
         let name = player_name(ctx);
-        let server = ctx.data.mudroom.server.clone();
         // While the EVENT NAME box is still focused, the flyer follows the text being typed, not only the value
         // committed when the field loses focus.
         let typed_title = ui.editing_text("mudroom.title").map(draft_title);
@@ -995,14 +947,13 @@ impl Mudroom {
             racers,
         };
         draw_sheet(ui, ctx, &preview, BIG_X, BIG_Y, BIG_SCALE, false, true);
-        let (px, py, pw, ph) = (PANEL_X, PANEL_Y, PANEL_W, PANEL_H);
-        let panel = [px, py, pw, ph];
+        let (px, py, pw) = (PANEL_X, PANEL_Y, PANEL_W);
+        let panel = [px, py, pw, 188.0];
         ui.round_box(panel, 6.0, 1.0, [18, 22, 26, 228], [18, 22, 26, 228], [120, 132, 140, 200], None);
         // We need to draw controls and then mutate; collect flags instead.
         let mut do_shuffle = false;
         let mut do_race_again = false;
         let mut do_set_time = false;
-        let mut do_back = false;
         let mut draft_changed = false;
         let label_f = FontKind::ArialPx(8, true);
         let label_c = [200, 196, 184, 255];
@@ -1030,43 +981,32 @@ impl Mudroom {
         } else {
             ui.text_clipped(FontKind::ArialPx(8, true), px + 10.0, py + 38.0, "NO PHOTO YET · SET A TIME, THEN RACE", [150, 146, 136, 255], None);
         }
-        // Stat line.
-        let time_text = mud.draft.time_ms.map(fmt_time).unwrap_or_else(|| "—".into());
-        let wheels_text = if has_time { mud.draft.wheels_lost.to_string() } else { "—".into() };
-        let stat = format!("TIME  {time_text}    WHEELS LOST  {wheels_text}    TRACK  {}", mud.draft.track);
-        let stpx = fit_font(ui, &stat, pw - 20.0, 10, 6, true);
-        ui.text_clipped(FontKind::ArialPx(stpx, true), px + 10.0, py + 60.0, &stat, [255, 236, 180, 255], None);
+        // Controls only: the poster already shows the rules, time, track and lineup.
         // Row 1 selects: SLOTS, ATTEMPTS, GHOST (always editable).
         let slots_opts: Vec<String> = SLOT_OPTS.iter().map(|n| n.to_string()).collect();
         let mut slots_i = (mud.draft.slots.clamp(2, 8) - 2) as usize;
-        ui.text_clipped(label_f, px + 10.0, py + 88.0, "SLOTS", label_c, None);
-        if ui.select("mudroom.slots", [px + 46.0, py + 82.0, 42.0, 22.0], &slots_opts, &mut slots_i, true) {
+        ui.text_clipped(label_f, px + 10.0, py + 68.0, "SLOTS", label_c, None);
+        if ui.select("mudroom.slots", [px + 46.0, py + 62.0, 42.0, 22.0], &slots_opts, &mut slots_i, true) {
             mud.draft.slots = SLOT_OPTS[slots_i];
             draft_changed = true;
         }
         let attempts_opts: Vec<String> = vec!["1".into(), "2".into(), "3".into(), "∞".into()];
         let mut attempts_i = match mud.draft.attempts { 1 => 0, 2 => 1, 3 => 2, _ => 3 };
-        ui.text_clipped(label_f, px + 98.0, py + 88.0, "ATTEMPTS", label_c, None);
-        if ui.select("mudroom.attempts", [px + 154.0, py + 82.0, 42.0, 22.0], &attempts_opts, &mut attempts_i, true) {
+        ui.text_clipped(label_f, px + 98.0, py + 68.0, "ATTEMPTS", label_c, None);
+        if ui.select("mudroom.attempts", [px + 154.0, py + 62.0, 42.0, 22.0], &attempts_opts, &mut attempts_i, true) {
             mud.draft.attempts = match attempts_i { 0 => 1, 1 => 2, 2 => 3, _ => -1 };
             draft_changed = true;
         }
         let ghost_opts: Vec<String> = GHOSTS.iter().map(|g| g.to_uppercase()).collect();
         let mut ghost_i = if mud.draft.ghost == "hard" { 1 } else { 0 };
-        ui.text_clipped(label_f, px + 10.0, py + 116.0, "GHOST", label_c, None);
-        if ui.select("mudroom.ghost", [px + 54.0, py + 110.0, 56.0, 22.0], &ghost_opts, &mut ghost_i, true) {
+        ui.text_clipped(label_f, px + 10.0, py + 96.0, "GHOST", label_c, None);
+        if ui.select("mudroom.ghost", [px + 54.0, py + 90.0, 56.0, 22.0], &ghost_opts, &mut ghost_i, true) {
             mud.draft.ghost = if ghost_i == 1 { "hard".into() } else { "soft".into() };
             draft_changed = true;
         }
-        // Track, laps and weather come from the Races screen (never edited on the Mudroom page).
-        let lap_word = if mud.draft.laps == 1 { "1 LAP".to_string() } else { format!("{} LAPS", mud.draft.laps) };
-        let setup = format!("{} · {} · {}", mud.draft.track, lap_word, mud.draft.condition);
-        ui.text_clipped(label_f, px + 10.0, py + 144.0, "RACES SCREEN", label_c, None);
-        let spx = fit_font(ui, &setup, pw - 106.0, 8, 5, true);
-        ui.text_clipped(FontKind::ArialPx(spx, true), px + 96.0, py + 144.0, &setup, [236, 232, 220, 255], None);
         // Racing is the host's primary action. A timed draft is already saved on the wall by default, so there is
         // no Post Event button: SET A TIME starts the first attempt, RACE AGAIN makes another.
-        let mut y = py + 172.0;
+        let mut y = py + 122.0;
         if has_time {
             let can = mud.draft.can_run();
             let label = mud.draft.race_again_label();
@@ -1075,8 +1015,6 @@ impl Mudroom {
             }
             y += 42.0;
             ui.text_clipped(FontKind::ArialPx(8, true), px + 10.0, y, "SAVED ON THE WALL ✓", [150, 220, 150, 255], None);
-            ui.text_clipped(FontKind::ArialPx(7, true), px + 10.0, y + 12.0, "YOUR FIRST RACE SAVED IT — RACE AGAIN TO UPDATE YOUR ATTEMPT.", [190, 186, 176, 255], None);
-            y += 28.0;
         } else {
             let can = mud.draft.can_run();
             let label = if can { "SET A TIME ▶".to_string() } else { mud.draft.race_again_label() };
@@ -1084,21 +1022,11 @@ impl Mudroom {
                 do_set_time = true;
             }
             y += 42.0;
+            ui.text_clipped(FontKind::ArialPx(7, true), px + 10.0, y, "SETTING A TIME SAVES YOUR EVENT AND TAKES THE 4:3 SHOT.", [170, 166, 156, 255], None);
         }
-        let _ = (y, server.as_str());
-        // Footer: a full-width way back to the wall.
-        if ui.button("mudroom.make_back", [px + 10.0, py + ph - 36.0, pw - 20.0, 30.0], "← BACK TO THE WALL", ButtonStyle::Normal, true) {
-            do_back = true;
-        }
-        let hint = match (has_time, mud.draft.source.as_str()) {
-            (true, "copy") => "EDITING KEEPS THE RECORDED RUN LOCKED.",
-            (true, _) => "ATTEMPTS AND PHOTO STAY EDITABLE; YOUR EVENT IS SAVED AUTOMATICALLY.",
-            (false, _) => "BUILD THE FLYER, THEN SET A TIME TO SAVE IT AND GET YOUR 4:3 RACE SHOT.",
-        };
-        ui.text_clipped(FontKind::ArialPx(7, true), px + 10.0, py + ph - 50.0, hint, [170, 166, 156, 255], None);
-        let draft_edit_actions = (do_shuffle, do_race_again, do_set_time, do_back);
+        let draft_edit_actions = (do_shuffle, do_race_again, do_set_time);
         // Apply the simple control edits now that the borrow of ctx.data has ended.
-        let (shuffle, race_again, set_time, back) = draft_edit_actions;
+        let (shuffle, race_again, set_time) = draft_edit_actions;
         let mut toast_msg: Option<String> = None;
         if shuffle {
             let mud = &mut ctx.data.mudroom;
@@ -1112,9 +1040,6 @@ impl Mudroom {
             let name_now = player_name(ctx);
             ctx.data.mudroom.sync_saved_draft(&name_now, now_unix_ms());
             ctx.data.dirty.mudroom = true;
-        }
-        if back {
-            self.set_view(ctx, View::Wall);
         }
         if race_again || set_time {
             match self.start_draft_race(ctx, &name) {
@@ -1143,7 +1068,6 @@ impl Mudroom {
             self.set_view(ctx, View::Wall);
             return Nav::Stay;
         }
-        ui.fill([0.0, 0.0, 640.0, 432.0], [6, 10, 8, 168]);
         let Some(ev) = ctx.data.mudroom.event(id).cloned() else {
             self.set_view(ctx, View::Wall);
             return Nav::Stay;
@@ -1154,78 +1078,14 @@ impl Mudroom {
         let flag = [BIG_X, BIG_Y - 16.0, 64.0, 15.0];
         ui.fill(flag, GOLD);
         ui.text_in(FontKind::ArialPx(9, true), flag, "★ MINE", INK, Align::Centre);
-        let (px, py, pw, ph) = (PANEL_X, PANEL_Y, PANEL_W, PANEL_H);
-        let panel = [px, py, pw, ph];
-        ui.round_box(panel, 6.0, 1.0, [18, 22, 26, 244], [12, 15, 18, 244], [120, 132, 140, 200], None);
-        ui.text_clipped(FontKind::ArialPx(16, true), px + 10.0, py + 10.0, "EVENT POSTED!", [255, 236, 180, 255], None);
-        let best = ev.best_ms();
-        let cap = format!(
-            "Who's in? Best time {} — first {} racers get a slot.",
-            if best > 0 { fmt_time(best) } else { "—".into() },
-            ev.rules.slots
-        );
-        let cpx = 8u8;
-        let mut y = py + 34.0;
-        for line in wrap_text(ui, FontKind::ArialPx(cpx, true), &cap, pw - 20.0) {
-            ui.text_clipped(FontKind::ArialPx(cpx, true), px + 10.0, y, &line, [232, 228, 216, 255], None);
-            y += 11.0;
-        }
-        y += 8.0;
-        let plate = [px + 10.0, y, pw - 20.0, 22.0];
-        ui.fill(plate, [232, 222, 200, 255]);
-        ui.frame_rect(plate, [90, 76, 58, 255]);
-        ui.text_in(FontKind::ArialPx(10, true), plate, &ev.trucks_in(), INK, Align::Centre);
-        y += 32.0;
-        if ui.button("mudroom.posted.share", [px + 10.0, y, pw - 20.0, 32.0], "↗ SHARE", ButtonStyle::Primary, true) {
+        // Controls only: the poster already shows the posted event; Continue returns to the wall.
+        let (px, py, pw) = (PANEL_X, PANEL_Y, PANEL_W);
+        ui.round_box([px, py, pw, 58.0], 6.0, 1.0, [18, 22, 26, 244], [12, 15, 18, 244], [120, 132, 140, 200], None);
+        if ui.button("mudroom.posted.share", [px + 10.0, py + 10.0, pw - 20.0, 36.0], "↗ SHARE", ButtonStyle::Primary, true) {
             self.share(ctx, &ev.slug);
-        }
-        y += 40.0;
-        if ui.button("mudroom.posted.wall", [px + 10.0, y, pw - 20.0, 30.0], "← BACK TO THE WALL", ButtonStyle::Normal, true) {
-            self.set_view(ctx, View::Wall);
-        }
-        y += 40.0;
-        let link = format!("{}/e/{}", server_base(&ctx.data.mudroom.server), ev.slug);
-        for line in wrap_text(ui, FontKind::ArialPx(7, true), &link, pw - 20.0) {
-            ui.text_clipped(FontKind::ArialPx(7, true), px + 10.0, y, &line, [150, 180, 220, 255], None);
-            y += 10.0;
-        }
-        if ev.local && ctx.data.mudroom.online != Some(true) {
-            y += 4.0;
-            for line in wrap_text(ui, FontKind::ArialPx(7, true), "SAVED ON THIS PC — START THE MUDROOM SERVER TO PUT IT ON THE SHARED WALL.", pw - 20.0) {
-                ui.text_clipped(FontKind::ArialPx(7, true), px + 10.0, y, &line, [190, 186, 176, 255], None);
-                y += 10.0;
-            }
-        }
-        y += 6.0;
-        for (i, r) in ev.racers.iter().enumerate().skip(1).take(5) {
-            if y > panel[1] + panel[3] - 14.0 {
-                break;
-            }
-            let line = format!("{} took slot {}  ·  {}", r.name, i + 1, ev.split_text(r.best_ms));
-            ui.text_clipped(FontKind::ArialPx(8, true), px + 10.0, y, &line, [232, 228, 216, 255], None);
-            y += 12.0;
         }
         Nav::Stay
     }
-}
-
-/// Wraps a line of text in a font to `max_w` (word wrap, with a hard break for a single long word).
-fn wrap_text(ui: &Ui, font: FontKind, text: &str, max_w: f32) -> Vec<String> {
-    let mut lines = Vec::new();
-    let mut cur = String::new();
-    for word in text.split_whitespace() {
-        let trial = if cur.is_empty() { word.to_string() } else { format!("{cur} {word}") };
-        if ui.text_width(font, &trial) <= max_w || cur.is_empty() {
-            cur = trial;
-        } else {
-            lines.push(std::mem::take(&mut cur));
-            cur = word.to_string();
-        }
-    }
-    if !cur.is_empty() {
-        lines.push(cur);
-    }
-    lines
 }
 
 /// The Mudroom condition for a Races-screen weather index (Clear, Cloudy, Rain -> Storm, Dusk; similar weathers
@@ -1381,7 +1241,7 @@ mod tests {
         // In its detail: a recorded ghost replay rides along with the race request (soft ghost).
         h.data.mudroom.event_mut(FIRST_EVENT_ID).unwrap().ghost_replay = Some("REPLAY TEXT".into());
         h.data.mudroom.event_mut(FIRST_EVENT_ID).unwrap().ghost_truck = Some("BIGFOOT.TRK".into());
-        let (_, actions) = h.frame(&mut s, &net, Some([450.0, 179.0]), "", vec![]);
+        let (_, actions) = h.frame(&mut s, &net, Some([450.0, 36.0]), "", vec![]);
         let started = actions.iter().find_map(|a| match a {
             MenuAction::StartRace(req) => Some(req),
             _ => None,
@@ -1438,7 +1298,8 @@ mod tests {
         let mut s3 = h.with(&net, |ctx| Mudroom::new(ctx)).0;
         let _ = h.frame(&mut s3, &net, None, "", vec![]);
         assert!(!h.texts.iter().any(|t| t.contains("COPY EVENT")), "Copy Event is gone: {:?}", h.texts);
-        assert!(h.texts.iter().any(|t| t.contains("BACK TO THE WALL")));
+        assert!(h.texts.iter().any(|t| t.contains("Continue")));
+        assert!(!h.texts.iter().any(|t| t.contains("BACK TO THE WALL")), "the big poster page has only Continue, not a second back button");
 
         // A server copy replaces the local event in place.
         let mut server = own.clone();
@@ -1501,7 +1362,7 @@ mod tests {
         h.data.mudroom.open = MudroomOpen::Make;
         let _ = h.frame(&mut s, &net, None, "", vec![]);
         // RACE AGAIN sits at (290, 196, 328, 26) in the editor.
-        let (_, actions) = h.frame(&mut s, &net, Some([450.0, 197.0]), "", vec![]);
+        let (_, actions) = h.frame(&mut s, &net, Some([450.0, 147.0]), "", vec![]);
         let req = actions
             .iter()
             .find_map(|a| match a {
@@ -1535,7 +1396,7 @@ mod tests {
             }
         }
         let _ = h.frame(&mut s, &net, Some([200.0, 274.0]), "", vec![]);
-        let (_, actions) = h.frame(&mut s, &net, Some([450.0, 179.0]), "", vec![]);
+        let (_, actions) = h.frame(&mut s, &net, Some([450.0, 36.0]), "", vec![]);
         let req = actions.iter().find_map(|a| match a {
             MenuAction::StartRace(req) => Some(req),
             _ => None,
@@ -1580,9 +1441,10 @@ mod tests {
         assert_eq!(h.data.mudroom.draft.track_file.as_deref(), Some("LEARNING.SIT"));
         assert_eq!(h.data.mudroom.draft.laps, 5);
         assert_eq!(h.data.mudroom.draft.condition, "DUSK");
-        assert!(h.texts.iter().any(|t| t.contains("LEARNING TO FLY · 5 LAPS · DUSK")), "{:?}", h.texts);
+        assert!(h.texts.iter().any(|t| t == "LEARNING TO FLY"), "the poster carries the Races setup: {:?}", h.texts);
+        assert!(h.texts.iter().any(|t| t.contains("5 Laps") && t.contains("Dusk Weather")), "{:?}", h.texts);
         // The SET A TIME button starts a race on that exact Races setup.
-        let (_, actions) = h.frame(&mut s, &net, Some([450.0, 197.0]), "", vec![]);
+        let (_, actions) = h.frame(&mut s, &net, Some([450.0, 147.0]), "", vec![]);
         let req = actions.iter().find_map(|a| match a {
             MenuAction::StartRace(req) => Some(req),
             _ => None,
