@@ -216,7 +216,7 @@
 
 - **Mudroom Events** (OMC only, the `mudroom` screen): the async event wall from `async-multiplayer-ideas/FLOWS.md` on the
   640 x 480 bitmap menus. The classic main bar keeps its original five keys (Driver Check-in, Races, Garage, Multiplayer,
-  GO); Multiplayer and a compact italic **Mudroom Events** key are stacked inside the old Multiplayer slot. The wall hides GO until a race-able
+  GO); Multiplayer and a compact italic **Mudroom Events** key are stacked flush inside the old Multiplayer slot. The wall hides GO until a race-able
   event is opened. The wall draws the `MUDROOM.POD` backdrop, the fixed `NEWEVBTN` plate,
   taped flyers (`PSTRBTN`) in a clipped, wheel and button scrolling row with track previews, `GHSTBTN`, one
   `EOPENBTN`/`EFULLBTN` tag, live title, presenter, time to beat, settings, and a lineup. The art pack is bundled as
@@ -296,7 +296,7 @@
   and **Continue** after a race (photo chooser, timed draft, posted page, or an event already raced); it closes the
   photo chooser when open, otherwise returns to the wall. The primary action sits at the standard lower-right GO spot
   (`508..623`, `410..450`) as the **original classic menu GO button** (`GOBTN` art): just `GO`, or disabled `OUT OF ATTEMPTS` (every page, including
-  the event page; a larger, bright `Attempt n of m` sits under the event page's key, or `EVENT FULL` under its disabled `GO`
+  the event page; a larger, bright `n Attempts Left` (or `Unlimited Attempts`) sits under the event page's key, or `EVENT FULL` under its disabled `GO`
   when the player cannot join a full event). The event page's Share sits just above GO (and at the bottom-right
   action spot on the posted page). The modern skin draws its GO key. The photo chooser offers 12
   pre-generated shots to every player (4 moments across 3 cameras for the presenter; 12 moments of the presenter's

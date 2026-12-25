@@ -32,9 +32,9 @@ pub fn button_rect(name: &str) -> [f32; 4] {
     }
 }
 
-/// On the Main bar, Multiplayer and Mudroom Events are stacked inside the old Multiplayer slot (OMC only).
-pub const MAIN_MULTI_RECT: [f32; 4] = [374.0, 410.0, 115.0, 19.0];
-pub const MUDROOM_KEY_RECT: [f32; 4] = [374.0, 431.0, 115.0, 19.0];
+/// On the Main bar, Multiplayer and Mudroom Events are stacked flush inside the old Multiplayer slot (OMC only).
+pub const MAIN_MULTI_RECT: [f32; 4] = [374.0, 410.0, 115.0, 20.0];
+pub const MUDROOM_KEY_RECT: [f32; 4] = [374.0, 430.0, 115.0, 20.0];
 
 /// A bottom bar (`BARS`): `(button, label, action, modern only)`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -284,6 +284,8 @@ pub fn frame(ui: &mut Ui, ctx: &mut MenuContext, spec: &FrameSpec) -> FrameOut {
             let text = ctx.tr(label);
             let r = MAIN_MULTI_RECT;
             let pressed = if art {
+                // Cover the old Multiplayer bitmap behind both stacked keys, so no seam between them shows it through.
+                ui.fill([r[0] - 0.5, r[1] - 0.5, r[2] + 1.0, r[3] + MUDROOM_KEY_RECT[3] + 1.0], [0, 0, 0, 255]);
                 compact_bar_key(ui, ctx, "bar.multi", r, &text, enabled, sound)
             } else {
                 ui.button_art("bar.multi", r, &text, ButtonStyle::Bar { current: spec.current == Some(*act), go: false, primary: false }, enabled, sound, None)
@@ -376,8 +378,8 @@ mod tests {
     #[test]
     fn the_bars() {
         assert_eq!(bar_buttons(Bar::Main).len(), 5);
-        assert_eq!(MAIN_MULTI_RECT, [374.0, 410.0, 115.0, 19.0]);
-        assert_eq!(MUDROOM_KEY_RECT, [374.0, 431.0, 115.0, 19.0]);
+        assert_eq!(MAIN_MULTI_RECT, [374.0, 410.0, 115.0, 20.0]);
+        assert_eq!(MUDROOM_KEY_RECT, [374.0, 430.0, 115.0, 20.0]);
         assert_eq!(button_rect("go"), [508.0, 408.0, 118.0, 44.0]);
         // Race Again is the modern stage's own.
         assert!(bar_buttons(Bar::Results).iter().any(|b| b.0 == "again" && b.3));
