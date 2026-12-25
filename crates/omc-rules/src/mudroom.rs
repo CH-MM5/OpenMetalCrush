@@ -92,9 +92,9 @@ impl MudroomRules {
         }
     }
 
-    /// `ATTEMPTS` label: `3` or `∞`.
+    /// `ATTEMPTS` label: `3` or `UNLIMITED`.
     pub fn attempts_text(&self) -> String {
-        if self.attempts < 0 { "∞".into() } else { self.attempts.to_string() }
+        if self.attempts < 0 { "UNLIMITED".into() } else { self.attempts.to_string() }
     }
 
     /// Whether every truck in the event has spent all their attempts (only finite limits can be done; unlimited
@@ -117,7 +117,7 @@ impl MudroomRules {
     /// The settings line under the time/track: `8 Trucks · 1 Lap · 3 Attempts · Hard Ghost · Clear Weather`.
     pub fn settings_line(&self) -> String {
         let laps = if self.laps == 1 { "1 Lap".into() } else { format!("{} Laps", self.laps) };
-        let attempts = if self.attempts < 0 { "∞ Attempts".into() } else if self.attempts == 1 { "1 Attempt".into() } else { format!("{} Attempts", self.attempts) };
+        let attempts = if self.attempts < 0 { "Unlimited Attempts".into() } else if self.attempts == 1 { "1 Attempt".into() } else { format!("{} Attempts", self.attempts) };
         let ghost = match self.ghost.as_str() { "hard" => "Hard Ghost", _ => "Soft Ghost" };
         let weather = match self.condition.as_str() { "CLOUDY" => "Cloudy Weather", "DUSK" => "Dusk Weather", "STORM" => "Stormy Weather", _ => "Clear Weather" };
         format!("{} Trucks · {} · {} · {} · {}", self.slots, laps, attempts, ghost, weather)
@@ -677,7 +677,7 @@ impl MudroomDraft {
         self.attempts < 0 || (self.runs as i32) < self.attempts
     }
 
-    /// `SET A TIME` / `RACE AGAIN` label: the next attempt number of the limit (`∞` when unlimited).
+    /// `SET A TIME` / `RACE AGAIN` label: the next attempt number of the limit (`Unlimited` when unlimited).
     pub fn race_again_label(&self) -> String {
         if !self.can_run() {
             "OUT OF ATTEMPTS".into()
@@ -716,7 +716,7 @@ impl MudroomDraft {
     /// The banner's small subline: `1 WHEEL LOST · ATTEMPT 2 OF 3 USED`.
     pub fn attempt_line(&self) -> String {
         let wheels = if self.wheels_lost == 1 { "1 WHEEL LOST".into() } else { format!("{} WHEELS LOST", self.wheels_lost) };
-        let limit = if self.attempts < 0 { "∞".into() } else { self.attempts.to_string() };
+        let limit = if self.attempts < 0 { "UNLIMITED".into() } else { self.attempts.to_string() };
         format!("{} · ATTEMPT {} OF {} USED", wheels, self.runs, limit)
     }
 

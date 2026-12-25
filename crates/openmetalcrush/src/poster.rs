@@ -340,7 +340,7 @@ fn poster_canvas(event: &MudroomEvent) -> Canvas {
         event.rules.slots,
         event.rules.laps,
         if event.rules.laps == 1 { "LAP" } else { "LAPS" },
-        if event.rules.attempts < 0 { "∞ ATTEMPTS".to_string() } else if event.rules.attempts == 1 { "1 ATTEMPT".into() } else { format!("{} ATTEMPTS", event.rules.attempts) }
+        if event.rules.attempts < 0 { "UNLIMITED ATTEMPTS".to_string() } else if event.rules.attempts == 1 { "1 ATTEMPT".into() } else { format!("{} ATTEMPTS", event.rules.attempts) }
     );
     let second = format!(
         "{} GHOST · {}",

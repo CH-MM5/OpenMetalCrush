@@ -1146,10 +1146,10 @@ impl Mudroom {
             mud.draft.slots = SLOT_OPTS[slots_i];
             draft_changed = true;
         }
-        let attempts_opts: Vec<String> = vec!["1".into(), "2".into(), "3".into(), "∞".into()];
+        let attempts_opts: Vec<String> = vec!["1".into(), "2".into(), "3".into(), "Unlimited".into()];
         let mut attempts_i = match mud.draft.attempts { 1 => 0, 2 => 1, 3 => 2, _ => 3 };
         ui.text_clipped(label_f, px + 98.0, py + 68.0, "ATTEMPTS", label_c, None);
-        if ui.select("mudroom.attempts", [px + 154.0, py + 62.0, 42.0, 22.0], &attempts_opts, &mut attempts_i, true) {
+        if ui.select("mudroom.attempts", [px + 148.0, py + 62.0, 92.0, 22.0], &attempts_opts, &mut attempts_i, true) {
             mud.draft.attempts = match attempts_i { 0 => 1, 1 => 2, 2 => 3, _ => -1 };
             draft_changed = true;
         }
@@ -1467,6 +1467,22 @@ mod tests {
         server.local = false;
         h.data.mudroom.merge_wall(vec![server]);
         assert_eq!(h.data.mudroom.events.first().map(|e| e.id.as_str()), Some("e-server"));
+    }
+
+    #[test]
+    fn editor_attempts_offer_unlimited_instead_of_infinity() {
+        let mut h = Harness::new();
+        let net = NetView::default();
+        let (mut s, _) = h.with(&net, |ctx| {
+            let mud = &mut ctx.data.mudroom;
+            mud.new_draft();
+            mud.open = MudroomOpen::Make;
+            mud.draft.attempts = -1;
+            Mudroom::new(ctx)
+        });
+        let _ = h.frame(&mut s, &net, None, "", vec![]);
+        assert!(h.texts.iter().any(|t| t.contains("Unlimited Attempts")), "unlimited attempts wording: {:?}", h.texts);
+        assert!(!h.texts.iter().any(|t| t.contains('\u{221e}')), "no infinity glyph: {:?}", h.texts);
     }
 
     #[test]
