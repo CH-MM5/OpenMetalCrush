@@ -3994,8 +3994,9 @@ impl App {
         v.bar_height = bar.height as f64;
         if capture {
             run.renderer.wait_idle();
+            let cam = job.map_or(0, |(c, _)| c);
             let url = run.renderer.read_hidden_frame().and_then(|(w, h, px)| {
-                crate::photo::photo_from_frame(w as usize, h as usize, &px)
+                crate::photo::photo_from_frame_for_cam(w as usize, h as usize, &px, cam)
             });
             if let (Some((cam, t)), Some(image)) = (job, url) {
                 captured_choice = Some(omc_rules::mudroom::MudroomPhotoChoice {

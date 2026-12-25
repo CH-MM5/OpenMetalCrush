@@ -9,6 +9,11 @@ use omc_rules::mudroom::MudroomPhotoChoice;
 pub const PHOTO_W: usize = 480;
 pub const PHOTO_H: usize = 360;
 pub const PHOTO_ASPECT: f32 = 4.0 / 3.0;
+/// RaceCam stands back down the straight, so its poster screenshot crops in around the centered truck to make it
+/// fill the picture like the chase-camera shots.
+pub const RACE_CAM_ZOOM: f32 = 1.3;
+/// The Mudroom camera index of RaceCam (`PHOTO_CAMERAS`).
+pub const RACE_CAM_INDEX: u8 = 2;
 
 /// The warm manila paper the posters use (matches the server's `PAPER`).
 pub const PAPER_RGB: [u8; 3] = [239, 227, 200];
@@ -36,6 +41,19 @@ pub fn crop_4x3_rect(w: usize, h: usize) -> (usize, usize, usize, usize) {
     let cw = (cw as usize).clamp(1, w);
     let ch = (ch as usize).clamp(1, h);
     ((w - cw) / 2, (h - ch) / 2, cw, ch)
+}
+
+/// The centered 4:3 crop of a frame zoomed by `zoom` (> 1 crops tighter around the frame's centre).
+pub fn crop_4x3_zoom_rect(w: usize, h: usize, zoom: f32) -> (usize, usize, usize, usize) {
+    let (_, _, cw, ch) = crop_4x3_rect(w, h);
+    if cw == 0 || ch == 0 {
+        return (0, 0, 0, 0);
+    }
+    let zoom = zoom.clamp(1.0, 4.0);
+    let nw = ((cw as f32 / zoom).round() as usize).clamp(1, cw);
+    let nh = ((nw as f32 / PHOTO_ASPECT).round() as usize).clamp(1, ch);
+    let nw = ((nh as f32 * PHOTO_ASPECT).round() as usize).clamp(1, cw);
+    ((w - nw) / 2, (h - nh) / 2, nw, nh)
 }
 
 /// Crops the frame to 4:3 and resamples it to `PHOTO_W` x `PHOTO_H` RGBA (bilinear).
@@ -131,10 +149,20 @@ pub struct PhotoResult {
 
 /// A frame's pixels scaled into a 4:3 poster screenshot data URL (None when the frame is empty or encoding fails).
 pub fn photo_from_frame(w: usize, h: usize, rgba: &[u8]) -> Option<String> {
+    photo_from_frame_for_cam(w, h, rgba, 0)
+}
+
+/// `photo_from_frame` for Mudroom poster camera `cam`: RaceCam crops tighter around its centered truck; the chase
+/// cameras keep the whole 4:3 view.
+pub fn photo_from_frame_for_cam(w: usize, h: usize, rgba: &[u8], cam: u8) -> Option<String> {
     if w == 0 || h == 0 || rgba.len() < w * h * 4 {
         return None;
     }
-    let rect = crop_4x3_rect(w, h);
+    let rect = if cam.min(RACE_CAM_INDEX) == RACE_CAM_INDEX {
+        crop_4x3_zoom_rect(w, h, RACE_CAM_ZOOM)
+    } else {
+        crop_4x3_rect(w, h)
+    };
     let scaled = crop_and_resize_rect(w, h, rgba, rect);
     let png = encode_png(PHOTO_W, PHOTO_H, &scaled).ok()?;
     Some(data_url(&png))
@@ -157,6 +185,20 @@ mod tests {
         let (x, y, w, h) = crop_4x3_rect(480, 800);
         assert_eq!((x, y, w, h), (0, 220, 480, 360));
         assert_eq!(crop_4x3_rect(0, 0), (0, 0, 0, 0));
+    }
+
+    #[test]
+    fn race_cam_screenshots_crop_tighter_around_the_centered_truck() {
+        let (w, h) = (960, 540);
+        let full = crop_4x3_rect(w, h);
+        let tight = crop_4x3_zoom_rect(w, h, RACE_CAM_ZOOM);
+        assert_eq!(full, (120, 0, 720, 540));
+        assert!(tight.2 < full.2 && tight.3 < full.3, "RaceCam crops tighter than the whole 4:3 view: {tight:?}");
+        assert!((tight.2 as f32 / tight.3 as f32 - PHOTO_ASPECT).abs() < 0.01, "still 4:3: {tight:?}");
+        assert!((tight.0 + tight.2 / 2).abs_diff(w / 2) <= 1 && (tight.1 + tight.3 / 2).abs_diff(h / 2) <= 1, "centered: {tight:?}");
+        // 1.3x tighter makes the centered truck fill about 30% more of the picture.
+        assert!(tight.2 as f32 <= full.2 as f32 / 1.25 && tight.2 as f32 >= full.2 as f32 / 1.35);
+        assert_eq!(crop_4x3_zoom_rect(0, 0, 1.3), (0, 0, 0, 0));
     }
 
     #[test]

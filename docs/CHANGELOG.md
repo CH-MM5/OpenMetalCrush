@@ -235,7 +235,7 @@
   race replay is stepped silently through the replay (no race music or FPS overlay) and pre-generates a selection of
   4:3 whole-view screenshots (`480 x 360`): four race moments for each of the three poster cameras `RIGHT`, `BIG
   FRONT` and `RACE CAM` (the `COCKPIT` and `BLIMP` views are gone; a locked competitor captures only the presenter's
-  camera). The presenter's camera at the middle moment is used automatically, and the big poster's photo chooser then
+  camera; `RACE CAM` crops 1.3x tighter around the centered truck so it fills the photo like the chase cameras). The presenter's camera at the middle moment is used automatically, and the big poster's photo chooser then
   lets the player click any pre-generated screenshot to update the poster instantly without replaying or re-rendering
   the race (`USE THIS PHOTO` closes the chooser). The flyer's main picture and lineup cells draw the chosen replay
   photos; the game also renders the complete 456 x 620 poster PNG (with those photos) and uploads it as
