@@ -38,12 +38,12 @@ const BIG_SCALE: f32 = BIG_POSTER_SCALE;
 const PANEL_X: f32 = 4.0;
 const PANEL_Y: f32 = 120.0;
 const PANEL_W: f32 = 142.0;
-/// The standard classic bottom-right GO spot, used by the custom action button.
-const GO_RECT: Rect = [508.0, 408.0, 118.0, 44.0];
+/// The original classic menu GO button's spot (also used by the Mudroom action key).
+const GO_RECT: Rect = [508.0, 410.0, 115.0, 40.0];
 /// Back lives under the boots at the lower left; it closes the photo chooser or returns to the wall.
 const BACK_RECT: Rect = [9.0, 432.0, 115.0, 40.0];
-/// Share sits at the top of the left column on the event and posted pages.
-const SHARE_RECT: Rect = [6.0, 122.0, 138.0, 36.0];
+/// Share sits just above GO on the event page (and at the bottom-right action spot on the posted page).
+const SHARE_RECT: Rect = [508.0, 356.0, 115.0, 40.0];
 
 #[derive(Debug, Clone, PartialEq)]
 enum View {
@@ -662,16 +662,17 @@ fn text_center_clip(ui: &mut Ui, font: FontKind, cx: f32, y: f32, text: &str, co
     w
 }
 
-/// The primary Mudroom action at the standard bottom-right GO spot: a custom steel key with the attempt line (not the
-/// stock oval GO art, and not the flat yellow Primary button). Classic menus use the bundled high-resolution blank
-/// `GCLASBTN` strip; the modern skin draws the same key with its steel fallback.
+/// The primary Mudroom action at the standard bottom-right GO spot: the original classic menu GO art in classic
+/// menus (falling back to the blank steel key if the install lacks it), or the modern stage's GO key otherwise.
 fn action_button(ui: &mut Ui, ctx: &mut MenuContext, key: &str, rect: Rect, label: &str, enabled: bool, sound: &'static str) -> bool {
-    let (style, sheet) = if ui.skin == Skin::Classic {
-        (ButtonStyle::ClassicBlank { go: false }, ctx.art.ui_image("GCLASBTN"))
-    } else {
-        (ButtonStyle::ClassicBlank { go: false }, None)
-    };
-    ui.button_art(key, rect, label, style, enabled, sound, sheet.as_ref())
+    if ui.skin == Skin::Classic {
+        if let Some(sheet) = ctx.art.ui_image("GOBTN") {
+            return ui.button_art(key, rect, label, ButtonStyle::AnimatedGo, enabled, sound, Some(&sheet));
+        }
+        let sheet = ctx.art.ui_image("GCLASBTN");
+        return ui.button_art(key, rect, label, ButtonStyle::ClassicBlank { go: false }, enabled, sound, sheet.as_ref());
+    }
+    ui.button_art(key, rect, label, ButtonStyle::Bar { current: false, go: true, primary: false }, enabled, sound, None)
 }
 
 /// Draws wrapped small print in the narrow side column.
@@ -952,7 +953,7 @@ impl Mudroom {
             self.back_button(ui, ctx);
             return Nav::Stay;
         }
-        // Left-hand column: Share at the top, status small print, Back under the boots; the GO action is bottom right.
+        // Status small print on the left, Back under the boots; Share sits above the GO action at bottom right.
         let (px, pw) = (PANEL_X, PANEL_W);
         let mut toast_msg = None;
         let me = ev.racer(&pid);
@@ -1305,8 +1306,8 @@ impl Mudroom {
         let flag = [BIG_X + 8.0, BIG_Y + 8.0, 64.0, 16.0];
         ui.fill(flag, GOLD);
         ui.text_in(FontKind::ArialPx(9, true), flag, "MINE", INK, Align::Centre);
-        // Controls only: Share at the top of the left column and Back under the boots; the poster carries the event.
-        if ui.button("mudroom.posted.share", SHARE_RECT, "↗ SHARE", ButtonStyle::Normal, true) {
+        // Controls only: Share at the usual bottom-right action spot and Back under the boots; the poster carries the event.
+        if ui.button("mudroom.posted.share", GO_RECT, "↗ SHARE", ButtonStyle::Normal, true) {
             self.share(ctx, &ev.slug);
         }
         self.back_button(ui, ctx);

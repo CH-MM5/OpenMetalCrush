@@ -1217,8 +1217,10 @@ impl<'a> Ui<'a> {
                         self.image(img, [sx, y, sw, height], [r[0] + dx, r[1], dw, r[3]], true);
                     }
                 } else {
-                    // High-resolution sheets (our bundled blanks and New Event plate) downsample smoothly.
-                    let smooth = style == ButtonStyle::Options || img.width as f32 > r[2] * 1.5 || img.height as f32 > height * 4.0 * 1.5;
+                    // High-resolution sheets (our bundled blanks and New Event plate) are wider than the key they
+                    // fill and downsample smoothly. The game's own UI.POD sheets are 115 px wide: draw them at their
+                    // own resolution with nearest sampling, so their keyed magenta edge never bleeds into a pink line.
+                    let smooth = style == ButtonStyle::Options || img.width as f32 > r[2] * 1.5;
                     self.image(img, [0.0, y, width, height], r, smooth);
                 }
             }
@@ -2427,6 +2429,7 @@ mod tests {
                 ui.finish();
                 let first = if hover { 8 } else { 4 };
                 assert_eq!(out.over[0].src[1], ((first + step % 4) * 40) as f32);
+                assert!(!out.over[0].smooth, "the 115 px UI.POD GO sheet is drawn nearest, without a filtered pink edge");
             }
         }
     }

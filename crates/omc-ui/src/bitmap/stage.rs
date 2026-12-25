@@ -15,11 +15,10 @@ use std::sync::OnceLock;
 /// Baked button rectangles `[x, y, w, h]` on the 640 x 480 art (`BUTTONS`).
 pub fn button_rect(name: &str) -> [f32; 4] {
     match name {
-        "driver" => [10.0, 410.0, 94.0, 40.0],
-        "races" => [107.0, 410.0, 94.0, 40.0],
-        "garage" => [204.0, 410.0, 94.0, 40.0],
-        "multi" => [301.0, 410.0, 94.0, 40.0],
-        "mudroom" => [398.0, 410.0, 94.0, 40.0],
+        "driver" => [16.0, 410.0, 116.0, 40.0],
+        "races" => [136.0, 410.0, 116.0, 40.0],
+        "garage" => [256.0, 410.0, 114.0, 40.0],
+        "multi" => [374.0, 410.0, 116.0, 40.0],
         "go" | "continue" | "back" => [508.0, 408.0, 118.0, 44.0],
         "hall" => [16.0, 408.0, 116.0, 44.0],
         "replay" => [136.0, 408.0, 116.0, 44.0],
@@ -32,6 +31,9 @@ pub fn button_rect(name: &str) -> [f32; 4] {
         _ => [0.0; 4],
     }
 }
+
+/// The little Mudroom Events key below the original Multiplayer button (OMC only).
+pub const MUDROOM_KEY_RECT: [f32; 4] = [374.0, 454.0, 115.0, 18.0];
 
 /// A bottom bar (`BARS`): `(button, label, action, modern only)`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -72,7 +74,7 @@ pub enum BarAction {
 pub fn bar_buttons(bar: Bar) -> &'static [(&'static str, &'static str, BarAction, bool)] {
     use BarAction::*;
     match bar {
-        Bar::Main => &[("driver", "Driver Check-in", Drivers, false), ("races", "Races", Races, false), ("garage", "Garage", Garage, false), ("multi", "Multiplayer", Multi, false), ("mudroom", "Mudroom Events", Mudroom, false), ("go", "GO", Go, false)],
+        Bar::Main => &[("driver", "Driver Check-in", Drivers, false), ("races", "Races", Races, false), ("garage", "Garage", Garage, false), ("multi", "Multiplayer", Multi, false), ("go", "GO", Go, false)],
         Bar::Net => &[("driver", "Driver Check-in", Drivers, false), ("races", "Races", Races, false), ("garage", "Garage", Garage, false), ("multi", "Multiplayer", Multi, false)],
         Bar::Hall => &[("continue", "Continue", Back, false)],
         Bar::About => &[("aboutContinue", "Continue", Back, false)],
@@ -219,14 +221,8 @@ pub fn frame(ui: &mut Ui, ctx: &mut MenuContext, spec: &FrameSpec) -> FrameOut {
         }
     }
     let mut action = None;
-    // Every classic bar (Mudroom included) uses the bundled high-resolution blank keys with crisp drawn labels,
-    // never the low-resolution UI.POD button bitmaps. The classic backdrops have their old bar baked in: cover it
-    // before drawing the blank buttons. (The Start screen's own ignition buttons keep their special layout.)
-    let blank_bar = art && matches!(spec.bar, Bar::Main | Bar::Net | Bar::Hall | Bar::About | Bar::Tournament | Bar::Results | Bar::Back);
-    // The Mudroom's bundled high-resolution backdrop has no bar baked into it, so it needs no dark cover strip.
-    if blank_bar && spec.backdrop != Some("MUDROOM") {
-        ui.fill([0.0, 398.0, 640.0, 56.0], [8, 12, 16, 255]);
-    }
+    // Classic menus use the original game's button bitmaps (UI.POD) along the bottom, with no cover strip over the
+    // backdrop. OMC's Mudroom Events key is a small separate key under the original Multiplayer button.
     for (button, label, act, modern_only) in bar_buttons(spec.bar) {
         if art && *modern_only {
             continue;
@@ -236,24 +232,16 @@ pub fn frame(ui: &mut Ui, ctx: &mut MenuContext, spec: &FrameSpec) -> FrameOut {
         let ignition = match *button {
             "startWeb" => Some(62.0), "startDemo" => Some(214.0), "startManual" => Some(382.0), _ => None,
         };
-        let sheet = if blank_bar {
-            match *button {
-                "go" | "continue" | "aboutContinue" | "again" | "back" => Some("GOVALBTN"),
-                "mudroom" => Some("GNAVBTN"),
-                _ => Some("GCLASBTN"),
-            }.and_then(|name| ctx.art.ui_image(name))
-        } else if art {
+        let sheet = if art {
             match *button {
                 _ if ignition.is_some() => Some("SMREDBTN"),
                 "driver" => Some("DRVRGBTN"), "races" => Some("RACESBTN"), "garage" => Some("GARAGBTN"),
-                "multi" => Some("MULTIBTN"), "mudroom" => Some("MUDRMBTN"), "go" => Some("GOBTN"), "continue" | "aboutContinue" => Some("CONTBTN"),
+                "multi" => Some("MULTIBTN"), "go" => Some("GOBTN"), "continue" | "aboutContinue" => Some("CONTBTN"),
                 "hall" => Some("HALLGBTN"), "replay" => Some("REPLYBTN"), "startDriver" => Some("ODRIVBTN"),
                 _ => None,
             }.and_then(|name| ctx.art.ui_image(name)).or_else(|| (*button == "hall").then(|| ctx.art.ui_image("HALLBTN")).flatten())
         } else { None };
-        let style = if blank_bar {
-            ButtonStyle::ClassicBlank { go: *button == "go" }
-        } else if art && matches!(*button, "go" | "startDriver" | "hall") {
+        let style = if art && matches!(*button, "go" | "startDriver" | "hall") {
             ButtonStyle::AnimatedGo
         } else if art {
             ButtonStyle::Hotspot
@@ -271,17 +259,39 @@ pub fn frame(ui: &mut Ui, ctx: &mut MenuContext, spec: &FrameSpec) -> FrameOut {
         let mut rect = button_rect(button);
         if let Some(x) = ignition.filter(|_| art) {
             rect = [x, 405.0, 50.0, 50.0];
-        } else if sheet.is_some() && !blank_bar {
+        } else if sheet.is_some() {
             let x = match *button { "driver" | "hall" => 17.0, "garage" => 255.0, "aboutContinue" => 449.0, _ => rect[0] };
             rect = [x, if *button == "aboutContinue" { 404.0 } else { 410.0 }, 115.0, 40.0];
             // Bilinear filtering spreads the bright baked bevel half a texel into the black gutter.
             // Cover it under the current tab without moving the sprite or its hit target.
-            if current && matches!(*button, "driver" | "races" | "garage" | "multi" | "mudroom") {
+            if current && matches!(*button, "driver" | "races" | "garage" | "multi") {
                 ui.fill([rect[0] - 0.5, rect[1] - 0.5, rect[2] + 1.0, rect[3] + 1.0], [0, 0, 0, 255]);
             }
         }
         if ui.button_art(&format!("bar.{button}"), rect, &ctx.tr(label), style, enabled, sound, sheet.as_ref()) {
             action = Some(*act);
+        }
+    }
+    if spec.bar == Bar::Main {
+        let current = art && spec.current == Some(BarAction::Mudroom);
+        let r = MUDROOM_KEY_RECT;
+        let label = ctx.tr("Mudroom Events");
+        let hot = !current && ui.hovered_rect(r);
+        if art {
+            // A thin blank metal key as wide as Multiplayer, with a small single-line label.
+            let sheet = ctx.art.ui_image("GNAVBTN");
+            if ui.button_art("bar.mudroom", r, &label, ButtonStyle::Hotspot, !current, "STARTOFF", sheet.as_ref()) {
+                action = Some(BarAction::Mudroom);
+            }
+            let font = FontKind::ArialPx(9, true);
+            let lh = ui.line_height(font);
+            let w = ui.text_width(font, &label);
+            let fg = if current { [52, 52, 56, 255] } else if hot { [0, 92, 196, 255] } else { [16, 16, 18, 255] };
+            let x = (r[0] + (r[2] - w) / 2.0).round();
+            let y = (r[1] + (r[3] - lh) / 2.0).round();
+            ui.text_clipped(font, x, y, &label, fg, None);
+        } else if ui.button_art("bar.mudroom", r, &label, ButtonStyle::Bar { current, go: false, primary: false }, !current, "STARTOFF", None) {
+            action = Some(BarAction::Mudroom);
         }
     }
     // The window controls share a fixed row above Options.
@@ -337,7 +347,8 @@ mod tests {
 
     #[test]
     fn the_bars() {
-        assert_eq!(bar_buttons(Bar::Main).len(), 6);
+        assert_eq!(bar_buttons(Bar::Main).len(), 5);
+        assert_eq!(MUDROOM_KEY_RECT, [374.0, 454.0, 115.0, 18.0]);
         assert_eq!(button_rect("go"), [508.0, 408.0, 118.0, 44.0]);
         // Race Again is the modern stage's own.
         assert!(bar_buttons(Bar::Results).iter().any(|b| b.0 == "again" && b.3));

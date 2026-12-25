@@ -215,8 +215,8 @@
 ### Mudroom Events
 
 - **Mudroom Events** (OMC only, the `mudroom` screen): the async event wall from `async-multiplayer-ideas/FLOWS.md` on the
-  640 x 480 bitmap menus. A **Mudroom Events** key joins the bottom bar (the art pack's six-key layout: Driver Check-in,
-  Races, Garage, Multiplayer, Mudroom Events, GO). The wall draws the `MUDROOM.POD` backdrop, the fixed `NEWEVBTN` plate,
+  640 x 480 bitmap menus. The classic main bar keeps its original five keys (Driver Check-in, Races, Garage, Multiplayer,
+  GO); a thin small **Mudroom Events** key the width of Multiplayer sits under it. The wall draws the `MUDROOM.POD` backdrop, the fixed `NEWEVBTN` plate,
   taped flyers (`PSTRBTN`) in a clipped, wheel and button scrolling row with track previews, `GHSTBTN`, one
   `EOPENBTN`/`EFULLBTN` tag, live title, presenter, time to beat, settings, and a lineup. The art pack is bundled as
   `assets/mudroom/*.png` (high-resolution PNGs generated from `mudroom-art/source`, transparency already keyed) and
@@ -292,12 +292,11 @@
   flyers are the only smaller poster view. The lower-left button under the boots (`9..124`, `432..472`) replaces the
   old Continue position: it says **Back** before a race (a new untimed draft, or an event the player has not raced)
   and **Continue** after a race (photo chooser, timed draft, posted page, or an event already raced); it closes the
-  photo chooser when open, otherwise returns to the wall (Share sits at the top of the left column on the event and
-  posted pages). The primary action sits at the standard lower-right GO spot
-  (`508..626`, `408..452`) as a **custom steel key**: just `GO`, or disabled `OUT OF ATTEMPTS` (every page, including
+  photo chooser when open, otherwise returns to the wall. The primary action sits at the standard lower-right GO spot
+  (`508..623`, `410..450`) as the **original classic menu GO button** (`GOBTN` art): just `GO`, or disabled `OUT OF ATTEMPTS` (every page, including
   the event page; a small `Attempt n of m` sits under the event page's key, or `EVENT FULL` under its disabled `GO`
-  when the player cannot join a full event). Classic menus use the bundled high-resolution rectangular blank `GCLASBTN` (not the stock oval GO sheet or
-  the flat yellow primary button) and the modern skin draws a steel fallback key. The photo chooser offers 12
+  when the player cannot join a full event). The event page's Share sits just above GO (and at the bottom-right
+  action spot on the posted page). The modern skin draws its GO key. The photo chooser offers 12
   pre-generated shots to every player (4 moments across 3 cameras for the presenter; 12 moments of the presenter's
   camera for a locked competitor) in a 2-column column beside the poster (never over it) while the hero photo and
   whole flyer stay visible and update on every click; there is no separate Use This Photo button (clicking a shot uses
@@ -317,9 +316,9 @@
   untimed draft being built is kept too: leaving for Races and clicking **NEW EVENT** again resumes it with the
   entered title, trucks, attempts and ghost (while track, laps and weather refresh from the Races screen); only a
   finished timed draft starts a fresh event. The classic
-  Main bar uses the high-resolution generic blank keys (`GCLASBTN`, `GNAVBTN`, `GOVALBTN` PNGs from
-  `mudroom-art/buttons/masters`) with crisp drawn labels (including GO) and sits at the same place on every screen,
-  Mudroom included.
+  Main bar uses the original UI.POD button bitmaps along the bottom (Driver Check-in, Races, Garage, Multiplayer,
+  GO) with no dark cover strip; the thin Mudroom Events key sits under Multiplayer. The original 115 px button
+  sheets are drawn with nearest sampling, so their keyed magenta edge never bleeds into a pink outline.
 
 ### Display
 

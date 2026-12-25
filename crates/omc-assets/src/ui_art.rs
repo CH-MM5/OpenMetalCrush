@@ -122,8 +122,9 @@ pub fn ui_image(vfs: &PodSet, name: &str) -> Option<Image> {
     let mut image = decode_bmp(&bytes)?;
     if name.ends_with("BTN") {
         for pixel in image.rgba.chunks_exact_mut(4) {
+            // Clear the key colour as well as alpha, so filtered sampling cannot bleed magenta into the key's edge.
             if pixel[..3] == [255, 0, 255] {
-                pixel[3] = 0;
+                pixel.copy_from_slice(&[0, 0, 0, 0]);
             }
         }
     }
