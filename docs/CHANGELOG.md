@@ -287,9 +287,11 @@
   window controls, the left input column and the bottom-right watermark) with roomier full-width inputs on the left
   over the wall (event name, photo row and stacked full-width TRUCKS / ATTEMPTS / GHOST selects, no modern panel box,
   repeated title, host, time, rules, trucks-in or lineup), no dimming over the art, and no main-menu bar; the main wall
-  flyers are the only smaller poster view. **Back** replaces Continue and sits under the boots at the lower left
-  (`9..124`, `432..472`): it closes the photo chooser when open, otherwise returns to the wall (Share sits at the top
-  of the left column on the event and posted pages). The primary action sits at the standard lower-right GO spot
+  flyers are the only smaller poster view. The lower-left button under the boots (`9..124`, `432..472`) replaces the
+  old Continue position: it says **Back** before a race (a new untimed draft, or an event the player has not raced)
+  and **Continue** after a race (photo chooser, timed draft, posted page, or an event already raced); it closes the
+  photo chooser when open, otherwise returns to the wall (Share sits at the top of the left column on the event and
+  posted pages). The primary action sits at the standard lower-right GO spot
   (`508..626`, `408..452`) as a **custom steel key** showing the attempt line
   (`GO RACE · ATTEMPT 1 OF 3`, `GO AGAIN · ATTEMPT 2 OF 3`, `GO AGAIN · UNLIMITED`, `RACE · ATTEMPT 1 OF 3`, or disabled `OUT OF ATTEMPTS`):
   classic menus use the bundled high-resolution rectangular blank `GCLASBTN` (not the stock oval GO sheet or the flat

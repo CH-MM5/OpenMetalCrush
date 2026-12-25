@@ -171,14 +171,30 @@ impl Mudroom {
         ui.text_in(font, r, text, [255, 255, 255, 255], Align::Centre);
     }
 
-    /// The Back button under the boots: closes the photo chooser when it is open, else returns to the wall.
+    /// The lower-left button under the boots: **Back** before a race, **Continue** after one (photo chooser, timed
+    /// draft, posted page, or an event the player has already raced). It closes the photo chooser when open, else
+    /// returns to the wall.
     fn back_button(&mut self, ui: &mut Ui, ctx: &mut MenuContext) {
+        let after_race = if ctx.data.mudroom.photo_editing {
+            true
+        } else {
+            match &ctx.data.mudroom.open {
+                MudroomOpen::Make => ctx.data.mudroom.draft.has_time(),
+                MudroomOpen::Posted { .. } => true,
+                MudroomOpen::Detail { id } => {
+                    let pid = &ctx.data.mudroom.player_id;
+                    ctx.data.mudroom.event(id).and_then(|ev| ev.racer(pid)).is_some_and(|r| r.attempts > 0)
+                }
+                MudroomOpen::Wall => false,
+            }
+        };
+        let label = if after_race { "Continue" } else { "Back" };
         let (style, sheet) = if ui.skin == Skin::Classic {
             (ButtonStyle::ClassicBlank { go: false }, ctx.art.ui_image("GOVALBTN"))
         } else {
             (ButtonStyle::Bar { current: false, go: false, primary: false }, None)
         };
-        if ui.button_art("mudroom.back", BACK_RECT, "Back", style, true, "STARTOFF", sheet.as_ref()) {
+        if ui.button_art("mudroom.back", BACK_RECT, label, style, true, "STARTOFF", sheet.as_ref()) {
             if ctx.data.mudroom.photo_editing {
                 if matches!(ctx.data.mudroom.open, MudroomOpen::Make) && ctx.data.mudroom.draft.has_time() {
                     let name = player_name(ctx);
@@ -1486,8 +1502,7 @@ mod tests {
         let mut s3 = h.with(&net, |ctx| Mudroom::new(ctx)).0;
         let _ = h.frame(&mut s3, &net, None, "", vec![]);
         assert!(!h.texts.iter().any(|t| t.contains("COPY EVENT")), "Copy Event is gone: {:?}", h.texts);
-        assert!(h.texts.iter().any(|t| t == "Back"));
-        assert!(!h.texts.iter().any(|t| t.contains("Continue")), "the old Continue button is gone: {:?}", h.texts);
+        assert!(h.texts.iter().any(|t| t == "Continue"), "a posted event is after the race: {:?}", h.texts);
         assert!(!h.texts.iter().any(|t| t.contains("BACK TO THE WALL")), "the big poster page has one Back under the boots, not a second back button");
 
         // A server copy replaces the local event in place.
@@ -1601,6 +1616,7 @@ mod tests {
         assert!(h.texts.iter().any(|t| t == "BIG FRONT 00:01.50"), "{:?}", h.texts);
         assert!(h.texts.iter().any(|t| t == "RACE CAM 00:02.00"), "{:?}", h.texts);
         assert!(!h.texts.iter().any(|t| t.contains("USE THIS PHOTO")), "the chooser has no Use This Photo button: {:?}", h.texts);
+        assert!(h.texts.iter().any(|t| t == "Continue"), "after a race the lower-left button says Continue: {:?}", h.texts);
         // Second tile (BIG FRONT): choosing it updates the draft camera and photo without leaving the chooser.
         let _ = h.frame(&mut s, &net, Some([602.0, 158.0]), "", vec![]);
         assert_eq!(h.data.mudroom.draft.cam, 1);
@@ -1747,6 +1763,8 @@ mod tests {
         assert_eq!(h.data.mudroom.draft.track_file.as_deref(), Some("LEARNING.SIT"));
         assert_eq!(h.data.mudroom.draft.laps, 5);
         assert_eq!(h.data.mudroom.draft.condition, "DUSK");
+        assert!(h.texts.iter().any(|t| t == "Back"), "before the first race the lower-left button says Back: {:?}", h.texts);
+        assert!(!h.texts.iter().any(|t| t == "Continue"), "no Continue before a race: {:?}", h.texts);
         assert!(h.texts.iter().any(|t| t == "LEARNING TO FLY"), "the poster carries the Races setup: {:?}", h.texts);
         assert!(h.texts.iter().any(|t| t.contains("5 Laps") && t.contains("Dusk")), "{:?}", h.texts);
         // The GO RACE button starts a race on that exact Races setup.
@@ -1834,15 +1852,14 @@ mod tests {
     }
 
     #[test]
-    fn the_big_poster_page_is_full_height_with_only_back() {
+    fn the_big_poster_page_is_full_height_with_continue_after_a_race() {
         let mut h = Harness::new();
         let net = NetView::default();
         let (mut s, _) = h.with(&net, |ctx| Mudroom::new(ctx));
         let _ = h.frame(&mut s, &net, Some([200.0, 274.0]), "", vec![]);
         assert!(matches!(h.data.mudroom.open, MudroomOpen::Detail { .. }));
         let _ = h.frame(&mut s, &net, None, "", vec![]);
-        assert!(h.texts.iter().any(|t| t == "Back"), "the big page has its Back button under the boots: {:?}", h.texts);
-        assert!(!h.texts.iter().any(|t| t.contains("Continue")), "Continue was renamed Back: {:?}", h.texts);
+        assert!(h.texts.iter().any(|t| t == "Continue"), "an event the player has raced shows Continue under the boots: {:?}", h.texts);
         for main in ["Driver Check-in", "Garage", "Multiplayer", "GO"] {
             assert!(!h.texts.iter().any(|t| t == main), "no main menu buttons on the big poster page: {main}: {:?}", h.texts);
         }
