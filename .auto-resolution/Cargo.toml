@@ -1,0 +1,83 @@
+[workspace]
+resolver = "2"
+members = [
+  "crates/omc-rules",
+  "crates/omc-script",
+  "crates/omc-sim",
+  "crates/omc-assets",
+  "crates/omc-render",
+  "crates/omc-ui",
+  "crates/omc-audio",
+  "crates/omc-net",
+  "crates/mtmnet",
+  "crates/openmetalcrush",
+]
+# The vendored OpenPhotex crates build as outside packages, as they did from ../OpenPhotex: optimised in dev and test
+# builds (`profile.dev.package."*"`), which the traces were recorded with.
+exclude = ["vendor"]
+
+[workspace.package]
+# Always the version of the OpenMTM2 release this matches (docs/PARITY.md). Never picked on its own.
+version = "0.9.0"
+edition = "2021"
+license = "Apache-2.0"
+rust-version = "1.95"
+publish = false
+
+[workspace.dependencies]
+# OpenPhotex's Rust port, vendored (vendor/openphotex, tools/vendor-openphotex.sh).
+openphotex = { path = "vendor/openphotex/openphotex" }
+openphotex-sim = { path = "vendor/openphotex/openphotex-sim" }
+# Pinned for the whole workspace; upgraded on purpose only.
+wgpu = { version = "30.0.2", default-features = false, features = ["std", "parking_lot", "dx12", "metal", "vulkan", "wgsl"] }
+wgpu-hal = { version = "30.0.2", default-features = false, features = ["vulkan"] }
+ash = "0.38.0"
+openxr = { version = "0.19", features = ["loaded"] }
+winit = "0.30.13"
+glam = { version = "0.34.3", features = ["bytemuck"] }
+bytemuck = { version = "1.25.2", features = ["derive"] }
+gilrs = "0.11.2"
+rayon = "1.12.0"
+pollster = "1.0.3"
+crossbeam-channel = "0.5.17"
+# WGSL composed from modules (#import, #ifdef) on the naga wgpu 30 uses.
+naga_oil = { version = "0.23.0", default-features = false }
+# The race HUD (and later the Options, console and dev panels), on wgpu 30.
+egui = { version = "0.37.0", default-features = false, features = ["default_fonts"] }
+egui-wgpu = { version = "0.37.0", default-features = false }
+# The menus' text in the system's fonts (Trebuchet MS, Arial), rasterised as OpenMTM2's page draws it.
+ab_glyph = "=0.2.32"
+# Sound: the mixer, playback rate, panning; WAV, OGG and MP3 decoding (what a browser decodeAudioData does for OpenMTM2).
+kira = { version = "=0.12.6", default-features = false, features = ["cpal", "wav", "pcm", "ogg", "vorbis", "mp3", "adpcm"] }
+# Peak resident memory for the perf harness report (getrusage).
+libc = "0.2"
+# Online rooms (omc-net room_transport): one WebSocket per room server on a small tokio runtime thread, TLS by rustls
+# with ring and webpki's roots (no OpenSSL or aws-lc, so it cross-builds for Windows with cargo xwin).
+tokio = { version = "=1.54.1", default-features = false, features = ["rt", "net", "time", "sync", "macros"] }
+tokio-tungstenite = { version = "=0.30.0", default-features = false, features = ["handshake"] }
+tokio-rustls = { version = "=0.26.6", default-features = false, features = ["ring", "tls12"] }
+rustls = { version = "=0.23.46", default-features = false, features = ["ring", "std", "tls12"] }
+webpki-roots = "=1.0.12"
+futures-util = { version = "=0.3.34", default-features = false, features = ["sink", "std"] }
+url = "=2.5.9"
+# The POD manager's mtm2.com tab (openmetalcrush::pod_downloads): HTTPS by ureq over the same rustls with ring and webpki's
+# roots as the rooms, SHA-256 to check a download against mtm2.com's catalog, the catalog's JPEG thumbnails.
+ureq = { version = "=3.5.2", default-features = false, features = ["rustls"] }
+sha2 = "=0.10.9"
+getrandom = "=0.2.17"
+zune-jpeg = "=0.5.15"
+# Imported extensions' code (omc-script): quickjs-ng 0.18.0. OpenMTM2 runs the same crate built to WebAssembly
+# (tools/vendor-script-wasm.sh), so both games give a script the same results.
+rquickjs = "=0.15.0"
+
+# wgpu-hal 30.0.2 with wgpu 31's fix for a crash under Direct3D 12 (vendor/wgpu-hal/OMC_PATCH.md): out with wgpu 31.
+[patch.crates-io]
+wgpu-hal = { path = "vendor/wgpu-hal" }
+
+[profile.release]
+debug = 1
+lto = "thin"
+codegen-units = 1
+
+[profile.dev.package."*"]
+opt-level = 2
