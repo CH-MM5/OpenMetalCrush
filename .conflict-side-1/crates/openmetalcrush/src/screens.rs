@@ -2179,7 +2179,14 @@ impl Game {
                         let is_draft = pending.kind == "draft";
                         let wheels = mudroom_wheels;
                         let camera = photo_result.as_ref().map_or(0, |p| p.cam);
-                        let choices = photo_result.as_ref().map(|p| p.choices.clone()).unwrap_or_default();
+                        let mut choices = photo_result.as_ref().map(|p| p.choices.clone()).unwrap_or_default();
+                        // A slower run keeps the better run's screenshot; add that photo to the chooser as an option
+                        // (selected by default because it remains the stored photo) alongside the new race's shots.
+                        if let Some(old) = data.mudroom.kept_photo_choice(&pending, time_ms) {
+                            if !choices.iter().any(|c| c.image == old.image) {
+                                choices.insert(0, old);
+                            }
+                        }
                         let toast = data.mudroom.apply_run(
                             &pending, &pname, time_ms, wheels, photo, replay_text, ghost_truck, camera,
                         );

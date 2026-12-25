@@ -849,9 +849,9 @@ impl Mudroom {
         }
     }
 
-    /// The big poster's pre-captured photo chooser: the race's 4:3 screenshots (12 choices) sit in a gold-framed
-    /// column beside the poster (never over it), leaving the hero photo and the whole flyer visible. A slower attempt
-    /// keeps the better run's photo by default and offers KEEP THIS PHOTO; clicking a new shot applies it immediately.
+    /// The big poster's pre-captured photo chooser: the race's 4:3 screenshots sit in a gold-framed column beside
+    /// the poster (never over it), leaving the hero photo and whole flyer visible. The stored photo is one of the
+    /// choices and is selected by default; clicking any shot applies it immediately.
     fn photo_picker(&mut self, ui: &mut Ui, ctx: &mut MenuContext) {
         let choices = ctx.data.mudroom.photo_choices.clone();
         let pid = ctx.data.mudroom.player_id.clone();
@@ -866,35 +866,28 @@ impl Mudroom {
             }),
             MudroomOpen::Wall => None,
         };
-        let can_keep = current.as_deref().is_some_and(|cur| !choices.iter().any(|c| c.image == cur));
-        // A dark gold-framed panel with a gold heading makes the picker stand out beside the brick wall and poster.
-        ui.round_box([506.0, 104.0, 130.0, 342.0], 6.0, 1.0, [18, 16, 14, 242], [10, 9, 8, 248], GOLD, None);
-        let header = [510.0, 109.0, 122.0, 18.0];
-        ui.round_box(header, 3.0, 0.0, GOLD, [232, 172, 5, 255], GOLD, None);
-        ui.text_in(FontKind::ArialPx(10, true), header, "CHOOSE PHOTO", INK, Align::Centre);
-        let (px, pw) = (510.0, 122.0);
-        let sub = if can_keep { "NEW SHOTS · OR KEEP YOURS" } else { "4:3 RACE SHOTS · CLICK TO USE" };
-        let sub_font = FontKind::ArialPx(6, true);
-        let sub_w = ui.text_width(sub_font, sub);
-        ui.text_clipped(sub_font, px + (pw - sub_w) / 2.0, 130.0, sub, [214, 208, 196, 255], None);
-        let mut keep = false;
-        if can_keep && ui.button("mudroom.photo_keep", [px, 138.0, pw, 20.0], "KEEP THIS PHOTO", ButtonStyle::Primary, true) {
-            keep = true;
-        }
-        let grid_y: f32 = if can_keep { 162.0 } else { 142.0 };
         let n = choices.len();
         let cols = 2usize;
         let rows = ((n + cols - 1) / cols).max(1);
         let gap = 4.0;
-        let avail_h = (440.0 - grid_y).max(24.0);
+        let (panel_x, panel_w) = (506.0, 130.0);
+        let (px, pw) = (510.0, 122.0);
+        let grid_y: f32 = 132.0;
+        let avail_h = (452.0 - grid_y).max(24.0);
         let max_w = (pw - gap * (cols as f32 - 1.0)) / cols as f32;
         let max_h = (avail_h - gap * (rows as f32 - 1.0)) / rows as f32;
         let tw = max_w.min(max_h * 4.0 / 3.0);
         let th = tw * 0.75;
+        let grid_h = rows as f32 * th + (rows as f32 - 1.0) * gap;
+        ui.round_box([panel_x, 104.0, panel_w, grid_y + grid_h + 8.0 - 104.0], 6.0, 1.0, [18, 16, 14, 242], [10, 9, 8, 248], GOLD, None);
+        let header = [px, 109.0, pw, 18.0];
+        ui.round_box(header, 3.0, 0.0, GOLD, [232, 172, 5, 255], GOLD, None);
+        let hf = FontKind::ArialPx(10, true);
+        let hlh = ui.line_height(hf);
+        text_center(ui, hf, header[0] + header[2] / 2.0, (header[1] + (header[3] - hlh) / 2.0).round(), "PHOTO", INK);
         let mut picked: Option<MudroomPhotoChoice> = None;
         if n == 0 {
-            ui.text_clipped(FontKind::ArialPx(8, true), px, grid_y + 20.0, "NO SCREENSHOTS.", [210, 200, 184, 255], None);
-            ui.text_clipped(FontKind::ArialPx(6, true), px, grid_y + 34.0, "GO AGAIN TO CAPTURE A 4:3 SHOT.", [170, 166, 156, 255], None);
+            text_center(ui, FontKind::ArialPx(8, true), px + pw / 2.0, grid_y + 16.0, "NO PHOTO", [190, 186, 176, 255]);
         }
         for (i, c) in choices.iter().enumerate() {
             let row = i / cols;
@@ -921,11 +914,6 @@ impl Mudroom {
             if ui.hit_button(&format!("mudroom.shot.{i}"), rect, true) {
                 picked = Some(c.clone());
             }
-        }
-        if keep {
-            // The better run's photo stays on the poster (it was never overwritten); just close the chooser.
-            ctx.data.mudroom.photo_editing = false;
-            ctx.data.dirty.mudroom = true;
         }
         if let Some(c) = picked {
             ctx.data.mudroom.choose_photo(c.camera, c.image);
@@ -979,13 +967,7 @@ impl Mudroom {
             if !left {
                 draw_wrapped(ui, FontKind::ArialPx(8, true), info_x, info_y, pw - 8.0, "BEST LAP STAYS ON THE POSTER", [190, 186, 176, 255], 10.0);
             }
-            let label = if !left {
-                "OUT OF ATTEMPTS".to_string()
-            } else if limit < 0 {
-                "RACE\nTHE GHOSTS".to_string()
-            } else {
-                format!("RACE\nATTEMPT {} OF {}", attempts + 1, limit)
-            };
+            let label = if left { "RACE".to_string() } else { "OUT OF ATTEMPTS".to_string() };
             if action_button(ui, ctx, "mudroom.race", GO_RECT, &label, left, "GOOFF") {
                 match self.start_race(ctx, &ev, "event", &name) {
                     Ok(()) => {}
@@ -1005,7 +987,7 @@ impl Mudroom {
         Nav::Stay
     }
 
-    /// Starts a Mudroom race on an event, or the draft's `GO RACE` / `GO AGAIN`.
+    /// Starts a Mudroom race on an event, or the draft's `GO`.
     fn start_race(&mut self, ctx: &mut MenuContext, ev: &MudroomEvent, kind: &str, name: &str) -> Result<(), String> {
         let rules = ev.rules.clone();
         let track_file = mudroom_track_for(ctx, &rules);
@@ -1059,7 +1041,7 @@ impl Mudroom {
         Ok(())
     }
 
-    /// Starts the draft's race (`GO RACE` / `GO AGAIN`).
+    /// Starts the draft's race (`GO`).
     fn start_draft_race(&mut self, ctx: &mut MenuContext, name: &str) -> Result<(), String> {
         if !ctx.data.mudroom.draft.can_run() {
             return Err("Out of attempts on this event.".into());
@@ -1209,20 +1191,14 @@ impl Mudroom {
             mud.draft.title = draft_title(&mud.draft.title);
             draft_changed = true;
         }
-        // Photo row: a full-width gold chooser button (hard to miss) opens the race's 4:3 screenshots.
+        // Photo row: a full-width gold PHOTO button (hard to miss) opens the race's 4:3 screenshots.
         if has_time {
             if !mud.photo_choices.is_empty() {
-                let label = if mud.draft.photo_image.is_some() { "CHANGE PHOTO" } else { "CHOOSE PHOTO" };
-                if ui.button("mudroom.photo_pick", [field_x, py + 42.0, field_w, 22.0], label, ButtonStyle::Primary, true) {
+                if ui.button("mudroom.photo_pick", [field_x, py + 42.0, field_w, 22.0], "PHOTO", ButtonStyle::Primary, true) {
                     do_photo = true;
                 }
-            } else {
-                let (msg, color) = if mud.draft.photo_image.is_some() {
-                    ("4:3 RACE SHOT", [150, 220, 150, 255])
-                } else {
-                    ("NO PHOTO", [190, 186, 176, 255])
-                };
-                ui.text_clipped(FontKind::ArialPx(8, true), field_x, py + 47.0, msg, color, None);
+            } else if mud.draft.photo_image.is_none() {
+                ui.text_clipped(FontKind::ArialPx(8, true), field_x, py + 47.0, "NO PHOTO", [190, 186, 176, 255], None);
             }
         }
         let selects_y = if has_time { py + 66.0 } else { py + 44.0 };
@@ -1251,8 +1227,8 @@ impl Mudroom {
             mud.draft.ghost = if ghost_i == 1 { "hard".into() } else { "soft".into() };
             draft_changed = true;
         }
-        // Racing is the host's primary action at the standard lower-right GO spot: a custom steel key showing the
-        // attempt number and limit (GO RACE / GO AGAIN · ATTEMPT n OF m), disabled when attempts are spent.
+        // Racing is the host's primary action at the standard lower-right GO spot: a custom steel key labelled GO,
+        // disabled when attempts are spent.
         if has_time {
             ui.text_clipped(FontKind::ArialPx(8, true), field_x, row3 + 37.0, "SAVED ON THE WALL", [150, 220, 150, 255], None);
         }
@@ -1526,7 +1502,7 @@ mod tests {
         let name = h.data.profiles.current_driver().name.clone();
         h.data.mudroom.save_draft(&name, 2_000_000);
         let (_, _) = h.frame(&mut s2, &net, None, "", vec![]);
-        assert!(h.texts.iter().any(|t| t.contains("GO AGAIN")), "the host's attempt is the primary action: {:?}", h.texts);
+        assert!(h.texts.iter().any(|t| t == "GO"), "the host's attempt is the primary action: {:?}", h.texts);
         assert!(h.texts.iter().any(|t| t.contains("SAVED ON THE WALL")), "{:?}", h.texts);
         assert!(!h.texts.iter().any(|t| t.contains("POST EVENT")), "no Post Event button: {:?}", h.texts);
         let own = h.data.mudroom.events.first().expect("auto-saved event").clone();
@@ -1599,7 +1575,7 @@ mod tests {
         });
         let _ = h.frame(&mut s, &net, None, "", vec![]);
         assert!(h.texts.iter().any(|t| t.contains("Unlimited Attempts")), "unlimited attempts wording: {:?}", h.texts);
-        assert!(h.texts.iter().any(|t| t.contains("GO RACE") && t.contains("UNLIMITED")), "the GO key says UNLIMITED: {:?}", h.texts);
+        assert!(h.texts.iter().any(|t| t == "GO"), "the action key is just GO: {:?}", h.texts);
         assert!(!h.texts.iter().any(|t| t.contains('\u{221e}')), "no infinity glyph: {:?}", h.texts);
     }
 
@@ -1652,15 +1628,15 @@ mod tests {
             Mudroom::new(ctx)
         });
         let _ = h.frame(&mut s, &net, None, "", vec![]);
-        assert!(h.texts.iter().any(|t| t == "4:3 RACE SHOTS · CLICK TO USE"), "{:?}", h.texts);
-        assert!(!h.texts.iter().any(|t| t == "KEEP THIS PHOTO"), "no keep option when there was no prior shot: {:?}", h.texts);
+        assert!(h.texts.iter().any(|t| t == "PHOTO"), "{:?}", h.texts);
+        assert!(!h.texts.iter().any(|t| t.contains("KEEP") || t.contains("CLICK TO USE")), "no descriptive copy or keep button: {:?}", h.texts);
         assert!(h.texts.iter().any(|t| t == "RIGHT 00:01.00"), "{:?}", h.texts);
         assert!(h.texts.iter().any(|t| t == "BIG FRONT 00:01.50"), "{:?}", h.texts);
         assert!(h.texts.iter().any(|t| t == "RACE CAM 00:02.00"), "{:?}", h.texts);
         assert!(!h.texts.iter().any(|t| t.contains("USE THIS PHOTO")), "the chooser has no Use This Photo button: {:?}", h.texts);
         assert!(h.texts.iter().any(|t| t == "Continue"), "after a race the lower-left button says Continue: {:?}", h.texts);
         // Second tile (BIG FRONT): choosing it updates the draft camera and photo without leaving the chooser.
-        let _ = h.frame(&mut s, &net, Some([602.0, 164.0]), "", vec![]);
+        let _ = h.frame(&mut s, &net, Some([602.0, 154.0]), "", vec![]);
         assert_eq!(h.data.mudroom.draft.cam, 1);
         assert_eq!(h.data.mudroom.draft.photo_image.as_deref(), Some("data:image/png;base64,BBBB"));
         assert!(h.data.mudroom.photo_editing);
@@ -1673,38 +1649,48 @@ mod tests {
     }
 
     #[test]
-    fn a_slower_attempt_keeps_the_best_photo_and_the_chooser_offers_keep() {
+    fn a_slower_attempt_keeps_the_best_photo_as_a_selected_chooser_option() {
         let mut h = Harness::new();
         let net = NetView::default();
         let (mut s, _) = h.with(&net, |ctx| {
             let mud = &mut ctx.data.mudroom;
             mud.new_draft();
-            mud.draft.title = "KEEP MY SHOT".into();
+            mud.draft.title = "OLD SHOT".into();
             mud.finish_draft_run(99_000, 0);
             mud.draft.photo_image = Some("data:image/png;base64,OLD".into());
             mud.draft.cam = 1;
-            mud.photo_choices = (0..3)
+            mud.photo_choices = (1..4)
                 .map(|c| MudroomPhotoChoice {
                     camera: c,
-                    time_ms: 1_000 + u32::from(c) * 500,
-                    image: format!("data:image/png;base64,{}", ["NEW0", "NEW1", "NEW2"][c as usize]),
+                    time_ms: 1_000 + c as u32 * 500,
+                    image: format!("data:image/png;base64,{}", ["NEW0", "NEW1", "NEW2"][c as usize - 1]),
                 })
                 .collect();
+            // The stored better-run photo is the first chooser option (and matches the current photo: selected).
+            mud.photo_choices.insert(0, MudroomPhotoChoice {
+                camera: 1, time_ms: 99_000, image: "data:image/png;base64,OLD".into(),
+            });
             mud.photo_editing = true;
             Mudroom::new(ctx)
         });
         let _ = h.frame(&mut s, &net, None, "", vec![]);
-        assert!(h.texts.iter().any(|t| t == "KEEP THIS PHOTO"), "the old better shot can be kept: {:?}", h.texts);
-        assert!(h.texts.iter().any(|t| t == "NEW SHOTS · OR KEEP YOURS"), "{:?}", h.texts);
-        // Keeping closes the chooser without touching the stored better-run photo.
-        let _ = h.frame(&mut s, &net, Some([571.0, 148.0]), "", vec![]);
-        assert!(!h.data.mudroom.photo_editing);
+        assert!(h.texts.iter().any(|t| t == "PHOTO"), "the picker heading is a single word: {:?}", h.texts);
+        assert!(h.texts.iter().any(|t| t == "BIG FRONT 01:39.00"), "the old shot is an option: {:?}", h.texts);
+        assert!(!h.texts.iter().any(|t| t.contains("KEEP") || t.contains("NEW SHOTS") || t.contains("CLICK")), "no keep button or descriptive copy: {:?}", h.texts);
+        // The stored best photo is current by default; choosing another applies it, and the old option remains.
         assert_eq!(h.data.mudroom.draft.photo_image.as_deref(), Some("data:image/png;base64,OLD"));
-        assert_eq!(h.data.mudroom.draft.cam, 1);
-        // Back in the editor, the photo chooser is a full-width gold button that is easy to spot.
+        let _ = h.frame(&mut s, &net, Some([602.0, 154.0]), "", vec![]);
+        assert_eq!(h.data.mudroom.draft.photo_image.as_deref(), Some("data:image/png;base64,NEW0"));
+        let _ = h.frame(&mut s, &net, Some([539.0, 154.0]), "", vec![]);
+        assert_eq!(h.data.mudroom.draft.photo_image.as_deref(), Some("data:image/png;base64,OLD"));
+        // Backing out closes the chooser keeping the stored photo; the editor uses the same one-word PHOTO button.
+        let _ = h.frame(&mut s, &net, Some([66.0, 452.0]), "", vec![]);
+        assert!(!h.data.mudroom.photo_editing);
+        assert_eq!(h.data.mudroom.open, MudroomOpen::Make);
+        assert_eq!(h.data.mudroom.draft.photo_image.as_deref(), Some("data:image/png;base64,OLD"));
         let _ = h.frame(&mut s, &net, None, "", vec![]);
-        assert!(h.texts.iter().any(|t| t == "CHANGE PHOTO"), "the editor asks for a change through a prominent button: {:?}", h.texts);
-        assert!(!h.texts.iter().any(|t| t.contains("4:3 RACE SHOT")), "the tiny caption is replaced by the button: {:?}", h.texts);
+        assert!(h.texts.iter().any(|t| t == "PHOTO"), "the editor's gold button says PHOTO: {:?}", h.texts);
+        assert!(!h.texts.iter().any(|t| t.contains("CHANGE PHOTO") || t.contains("4:3 RACE SHOT")), "no longer caption: {:?}", h.texts);
     }
 
     #[test]
@@ -1759,7 +1745,7 @@ mod tests {
         }
         h.data.mudroom.open = MudroomOpen::Make;
         let _ = h.frame(&mut s, &net, None, "", vec![]);
-        assert!(h.texts.iter().any(|t| t.contains("GO AGAIN") && t.contains("ATTEMPT 2 OF 3")), "the GO key shows the next attempt: {:?}", h.texts);
+        assert!(h.texts.iter().any(|t| t == "GO"), "the action key is just GO: {:?}", h.texts);
         // GO AGAIN sits at the standard lower-right action spot.
         let (_, actions) = h.frame(&mut s, &net, Some([567.0, 430.0]), "", vec![]);
         let req = actions

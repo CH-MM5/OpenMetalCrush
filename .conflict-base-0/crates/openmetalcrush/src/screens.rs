@@ -2186,10 +2186,11 @@ impl Game {
                         // A time set by racing saves a new host event by default (local wall + server post); there is
                         // no separate Post Event step to forget.
                         let saved = is_draft && data.mudroom.save_draft(&pname, omc_rules::mudroom::now_unix_ms()).is_some();
+                        let best_ms = data.mudroom.draft.time_ms.unwrap_or(time_ms);
                         // The pre-generated 4:3 screenshots open on the big poster's photo chooser in the menus.
                         data.mudroom.photo_choices = choices;
                         data.mudroom.photo_editing = !data.mudroom.photo_choices.is_empty();
-                        data.mudroom.toast = Some(if saved { format!("EVENT SAVED · {}", omc_rules::mudroom::fmt_time(time_ms)) } else { toast });
+                        data.mudroom.toast = Some(if saved { format!("EVENT SAVED · {}", omc_rules::mudroom::fmt_time(best_ms)) } else { toast });
                         data.dirty.mudroom = true;
                         let res = RaceResults {
                             request: r.request.clone(),

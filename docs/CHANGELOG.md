@@ -294,25 +294,24 @@
   and **Continue** after a race (photo chooser, timed draft, posted page, or an event already raced); it closes the
   photo chooser when open, otherwise returns to the wall (Share sits at the top of the left column on the event and
   posted pages). The primary action sits at the standard lower-right GO spot
-  (`508..626`, `408..452`) as a **custom steel key** showing the attempt line
-  (`GO RACE · ATTEMPT 1 OF 3`, `GO AGAIN · ATTEMPT 2 OF 3`, `GO AGAIN · UNLIMITED`, `RACE · ATTEMPT 1 OF 3`, or disabled `OUT OF ATTEMPTS`):
-  classic menus use the bundled high-resolution rectangular blank `GCLASBTN` (not the stock oval GO sheet or the flat
-  yellow primary button), the modern skin draws a steel fallback key with the same wrapped label, and the event page's
-  RACE action uses the same spot and art. The photo chooser offers 12 pre-generated shots to every player (4 moments
-  across 3 cameras for the presenter; 12 moments of the presenter's camera for a locked competitor) in a 2x6 column
-  beside the poster (never over it) while the hero photo and whole flyer stay visible and update on every click; there
-  is no separate Use This Photo button (clicking a shot uses it and Back closes the chooser). A slower attempt keeps
-  the better time and the better run's screenshot/camera: the toast says `NOT FASTER · BEST <time> KEPT`, the poster
-  keeps the old photo, and the gold-framed chooser offers `KEEP THIS PHOTO` while still listing the new race's shots;
-  explicitly clicking a new shot (or the editor's full-width gold `CHOOSE PHOTO` / `CHANGE PHOTO` button) replaces
-  it. The chooser panel sits beside the poster with a gold heading so it stands out from the wall. Classic menu bars, including
+  (`508..626`, `408..452`) as a **custom steel key**: just `GO`, or disabled `OUT OF ATTEMPTS` (the event page says
+  `RACE`). Classic menus use the bundled high-resolution rectangular blank `GCLASBTN` (not the stock oval GO sheet or
+  the flat yellow primary button) and the modern skin draws a steel fallback key. The photo chooser offers 12
+  pre-generated shots to every player (4 moments across 3 cameras for the presenter; 12 moments of the presenter's
+  camera for a locked competitor) in a 2-column column beside the poster (never over it) while the hero photo and
+  whole flyer stay visible and update on every click; there is no separate Use This Photo button (clicking a shot uses
+  it and Back closes the chooser). A slower attempt keeps the better time and the better run's screenshot/camera: the
+  toast says `NOT FASTER`, the poster keeps the old photo, and that stored photo is included as one of the chooser's
+  options (selected by default) alongside the new race's shots, so clicking any shot (including the old one again)
+  applies it immediately. The chooser is a gold-framed panel beside the poster headed `PHOTO`, and the editor opens
+  it with a full-width gold `PHOTO` button — one-word labels, no explanatory copy. Classic menu bars, including
   Back and the other Mudroom-page keys, all draw on the bundled high-resolution blank sheets with crisp labels rather
   than the old low-resolution UI.POD button bitmaps.
   `tools/mudroom-poster-parity.py` captures the bitmap big poster and the renderer's static big-poster reference view
   from the same event JSON and diffs the poster crop (now at the full-height poster geometry) to keep the two views in
   step. A timed
   draft (set by racing) auto-saves to the wall and server by default: there is no **Post Event** button, racing is
-  the host's primary action (`GO RACE`, then `GO AGAIN`, with the attempt number and limit on the key), later
+  the host's primary action (`GO`), later
   edits/photo choices update the same saved event (keeping its lineup), and leaving the editor auto-saves. An
   untimed draft being built is kept too: leaving for Races and clicking **NEW EVENT** again resumes it with the
   entered title, trucks, attempts and ghost (while track, laps and weather refresh from the Races screen); only a

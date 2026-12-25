@@ -709,13 +709,16 @@ impl MudroomDraft {
     }
 
     /// Record a finished run: the best time only moves down, the attempt count always goes up and the run is kept.
-    pub fn record_run(&mut self, time_ms: u32, wheels_lost: u8) {
+    /// Returns whether this run was strictly faster than the previous best (or the first finished run).
+    pub fn record_run(&mut self, time_ms: u32, wheels_lost: u8) -> bool {
+        let improved = self.time_ms.is_none_or(|t| time_ms < t);
         if self.time_ms.is_none_or(|t| time_ms <= t) {
             self.time_ms = Some(time_ms);
             self.wheels_lost = wheels_lost.min(4);
         }
         self.runs += 1;
         self.attempt_log.push(MudroomAttempt { time_ms, wheels_lost: wheels_lost.min(4), abandoned: false, ..Default::default() });
+        improved
     }
 
     /// Record an attempt ended before the finish: it spends one attempt and keeps no time or photo.
@@ -1199,11 +1202,16 @@ impl MudroomData {
         }
     }
 
-    /// Records a finished draft run (Flow B or RACE AGAIN) in the draft; returns the toast line.
+    /// Records a finished draft run (Flow B or RACE AGAIN) in the draft; returns the toast line. A slower run keeps
+    /// the previous best time and says so.
     pub fn finish_draft_run(&mut self, time_ms: u32, wheels_lost: u8) -> String {
-        self.draft.record_run(time_ms, wheels_lost);
+        let improved = self.draft.record_run(time_ms, wheels_lost);
         self.open = MudroomOpen::Make;
-        format!("TIME SET · {}", fmt_time(time_ms))
+        if improved {
+            format!("TIME SET · {}", fmt_time(time_ms))
+        } else {
+            format!("NOT FASTER · BEST {} KEPT", fmt_time(self.draft.time_ms.unwrap_or(time_ms)))
+        }
     }
 
     /// Records a finished attempt on `event_id`: updates or adds the player's racer row (keeping the attempt in its
@@ -1212,6 +1220,7 @@ impl MudroomData {
     pub fn record_event_run(&mut self, event_id: &str, player_name: &str, time_ms: u32, wheels_lost: u8) -> String {
         let pid = self.player_id.clone();
         let name = player_name.trim().to_string();
+        let prev_best = self.event(event_id).and_then(|e| e.racer(&pid)).map_or(0, |r| r.best_ms);
         let mut member = false;
         let mut slot = 0usize;
         let mut slots = 8usize;
@@ -1260,6 +1269,8 @@ impl MudroomData {
         self.open = MudroomOpen::Detail { id: event_id.to_string() };
         if !member {
             "EVENT FULL".into()
+        } else if prev_best > 0 && time_ms >= prev_best {
+            format!("NOT FASTER · BEST {} KEPT", fmt_time(prev_best))
         } else if slot == 0 {
             "TIME POSTED".into()
         } else if self.event(event_id).is_some_and(|e| e.racers.iter().find(|r| r.id == pid).is_some_and(|r| r.attempts > 1)) {
@@ -1329,40 +1340,46 @@ impl MudroomData {
         photo: Option<String>, replay: Option<String>, truck: Option<String>, camera: u8,
     ) -> String {
         if pending.kind == "draft" {
+            let prev_best = self.draft.time_ms;
             let toast = self.finish_draft_run(time_ms, wheels_lost);
-            self.draft.cam = camera.min(2);
-            self.set_photo("", photo);
+            // A slower run keeps the better time and the previous (best-run) screenshot; the new race's captures
+            // are still offered in the chooser, so the player can replace it only if they want to.
+            if prev_best.is_none_or(|best| time_ms < best) {
+                self.draft.cam = camera.min(2);
+                self.set_photo("", photo);
+            }
             self.set_draft_replay(replay, truck);
             self.open = MudroomOpen::Make;
             return toast;
         }
         let event_id = pending.event_id.clone();
+        let prev_best = self.event(&event_id).and_then(|e| e.racer(&self.player_id)).map_or(0, |r| r.best_ms);
         let toast = self.record_event_run(&event_id, player_name, time_ms, wheels_lost);
-        // The presenter's camera is the poster's camera: everyone else's shot uses it unchanged.
+        let improved = prev_best == 0 || time_ms < prev_best;
         let pid = self.player_id.clone();
-        let cam = if let Some(ev) = self.event_mut(&event_id) {
-            let host = ev.host_id == pid;
-            let cam = if host { camera.min(2) } else { ev.photo.cam.min(2) };
-            if host {
-                ev.photo.cam = cam;
-            }
-            if let Some(r) = ev.racers.iter_mut().find(|r| r.id == pid) {
-                let mut shot = r.shot.clone().unwrap_or_default();
-                shot.cam = cam;
-                r.shot = Some(shot);
-                if let Some(a) = r.attempt_log.last_mut() {
-                    let mut ash = a.shot.clone().unwrap_or_default();
-                    ash.cam = cam;
-                    a.shot = Some(ash);
+        // A slower attempt keeps the better time, the poster's camera and the better run's screenshot unless the
+        // player explicitly picks a new photo from the chooser.
+        if improved {
+            if let Some(ev) = self.event_mut(&event_id) {
+                let host = ev.host_id == pid;
+                let cam = if host { camera.min(2) } else { ev.photo.cam.min(2) };
+                if host {
+                    ev.photo.cam = cam;
+                }
+                if let Some(r) = ev.racers.iter_mut().find(|r| r.id == pid) {
+                    let mut shot = r.shot.clone().unwrap_or_default();
+                    shot.cam = cam;
+                    r.shot = Some(shot);
+                    if let Some(a) = r.attempt_log.last_mut() {
+                        let mut ash = a.shot.clone().unwrap_or_default();
+                        ash.cam = cam;
+                        a.shot = Some(ash);
+                    }
                 }
             }
-            cam
-        } else {
-            camera.min(2)
-        };
-        let _ = cam;
+            self.set_photo(&event_id, photo);
+        }
         self.request_attempt = Some(MudroomAttemptRequest { event_id: event_id.clone(), time_ms, wheels_lost, abandoned: false });
-        self.set_photo(&event_id, photo);
         self.set_racer_replay(&event_id, replay, truck);
         self.open = MudroomOpen::Detail { id: event_id };
         toast
@@ -1856,6 +1873,49 @@ mod tests {
         let old: MudroomEvent = serde_json::from_value(old).unwrap();
         assert_eq!(old.updated_ms, 0);
         assert_eq!(old.modified_ms(), 1_000_002);
+    }
+
+    #[test]
+    fn a_slower_attempt_keeps_the_better_time_and_photo() {
+        let png1 = Some("data:image/png;base64,AAAA".to_string());
+        let png2 = Some("data:image/png;base64,BBBB".to_string());
+        // Draft: first run sets the time and photo; a slower GO AGAIN keeps both (until a new photo is chosen).
+        let mut draft = MudroomData::default();
+        draft.player_id = "me".into();
+        draft.ensure_seeded("Sam");
+        draft.new_draft();
+        let pending = MudroomPendingRace { kind: "draft".into(), event_id: String::new() };
+        let first = draft.apply_run(&pending, "Sam", 99_000, 1, png1.clone(), Some("FAST".into()), Some("BIGFOOT.TRK".into()), 1);
+        assert_eq!(first, "TIME SET · 01:39.00");
+        assert_eq!(draft.draft.photo_image, png1);
+        let slower = draft.apply_run(&pending, "Sam", 101_000, 4, png2.clone(), Some("SLOW".into()), Some("BIGFOOT.TRK".into()), 2);
+        assert_eq!(slower, "NOT FASTER · BEST 01:39.00 KEPT");
+        assert_eq!(draft.draft.time_ms, Some(99_000), "the better time stays");
+        assert_eq!(draft.draft.wheels_lost, 1, "and its wheels lost");
+        assert_eq!(draft.draft.runs, 2);
+        assert_eq!(draft.draft.photo_image, png1, "the best run's screenshot stays by default");
+        assert_eq!(draft.draft.cam, 1, "and its camera");
+        assert_eq!(draft.draft.attempt_log.last().unwrap().time_ms, 101_000);
+        // Choosing a new shot still replaces the stored photo if the player wants it.
+        draft.choose_photo(2, "data:image/png;base64,BBBB".into());
+        assert_eq!(draft.draft.photo_image, png2);
+        // Event attempt: same protection for the best time and the better run's screenshot.
+        let mut ev = MudroomData::default();
+        ev.player_id = "me".into();
+        ev.ensure_seeded("Sam");
+        ev.set_photo(FIRST_EVENT_ID, png1.clone());
+        let before = ev.event(FIRST_EVENT_ID).unwrap().racer("me").unwrap().best_ms;
+        let pending = MudroomPendingRace { kind: "event".into(), event_id: FIRST_EVENT_ID.into() };
+        let toast = ev.apply_run(&pending, "Sam", 105_000, 3, png2.clone(), None, None, 2);
+        assert_eq!(toast, format!("NOT FASTER · BEST {} KEPT", fmt_time(before)));
+        let racer = ev.event(FIRST_EVENT_ID).unwrap().racer("me").unwrap();
+        assert_eq!(racer.best_ms, before, "the better event time stays");
+        assert_eq!(racer.shot_image, png1, "the better run's screenshot stays");
+        assert_eq!(racer.attempt_log.last().unwrap().time_ms, 105_000);
+        assert_eq!(racer.attempt_log.last().unwrap().shot_image, None);
+        // Picking a new screenshot explicitly still updates it.
+        ev.choose_photo(2, "data:image/png;base64,BBBB".into());
+        assert_eq!(ev.event(FIRST_EVENT_ID).unwrap().racer("me").unwrap().shot_image, png2);
     }
 
     #[test]

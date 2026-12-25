@@ -91,7 +91,11 @@
   RACE action uses the same spot and art. The photo chooser offers 12 pre-generated shots to every player (4 moments
   across 3 cameras for the presenter; 12 moments of the presenter's camera for a locked competitor) in a 2x6 column
   beside the poster (never over it) while the hero photo and whole flyer stay visible and update on every click; there
-  is no separate Use This Photo button (clicking a shot uses it and Back closes the chooser). Classic menu bars, including
+  is no separate Use This Photo button (clicking a shot uses it and Back closes the chooser). A slower attempt keeps
+  the better time and the better run's screenshot/camera: the toast says `NOT FASTER · BEST <time> KEPT`, the poster
+  keeps the old photo, and the gold-framed chooser offers `KEEP THIS PHOTO` while still listing the new race's shots;
+  explicitly clicking a new shot (or the editor's full-width gold `CHOOSE PHOTO` / `CHANGE PHOTO` button) replaces
+  it. The chooser panel sits beside the poster with a gold heading so it stands out from the wall. Classic menu bars, including
   Back and the other Mudroom-page keys, all draw on the bundled high-resolution blank sheets with crisp labels rather
   than the old low-resolution UI.POD button bitmaps.
   `tools/mudroom-poster-parity.py` captures the bitmap big poster and the renderer's static big-poster reference view

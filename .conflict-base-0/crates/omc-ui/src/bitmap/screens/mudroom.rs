@@ -849,13 +849,10 @@ impl Mudroom {
         }
     }
 
-    /// The big poster's pre-captured photo chooser: the race's 4:3 screenshots (12 choices) sit in the right-hand
-    /// column beside the poster (never over it), leaving the hero photo and the whole flyer visible; clicking a shot
-    /// applies it immediately and Back (under the boots) closes the chooser.
+    /// The big poster's pre-captured photo chooser: the race's 4:3 screenshots (12 choices) sit in a gold-framed
+    /// column beside the poster (never over it), leaving the hero photo and the whole flyer visible. A slower attempt
+    /// keeps the better run's photo by default and offers KEEP THIS PHOTO; clicking a new shot applies it immediately.
     fn photo_picker(&mut self, ui: &mut Ui, ctx: &mut MenuContext) {
-        let (px, pw) = (508.0, 124.0);
-        ui.text_clipped(FontKind::ArialPx(8, true), px, 112.0, "CHOOSE YOUR POSTER PHOTO", [255, 236, 180, 255], None);
-        ui.text_clipped(FontKind::ArialPx(6, true), px, 124.0, "4:3 RACE SHOTS · CLICK ONE TO USE IT", [190, 186, 176, 255], None);
         let choices = ctx.data.mudroom.photo_choices.clone();
         let pid = ctx.data.mudroom.player_id.clone();
         let current = match &ctx.data.mudroom.open {
@@ -869,12 +866,27 @@ impl Mudroom {
             }),
             MudroomOpen::Wall => None,
         };
+        let can_keep = current.as_deref().is_some_and(|cur| !choices.iter().any(|c| c.image == cur));
+        // A dark gold-framed panel with a gold heading makes the picker stand out beside the brick wall and poster.
+        ui.round_box([506.0, 104.0, 130.0, 342.0], 6.0, 1.0, [18, 16, 14, 242], [10, 9, 8, 248], GOLD, None);
+        let header = [510.0, 109.0, 122.0, 18.0];
+        ui.round_box(header, 3.0, 0.0, GOLD, [232, 172, 5, 255], GOLD, None);
+        ui.text_in(FontKind::ArialPx(10, true), header, "CHOOSE PHOTO", INK, Align::Centre);
+        let (px, pw) = (510.0, 122.0);
+        let sub = if can_keep { "NEW SHOTS · OR KEEP YOURS" } else { "4:3 RACE SHOTS · CLICK TO USE" };
+        let sub_font = FontKind::ArialPx(6, true);
+        let sub_w = ui.text_width(sub_font, sub);
+        ui.text_clipped(sub_font, px + (pw - sub_w) / 2.0, 130.0, sub, [214, 208, 196, 255], None);
+        let mut keep = false;
+        if can_keep && ui.button("mudroom.photo_keep", [px, 138.0, pw, 20.0], "KEEP THIS PHOTO", ButtonStyle::Primary, true) {
+            keep = true;
+        }
+        let grid_y: f32 = if can_keep { 162.0 } else { 142.0 };
         let n = choices.len();
         let cols = 2usize;
         let rows = ((n + cols - 1) / cols).max(1);
         let gap = 4.0;
-        let grid_y: f32 = 136.0;
-        let avail_h = (448.0 - grid_y).max(24.0);
+        let avail_h = (440.0 - grid_y).max(24.0);
         let max_w = (pw - gap * (cols as f32 - 1.0)) / cols as f32;
         let max_h = (avail_h - gap * (rows as f32 - 1.0)) / rows as f32;
         let tw = max_w.min(max_h * 4.0 / 3.0);
@@ -904,11 +916,16 @@ impl Mudroom {
             let lw = ui.text_width(lf, &label);
             ui.text_clipped(lf, rx + (tw - lw) / 2.0, ry + th - 10.0, &label, [255, 255, 255, 255], Some(strip));
             let selected = current.as_deref() == Some(c.image.as_str());
-            let edge = if selected { GOLD } else { [128, 114, 94, 255] };
+            let edge = if selected { GOLD } else { [150, 132, 106, 255] };
             tile_border(ui, rect, edge, if selected { 2.5 } else { 1.0 });
             if ui.hit_button(&format!("mudroom.shot.{i}"), rect, true) {
                 picked = Some(c.clone());
             }
+        }
+        if keep {
+            // The better run's photo stays on the poster (it was never overwritten); just close the chooser.
+            ctx.data.mudroom.photo_editing = false;
+            ctx.data.dirty.mudroom = true;
         }
         if let Some(c) = picked {
             ctx.data.mudroom.choose_photo(c.camera, c.image);
@@ -1192,18 +1209,20 @@ impl Mudroom {
             mud.draft.title = draft_title(&mud.draft.title);
             draft_changed = true;
         }
-        // Photo row: the poster picture is a frame captured from the race replay.
+        // Photo row: a full-width gold chooser button (hard to miss) opens the race's 4:3 screenshots.
         if has_time {
-            let (msg, color) = if mud.draft.photo_image.is_some() {
-                ("4:3 RACE SHOT", [150, 220, 150, 255])
+            if !mud.photo_choices.is_empty() {
+                let label = if mud.draft.photo_image.is_some() { "CHANGE PHOTO" } else { "CHOOSE PHOTO" };
+                if ui.button("mudroom.photo_pick", [field_x, py + 42.0, field_w, 22.0], label, ButtonStyle::Primary, true) {
+                    do_photo = true;
+                }
             } else {
-                ("NO PHOTO", [190, 186, 176, 255])
-            };
-            ui.text_clipped(FontKind::ArialPx(8, true), field_x, py + 47.0, msg, color, None);
-            if !mud.photo_choices.is_empty()
-                && ui.button("mudroom.photo_pick", [field_x + field_w - 46.0, py + 42.0, 46.0, 20.0], "PHOTO", ButtonStyle::Normal, true)
-            {
-                do_photo = true;
+                let (msg, color) = if mud.draft.photo_image.is_some() {
+                    ("4:3 RACE SHOT", [150, 220, 150, 255])
+                } else {
+                    ("NO PHOTO", [190, 186, 176, 255])
+                };
+                ui.text_clipped(FontKind::ArialPx(8, true), field_x, py + 47.0, msg, color, None);
             }
         }
         let selects_y = if has_time { py + 66.0 } else { py + 44.0 };
@@ -1633,14 +1652,15 @@ mod tests {
             Mudroom::new(ctx)
         });
         let _ = h.frame(&mut s, &net, None, "", vec![]);
-        assert!(h.texts.iter().any(|t| t.contains("CHOOSE YOUR POSTER PHOTO")), "{:?}", h.texts);
+        assert!(h.texts.iter().any(|t| t == "4:3 RACE SHOTS · CLICK TO USE"), "{:?}", h.texts);
+        assert!(!h.texts.iter().any(|t| t == "KEEP THIS PHOTO"), "no keep option when there was no prior shot: {:?}", h.texts);
         assert!(h.texts.iter().any(|t| t == "RIGHT 00:01.00"), "{:?}", h.texts);
         assert!(h.texts.iter().any(|t| t == "BIG FRONT 00:01.50"), "{:?}", h.texts);
         assert!(h.texts.iter().any(|t| t == "RACE CAM 00:02.00"), "{:?}", h.texts);
         assert!(!h.texts.iter().any(|t| t.contains("USE THIS PHOTO")), "the chooser has no Use This Photo button: {:?}", h.texts);
         assert!(h.texts.iter().any(|t| t == "Continue"), "after a race the lower-left button says Continue: {:?}", h.texts);
         // Second tile (BIG FRONT): choosing it updates the draft camera and photo without leaving the chooser.
-        let _ = h.frame(&mut s, &net, Some([602.0, 158.0]), "", vec![]);
+        let _ = h.frame(&mut s, &net, Some([602.0, 164.0]), "", vec![]);
         assert_eq!(h.data.mudroom.draft.cam, 1);
         assert_eq!(h.data.mudroom.draft.photo_image.as_deref(), Some("data:image/png;base64,BBBB"));
         assert!(h.data.mudroom.photo_editing);
@@ -1650,6 +1670,41 @@ mod tests {
         assert_eq!(h.data.mudroom.open, MudroomOpen::Make, "closing the chooser stays in the editor");
         let _ = h.frame(&mut s, &net, Some([66.0, 452.0]), "", vec![]);
         assert_eq!(h.data.mudroom.open, MudroomOpen::Wall);
+    }
+
+    #[test]
+    fn a_slower_attempt_keeps_the_best_photo_and_the_chooser_offers_keep() {
+        let mut h = Harness::new();
+        let net = NetView::default();
+        let (mut s, _) = h.with(&net, |ctx| {
+            let mud = &mut ctx.data.mudroom;
+            mud.new_draft();
+            mud.draft.title = "KEEP MY SHOT".into();
+            mud.finish_draft_run(99_000, 0);
+            mud.draft.photo_image = Some("data:image/png;base64,OLD".into());
+            mud.draft.cam = 1;
+            mud.photo_choices = (0..3)
+                .map(|c| MudroomPhotoChoice {
+                    camera: c,
+                    time_ms: 1_000 + u32::from(c) * 500,
+                    image: format!("data:image/png;base64,{}", ["NEW0", "NEW1", "NEW2"][c as usize]),
+                })
+                .collect();
+            mud.photo_editing = true;
+            Mudroom::new(ctx)
+        });
+        let _ = h.frame(&mut s, &net, None, "", vec![]);
+        assert!(h.texts.iter().any(|t| t == "KEEP THIS PHOTO"), "the old better shot can be kept: {:?}", h.texts);
+        assert!(h.texts.iter().any(|t| t == "NEW SHOTS · OR KEEP YOURS"), "{:?}", h.texts);
+        // Keeping closes the chooser without touching the stored better-run photo.
+        let _ = h.frame(&mut s, &net, Some([571.0, 148.0]), "", vec![]);
+        assert!(!h.data.mudroom.photo_editing);
+        assert_eq!(h.data.mudroom.draft.photo_image.as_deref(), Some("data:image/png;base64,OLD"));
+        assert_eq!(h.data.mudroom.draft.cam, 1);
+        // Back in the editor, the photo chooser is a full-width gold button that is easy to spot.
+        let _ = h.frame(&mut s, &net, None, "", vec![]);
+        assert!(h.texts.iter().any(|t| t == "CHANGE PHOTO"), "the editor asks for a change through a prominent button: {:?}", h.texts);
+        assert!(!h.texts.iter().any(|t| t.contains("4:3 RACE SHOT")), "the tiny caption is replaced by the button: {:?}", h.texts);
     }
 
     #[test]

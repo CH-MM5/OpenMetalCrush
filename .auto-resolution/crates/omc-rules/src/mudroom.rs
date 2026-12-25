@@ -695,17 +695,9 @@ impl MudroomDraft {
         self.attempts < 0 || (self.runs as i32) < self.attempts
     }
 
-    /// `GO RACE` / `GO AGAIN` label: the next attempt number of the limit (`Unlimited` when unlimited).
+    /// The action key's concise label: `GO` while attempts remain, `OUT OF ATTEMPTS` once they are spent.
     pub fn race_again_label(&self) -> String {
-        if !self.can_run() {
-            "OUT OF ATTEMPTS".into()
-        } else if self.time_ms.is_none() {
-            if self.attempts < 0 { "GO RACE · UNLIMITED".into() } else { format!("GO RACE · ATTEMPT {} OF {}", self.runs + 1, self.attempts) }
-        } else if self.attempts < 0 {
-            "GO AGAIN · UNLIMITED".into()
-        } else {
-            format!("GO AGAIN · ATTEMPT {} OF {}", self.runs + 1, self.attempts)
-        }
+        if self.can_run() { "GO".into() } else { "OUT OF ATTEMPTS".into() }
     }
 
     /// Record a finished run: the best time only moves down, the attempt count always goes up and the run is kept.
@@ -1171,6 +1163,32 @@ impl MudroomData {
         Some(id)
     }
 
+    /// The stored (better-run) photo as a chooser option after a slower race attempt, so it can stay selected by
+    /// default alongside the new race's shots. `None` when the run was faster or there is no stored photo.
+    pub fn kept_photo_choice(&self, pending: &MudroomPendingRace, time_ms: u32) -> Option<MudroomPhotoChoice> {
+        if pending.kind == "draft" || pending.event_id.is_empty() {
+            let best = self.draft.time_ms?;
+            if time_ms < best {
+                return None;
+            }
+            let image = self.draft.photo_image.clone()?;
+            Some(MudroomPhotoChoice { camera: self.draft.cam, time_ms: best, image })
+        } else {
+            let ev = self.event(&pending.event_id)?;
+            let me = ev.racer(&self.player_id);
+            let best = me.map_or(0, |r| r.best_ms);
+            if best == 0 || time_ms < best {
+                return None;
+            }
+            let (image, camera) = match me.and_then(|r| r.shot_image.clone()) {
+                Some(image) => (Some(image), me.and_then(|r| r.shot.as_ref()).map_or(0, |s| s.cam)),
+                None if ev.host_id == self.player_id => (ev.photo_image.clone(), ev.photo.cam),
+                None => (None, 0),
+            };
+            Some(MudroomPhotoChoice { camera, time_ms: best, image: image? })
+        }
+    }
+
     /// Chooses one of the race's pre-captured screenshots on the big poster screen: a draft's photo, or the
     /// player's racer row on an event (also the event hero and camera when they host it).
     pub fn choose_photo(&mut self, camera: u8, image: String) {
@@ -1210,7 +1228,7 @@ impl MudroomData {
         if improved {
             format!("TIME SET · {}", fmt_time(time_ms))
         } else {
-            format!("NOT FASTER · BEST {} KEPT", fmt_time(self.draft.time_ms.unwrap_or(time_ms)))
+            "NOT FASTER".into()
         }
     }
 
@@ -1270,7 +1288,7 @@ impl MudroomData {
         if !member {
             "EVENT FULL".into()
         } else if prev_best > 0 && time_ms >= prev_best {
-            format!("NOT FASTER · BEST {} KEPT", fmt_time(prev_best))
+            "NOT FASTER".into()
         } else if slot == 0 {
             "TIME POSTED".into()
         } else if self.event(event_id).is_some_and(|e| e.racers.iter().find(|r| r.id == pid).is_some_and(|r| r.attempts > 1)) {
@@ -1607,14 +1625,14 @@ mod tests {
         let toast = data.finish_draft_run(101_200, 2);
         assert_eq!(toast, "TIME SET · 01:41.20");
         assert_eq!(data.draft.runs, 1);
-        assert_eq!(data.draft.race_again_label(), "GO AGAIN · ATTEMPT 2 OF 2");
+        assert_eq!(data.draft.race_again_label(), "GO");
         assert_eq!(data.draft.banner_tag(), "TIME SET!");
         data.finish_draft_run(100_550, 1);
         assert!(!data.draft.can_run());
         assert_eq!(data.draft.race_again_label(), "OUT OF ATTEMPTS");
         data.draft.attempts = -1;
         assert!(data.draft.can_run());
-        assert_eq!(data.draft.race_again_label(), "GO AGAIN · UNLIMITED");
+        assert_eq!(data.draft.race_again_label(), "GO");
         data.finish_draft_run(99_900, 0);
         data.draft.pos = 0.86;
         data.draft.cam = 1;
@@ -1888,8 +1906,13 @@ mod tests {
         let first = draft.apply_run(&pending, "Sam", 99_000, 1, png1.clone(), Some("FAST".into()), Some("BIGFOOT.TRK".into()), 1);
         assert_eq!(first, "TIME SET · 01:39.00");
         assert_eq!(draft.draft.photo_image, png1);
+        let kept = draft.kept_photo_choice(&pending, 101_000).expect("slower run keeps the stored photo option");
+        assert_eq!(kept.image, "data:image/png;base64,AAAA");
+        assert_eq!(kept.camera, 1);
+        assert_eq!(kept.time_ms, 99_000);
+        assert!(draft.kept_photo_choice(&pending, 98_000).is_none(), "a faster run replaces the photo");
         let slower = draft.apply_run(&pending, "Sam", 101_000, 4, png2.clone(), Some("SLOW".into()), Some("BIGFOOT.TRK".into()), 2);
-        assert_eq!(slower, "NOT FASTER · BEST 01:39.00 KEPT");
+        assert_eq!(slower, "NOT FASTER");
         assert_eq!(draft.draft.time_ms, Some(99_000), "the better time stays");
         assert_eq!(draft.draft.wheels_lost, 1, "and its wheels lost");
         assert_eq!(draft.draft.runs, 2);
@@ -1906,8 +1929,12 @@ mod tests {
         ev.set_photo(FIRST_EVENT_ID, png1.clone());
         let before = ev.event(FIRST_EVENT_ID).unwrap().racer("me").unwrap().best_ms;
         let pending = MudroomPendingRace { kind: "event".into(), event_id: FIRST_EVENT_ID.into() };
+        let kept = ev.kept_photo_choice(&pending, 105_000).expect("slower event run keeps the stored photo option");
+        assert_eq!(kept.image, "data:image/png;base64,AAAA");
+        assert_eq!(kept.time_ms, before);
+        assert!(ev.kept_photo_choice(&pending, 95_000).is_none(), "a faster event run replaces the photo");
         let toast = ev.apply_run(&pending, "Sam", 105_000, 3, png2.clone(), None, None, 2);
-        assert_eq!(toast, format!("NOT FASTER · BEST {} KEPT", fmt_time(before)));
+        assert_eq!(toast, "NOT FASTER");
         let racer = ev.event(FIRST_EVENT_ID).unwrap().racer("me").unwrap();
         assert_eq!(racer.best_ms, before, "the better event time stays");
         assert_eq!(racer.shot_image, png1, "the better run's screenshot stays");
