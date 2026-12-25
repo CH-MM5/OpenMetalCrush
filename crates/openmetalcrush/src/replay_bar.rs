@@ -790,14 +790,56 @@ pub fn show_photo(ctx: &egui::Context, strings: &Strings, s: &BarState, poster: 
             ui.label(RichText::new(tr("Choose a photo from your replay")).size(12.5 * u).strong().color(TEXT));
             ui.label(RichText::new("4:3 RACE SCREENSHOT · AUTO-SAVED").size(8.0 * u).strong().color(Color32::from_rgb(170, 166, 156)));
             ui.add_space(5.0 * u);
-            ui.label(RichText::new(if ui_art.settling { tr("Camera settling...") } else { "Position".to_string() }).size(10.5 * u).strong().color(TEXT));
+            let gold_label = Color32::from_rgb(255, 214, 40);
+            ui.label(RichText::new("DRAG THE BIG YELLOW SLIDER").size(10.5 * u).strong().color(gold_label));
+            ui.label(RichText::new(if ui_art.settling { tr("Camera settling...") } else { "PICK THE FRAME FOR YOUR POSTER PHOTO".to_string() }).size(8.0 * u).strong().color(Color32::from_rgb(232, 228, 216)));
+            ui.add_space(2.0 * u);
             let mut at = scrub_value(s.clock, s.duration);
-            ui.spacing_mut().slider_width = panel.width() - 34.0 * u;
-            let slider = ui.add(egui::Slider::new(&mut at, 0.0..=1000.0).step_by(1.0).show_value(false));
-            if slider.changed() {
-                bar_actions.push(ReplayAction::Seek(at));
+            // A big, unmistakable slider styled after the classic garage transfer slider (blue rail, black groove,
+            // bright active bar and blue-rimmed thumb), with the lime fill changed to yellow.
+            let (rail, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 38.0 * u), egui::Sense::click_and_drag());
+            if resp.clicked() || resp.dragged() || resp.is_pointer_button_down_on() {
+                if let Some(p) = resp.interact_pointer_pos() {
+                    let t = ((p.x - rail.left()) / rail.width().max(1.0)).clamp(0.0, 1.0) as f64;
+                    let next = (t * 1000.0).round();
+                    if (next - at).abs() >= 0.5 {
+                        at = next;
+                        bar_actions.push(ReplayAction::Seek(at));
+                    }
+                }
             }
-            ui.label(RichText::new(omc_rules::race_setup::format_race_time(s.clock)).size(12.0 * u).strong().color(TEXT));
+            let blue = Color32::from_rgb(22, 66, 224);
+            let yellow = Color32::from_rgb(255, 214, 40);
+            let groove = Color32::from_rgb(5, 7, 11);
+            let rad = |px: f32| CornerRadius::same((px * u).round().clamp(1.0, 255.0) as u8);
+            let p = ui.painter();
+            p.rect_filled(rail, rad(7.0), blue);
+            p.rect_filled(rail.shrink(4.0 * u), rad(4.0), groove);
+            let inner = rail.shrink(4.0 * u);
+            let t = (at / 1000.0).clamp(0.0, 1.0) as f32;
+            let thumb_w = 24.0 * u;
+            let thumb_x = inner.left() + t * (inner.width() - thumb_w).max(0.0);
+            let thumb = egui::Rect::from_min_size(egui::pos2(thumb_x, rail.top() + 2.0 * u), egui::vec2(thumb_w, rail.height() - 4.0 * u));
+            let center = thumb.center().x;
+            if center > inner.left() {
+                p.rect_filled(egui::Rect::from_min_max(inner.left_top(), egui::pos2(center, inner.bottom())), rad(3.0), yellow);
+            }
+            p.rect_filled(thumb, rad(4.0), blue);
+            let center_in = thumb.shrink2(egui::vec2(4.0 * u, 4.0 * u));
+            let lit = resp.hovered() || resp.dragged() || resp.is_pointer_button_down_on();
+            p.rect_filled(center_in, rad(3.0), if lit { Color32::WHITE } else { yellow });
+            for dx in [-3.0f32, 3.0] {
+                p.rect_filled(
+                    egui::Rect::from_center_size(egui::pos2(center + dx * u, thumb.center().y), egui::vec2(1.6 * u, thumb.height() * 0.44)),
+                    0.0,
+                    Color32::from_rgb(22, 66, 224),
+                );
+            }
+            if lit {
+                p.rect_stroke(rail.expand(2.0 * u), rad(8.0), Stroke::new((2.0 * u).max(1.5), Color32::WHITE), egui::StrokeKind::Outside);
+            }
+            ui.add_space(2.0 * u);
+            ui.label(RichText::new(omc_rules::race_setup::format_race_time(s.clock)).size(14.0 * u).strong().color(TEXT));
             ui.add_space(4.0 * u);
             ui.label(RichText::new("Camera").size(10.5 * u).strong().color(TEXT));
             if poster.camera_locked {
