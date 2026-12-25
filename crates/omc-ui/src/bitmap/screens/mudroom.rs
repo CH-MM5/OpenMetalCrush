@@ -49,13 +49,12 @@ enum View {
 pub struct Mudroom {
     view: View,
     wall_scroll: f32,
-    shuffle_at: Option<usize>,
     toast: Option<(String, f64)>,
 }
 
 impl Default for Mudroom {
     fn default() -> Mudroom {
-        Mudroom { view: View::Wall, wall_scroll: 0.0, shuffle_at: None, toast: None }
+        Mudroom { view: View::Wall, wall_scroll: 0.0, toast: None }
     }
 }
 
@@ -727,7 +726,6 @@ impl Mudroom {
             let mud = &mut ctx.data.mudroom;
             mud.new_draft();
             ctx.data.dirty.mudroom = true;
-            self.shuffle_at = None;
             self.toast("New event — pick a time and build the flyer.", now);
             self.set_view(ctx, View::Make);
             let _ = name;
@@ -1088,7 +1086,6 @@ impl Mudroom {
         let panel = [px, py, pw, 188.0];
         ui.round_box(panel, 6.0, 1.0, [18, 22, 26, 228], [18, 22, 26, 228], [120, 132, 140, 200], None);
         // We need to draw controls and then mutate; collect flags instead.
-        let mut do_shuffle = false;
         let mut do_race_again = false;
         let mut do_set_time = false;
         let mut do_photo = false;
@@ -1098,14 +1095,11 @@ impl Mudroom {
         let has_time = draft.has_time();
         // Title row.
         let mud = &mut ctx.data.mudroom;
-        let title_r = [px + 78.0, py + 8.0, pw - 78.0 - 62.0, 22.0];
+        let title_r = [px + 78.0, py + 8.0, pw - 78.0 - 10.0, 22.0];
         ui.text_clipped(label_f, px + 10.0, py + 14.0, "EVENT NAME", label_c, None);
         if ui.text_field_styled("mudroom.title", title_r, &mut mud.draft.title, 24, FontKind::ArialPx(11, true), [27, 23, 20, 255], [242, 183, 5, 255], 4.0) {
             mud.draft.title = draft_title(&mud.draft.title);
             draft_changed = true;
-        }
-        if ui.button("mudroom.shuffle", [px + pw - 58.0, py + 8.0, 52.0, 22.0], "SHUFFLE", ButtonStyle::Normal, true) {
-            do_shuffle = true;
         }
         // Photo row: the poster picture is a frame captured from the race replay.
         if has_time {
@@ -1167,18 +1161,10 @@ impl Mudroom {
             y += 42.0;
             ui.text_clipped(FontKind::ArialPx(7, true), px + 10.0, y, "SETTING A TIME SAVES YOUR EVENT AND TAKES THE 4:3 SHOT.", [170, 166, 156, 255], None);
         }
-        let draft_edit_actions = (do_shuffle, do_race_again, do_set_time, do_photo);
+        let draft_edit_actions = (do_race_again, do_set_time, do_photo);
         // Apply the simple control edits now that the borrow of ctx.data has ended.
-        let (shuffle, race_again, set_time, photo) = draft_edit_actions;
+        let (race_again, set_time, photo) = draft_edit_actions;
         let mut toast_msg: Option<String> = None;
-        if shuffle {
-            let mud = &mut ctx.data.mudroom;
-            let at = self.shuffle_at.map(|a| (a + 1) % SUGGEST.len()).unwrap_or(0);
-            self.shuffle_at = Some(at);
-            mud.draft.title = SUGGEST[at].to_string();
-            draft_changed = true;
-            ctx.data.dirty.mudroom = true;
-        }
         if draft_changed && ctx.data.mudroom.draft.has_time() {
             let name_now = player_name(ctx);
             ctx.data.mudroom.sync_saved_draft(&name_now, now_unix_ms());
@@ -1415,6 +1401,7 @@ mod tests {
         assert!(h.data.mudroom.draft.time_ms.is_none());
         // The new-poster editor has no "NEW POSTER / NO TIME YET / SLOT 4 OF 8" banner: the flyer on the left says it.
         assert!(!h.texts.iter().any(|t| t.contains("NO TIME YET") || t.contains("NEW POSTER") || t.contains("SLOT 4 OF 8")), "{:?}", h.texts);
+        assert!(!h.texts.iter().any(|t| t.contains("SHUFFLE")), "the shuffle button is gone: {:?}", h.texts);
 
         // A recorded draft auto-saves to the wall: there is no Post Event button, and RACE AGAIN is the primary action.
         {

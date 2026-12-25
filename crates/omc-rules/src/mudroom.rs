@@ -25,15 +25,6 @@ pub const BIG_POSTER_SCALE: f32 = 464.0 / 310.0;
 pub const GHOSTS: [&str; 2] = ["soft", "hard"];
 pub const SLOT_OPTS: [u8; 7] = [2, 3, 4, 5, 6, 7, 8];
 pub const LAP_OPTS: u8 = 99;
-pub const SUGGEST: [&str; 7] = [
-    "SUNDAY SUNDAY SUNDAY",
-    "BLOCK PARTY BRAWL",
-    "MUD PIT MAYHEM",
-    "SCRAPYARD SHOWDOWN",
-    "SIDEWINDER SHOWDOWN",
-    "FULL THROTTLE FRIDAY",
-    "LAST TRUCK STANDING",
-];
 /// The first fixture event's id (used by the event-flow dev checks: race an existing event, then build a poster).
 pub const FIRST_EVENT_ID: &str = "scrapyard";
 /// The canonical mock attempt times (seconds), used by the fixtures and tests.
@@ -1464,12 +1455,6 @@ pub fn now_unix_ms() -> u64 {
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_millis() as u64)
         .unwrap_or(0)
-}
-
-/// The next suggested event title after shuffling from `at` (the dice button).
-pub fn next_suggestion(at: usize) -> (&'static str, usize) {
-    let next = (at + 1) % SUGGEST.len();
-    (SUGGEST[next], next)
 }
 
 #[cfg(test)]
