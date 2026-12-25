@@ -1330,9 +1330,9 @@ impl<'a> Ui<'a> {
                 let rgba = |c: [u8; 3]| [c[0], c[1], c[2], 255];
                 let radius = if go { 22.0 } else { 8.0 };
                 self.round_box(r, radius, 1.0, dim(rgba(top)), dim(rgba(bottom)), dim(edge), Some(dim([255, 255, 255, 64])));
-                // `.stage-button`: italic 700 13 px Arial, 20 px for GO and 15 px for the primary; a label wider than
-                // the button (less its 6 px sides) wraps onto lines 1.1 em apart, centred as a block.
-                let compact = !go && !primary && r[2] < 90.0;
+                // `.stage-button`: italic 700 13 px Arial, 20 px for GO and 15 px for the primary; narrow/stacked keys
+                // use 9 px so both labels fit. A label wider than the button wraps onto lines 1.1 em apart, centred.
+                let compact = !go && !primary && (r[2] < 90.0 || r[3] < 30.0);
                 let font = if go {
                     FontKind::Go
                 } else if primary {

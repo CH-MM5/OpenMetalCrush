@@ -32,9 +32,9 @@ pub fn button_rect(name: &str) -> [f32; 4] {
     }
 }
 
-/// On the Main bar, Multiplayer and Mudroom Events split the old Multiplayer slot side by side (OMC only).
-pub const MAIN_MULTI_RECT: [f32; 4] = [374.0, 410.0, 56.0, 40.0];
-pub const MUDROOM_KEY_RECT: [f32; 4] = [433.0, 410.0, 56.0, 40.0];
+/// On the Main bar, Multiplayer and Mudroom Events are stacked inside the old Multiplayer slot (OMC only).
+pub const MAIN_MULTI_RECT: [f32; 4] = [374.0, 410.0, 115.0, 19.0];
+pub const MUDROOM_KEY_RECT: [f32; 4] = [374.0, 431.0, 115.0, 19.0];
 
 /// A bottom bar (`BARS`): `(button, label, action, modern only)`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -184,7 +184,7 @@ fn vr_label(ctx: &MenuContext) -> String {
     ctx.tr(if ctx.vr_active { "Leave VR" } else { "Enter VR" })
 }
 
-/// A classic Main-bar key drawn on the bundled blank metal sheet, with its italic label wrapped to fit a narrow slot.
+/// A classic Main-bar key drawn on the bundled blank metal sheet, with its italic label wrapped to fit a compact slot.
 fn compact_bar_key(ui: &mut Ui, ctx: &mut MenuContext, key: &str, rect: [f32; 4], label: &str, enabled: bool, sound: &'static str) -> bool {
     let hot = enabled && ui.hovered_rect(rect);
     let sheet = ctx.art.ui_image("GNAVBTN");
@@ -245,7 +245,7 @@ pub fn frame(ui: &mut Ui, ctx: &mut MenuContext, spec: &FrameSpec) -> FrameOut {
     }
     let mut action = None;
     // Classic menus use the original game's button bitmaps (UI.POD) along the bottom, with no cover strip over the
-    // backdrop. On the Main bar, Multiplayer and Mudroom Events share the old Multiplayer slot as two compact keys.
+    // backdrop. On the Main bar, Multiplayer and Mudroom Events stack inside the old Multiplayer slot as compact keys.
     for (button, label, act, modern_only) in bar_buttons(spec.bar) {
         if (art && *modern_only) || (*act == BarAction::Go && spec.go_hidden) {
             continue;
@@ -376,8 +376,8 @@ mod tests {
     #[test]
     fn the_bars() {
         assert_eq!(bar_buttons(Bar::Main).len(), 5);
-        assert_eq!(MAIN_MULTI_RECT, [374.0, 410.0, 56.0, 40.0]);
-        assert_eq!(MUDROOM_KEY_RECT, [433.0, 410.0, 56.0, 40.0]);
+        assert_eq!(MAIN_MULTI_RECT, [374.0, 410.0, 115.0, 19.0]);
+        assert_eq!(MUDROOM_KEY_RECT, [374.0, 431.0, 115.0, 19.0]);
         assert_eq!(button_rect("go"), [508.0, 408.0, 118.0, 44.0]);
         // Race Again is the modern stage's own.
         assert!(bar_buttons(Bar::Results).iter().any(|b| b.0 == "again" && b.3));

@@ -1170,17 +1170,16 @@ impl Game {
                 }
                 MudroomDone::Failed { what, message } => {
                     mud.online = Some(false);
-                    mud.status = "OFFLINE · LOCAL WALL".into();
+                    // The server line under the shelf shows the failure (where CONNECTING… was).
+                    mud.status = message.clone();
                     if what == "player" {
                         mud.connecting = false;
-                        mud.toast = Some(message.clone());
                     } else if what == "post" {
                         mud.request_post = false;
                         mud.toast = Some(format!("Saved on this PC — {message}"));
                     } else if what == "attempt" {
                         mud.request_attempt = None;
                     }
-                    let _ = message;
                 }
             }
         }

@@ -216,7 +216,7 @@
 
 - **Mudroom Events** (OMC only, the `mudroom` screen): the async event wall from `async-multiplayer-ideas/FLOWS.md` on the
   640 x 480 bitmap menus. The classic main bar keeps its original five keys (Driver Check-in, Races, Garage, Multiplayer,
-  GO); Multiplayer and a compact italic **Mudroom Events** key share the old Multiplayer slot side by side. The wall hides GO until a race-able
+  GO); Multiplayer and a compact italic **Mudroom Events** key are stacked inside the old Multiplayer slot. The wall hides GO until a race-able
   event is opened. The wall draws the `MUDROOM.POD` backdrop, the fixed `NEWEVBTN` plate,
   taped flyers (`PSTRBTN`) in a clipped, wheel and button scrolling row with track previews, `GHSTBTN`, one
   `EOPENBTN`/`EFULLBTN` tag, live title, presenter, time to beat, settings, and a lineup. The art pack is bundled as
@@ -231,7 +231,8 @@
   result returns to the editor (`end_race`); the actual wheels lost are read from the finished race simulation, not a
   mock counter by attempt number. A background client (`mudroom_sync.rs`) talks to the Mudroom server
   (`OpenMTM2-Server`, `mudroomd`): identify the device, fetch the wall, post events and attempts, keeping the local
-  fixtures and own events when offline. The wall is ordered by latest modification (`updatedMs`, working on the
+  fixtures and own events when offline; a failed server exchange shows its message in the wall's top-right server
+  line under the shelf, where `CONNECTING…` appears. The wall is ordered by latest modification (`updatedMs`, working on the
   server and locally; creation time is the fallback for older events): creating, editing, or racing any poster moves
   it to the front, while the uploaded `posterImage` bytes are still served blindly. `--menu mudroom` opens the screen.
 - **Poster photos from the race replay** (`photo.rs`, `replay_bar::PHOTO_CAMERAS`): after a Mudroom race finishes, the
@@ -317,7 +318,7 @@
   entered title, trucks, attempts and ghost (while track, laps and weather refresh from the Races screen); only a
   finished timed draft starts a fresh event. The classic
   Main bar uses the original UI.POD button bitmaps along the bottom (Driver Check-in, Races, Garage, Multiplayer,
-  GO) with no dark cover strip; Multiplayer and the compact italic Mudroom Events key split the old Multiplayer slot. The original 115 px button
+  GO) with no dark cover strip; Multiplayer and the compact italic Mudroom Events key are stacked in the old Multiplayer slot. The original 115 px button
   sheets are drawn with nearest sampling, so their keyed magenta edge never bleeds into a pink outline.
 
 ### Display
