@@ -271,9 +271,10 @@
   an image-first tile wall (no "THE LINEUP" heading): every racer picture, including the 4th-row slots, is a full
   thumbnail with a small paper name/split caption, and empty slots are inviting photo cards with a plus medallion.
   The zoomed event page, editor and posted page are one **big poster page**: the sheet fills the stage height on the
-  left (`8..472`) with a compact controls-only panel on the right (no repeated title, host, time, rules, trucks-in
-  or lineup), no dimming over the art, and only a lone **Continue** button (no second Back button, no main-menu
-  bar); the main wall flyers are the only smaller poster view. Classic menu bars, including Continue and the other
+  right (`291..632`, `8..472`) with the compact controls-only panel on the left between the boots, header and poster
+  (no repeated title, host, time, rules, trucks-in or lineup), no dimming over the art, and only a lone **Continue**
+  button on the left between the boots and poster (no second Back button, no main-menu bar); the main wall flyers are
+  the only smaller poster view. The photo chooser uses a compact 4-column grid in that left area too. Classic menu bars, including Continue and the other
   Mudroom-page keys, now all draw on the bundled high-resolution blank sheets with crisp labels rather than the
   old low-resolution UI.POD button bitmaps. `tools/mudroom-poster-parity.py` captures the bitmap big poster and the
   renderer's static big-poster reference view from the same event JSON and diffs the poster crop to keep the two

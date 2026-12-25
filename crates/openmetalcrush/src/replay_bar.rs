@@ -582,12 +582,11 @@ pub fn show_poster(ctx: &egui::Context, poster: &PhotoPoster, ui_art: &mut Photo
         )
     };
     let stage = sr(0.0, 0.0, 640.0, 480.0);
-    // The big poster page's backdrop: the Mudroom wall dimmed, no main-menu buttons.
+    // The big poster page's backdrop: the Mudroom wall, no dim layer or main-menu buttons.
     inter.rect_filled(screen, 0.0, Color32::from_rgb(11, 13, 18));
     if let Some(wall) = ui_art.wall_tex(ctx) {
         inter.image(wall.id(), stage, full_uv, Color32::WHITE);
     }
-    inter.rect_filled(sr(0.0, 0.0, 640.0, 432.0), 0.0, Color32::from_rgba_unmultiplied(6, 10, 8, 168));
 
     let ps = omc_rules::mudroom::BIG_POSTER_SCALE * map.scale;
     let sx = screen.left() + map.offset[0] + omc_rules::mudroom::BIG_POSTER_X * map.scale;

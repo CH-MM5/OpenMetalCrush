@@ -17,9 +17,10 @@ pub const CAMS: [&str; 3] = ["RIGHT", "BIG FRONT", "RACE CAM"];
 /// The poster sheet's stage size (the flyer's own coordinates).
 pub const POSTER_W: f32 = 228.0;
 pub const POSTER_H: f32 = 310.0;
-/// The big poster page: the sheet fills the height of the 640 x 480 stage on the left (`8..472`), with its edit
-/// controls on the right. The renderer's parity reference uses these same coordinates so the poster does not move.
-pub const BIG_POSTER_X: f32 = 8.0;
+/// The big poster page: the sheet fills the height of the 640 x 480 stage on the right (`291..632`, `8..472`), with
+/// its controls on the left between the boots, header and poster. The renderer's parity reference uses these same
+/// coordinates so the poster does not move.
+pub const BIG_POSTER_X: f32 = 291.0;
 pub const BIG_POSTER_Y: f32 = 8.0;
 pub const BIG_POSTER_SCALE: f32 = 464.0 / 310.0;
 pub const GHOSTS: [&str; 2] = ["soft", "hard"];
@@ -833,7 +834,7 @@ pub struct MudroomData {
     /// Screenshots captured from the race just finished, offered on the big poster's photo chooser (runtime).
     #[serde(skip)]
     pub photo_choices: Vec<MudroomPhotoChoice>,
-    /// The big poster is showing the screenshot chooser instead of its usual right-hand panel (runtime).
+    /// The big poster is showing the screenshot chooser instead of its usual left-hand controls panel (runtime).
     #[serde(skip)]
     pub photo_editing: bool,
 }

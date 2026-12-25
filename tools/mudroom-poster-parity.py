@@ -4,8 +4,9 @@
 Both captures use the same deterministic event JSON (with a 4:3 test photo) at 640 x 480:
   * menu capture:     --menu mudroom --shot menu.bmp   (OMC_POSTER_PARITY_FILE)
   * renderer capture: --replay <file>                  (OMC_POSTER_PARITY_FILE + OMC_PARITY_SHOT)
-The poster sheet region (stage x=8..349, y=8..472) is diffed pixel by pixel. A non-zero exit means the
-views drifted apart beyond the tolerance. The cropped menu, renderer and diff images are kept in --out-dir.
+The inner poster sheet region (stage x=303..620, y=18..462: 12 px inside the sheet edge, skipping the transparent
+tape/backdrop border and the menu watermark) is diffed pixel by pixel. A non-zero exit means the views drifted
+apart beyond the tolerance. The cropped menu, renderer and diff images are kept in --out-dir.
 """
 import argparse
 import base64
@@ -18,10 +19,11 @@ import sys
 import tempfile
 import zlib
 
-POSTER_X, POSTER_Y = 8, 8
+POSTER_X, POSTER_Y = 291, 8
 POSTER_SCALE = 464.0 / 310.0
 POSTER_W, POSTER_H = 228, 310
-CROP = (POSTER_X, POSTER_Y, POSTER_X + round(POSTER_W * POSTER_SCALE), POSTER_Y + round(POSTER_H * POSTER_SCALE))
+POSTER_EDGE = 12
+CROP = (POSTER_X + POSTER_EDGE, POSTER_Y + 10, POSTER_X + round(POSTER_W * POSTER_SCALE) - POSTER_EDGE, POSTER_Y + round(POSTER_H * POSTER_SCALE) - 10)
 
 
 def png_chunk(kind, data):
