@@ -976,9 +976,12 @@ impl Mudroom {
                 }
             }
             if left {
-                // The attempt counter sits under the button, not on it.
+                // The attempt counter sits under the button, not on it: larger bright type with a dark shadow so it
+                // stays readable over the wall.
                 let attempt = if limit < 0 { format!("Attempt {}", attempts + 1) } else { format!("Attempt {} of {}", attempts + 1, limit) };
-                text_center(ui, FontKind::ArialPx(8, true), GO_RECT[0] + GO_RECT[2] / 2.0, GO_RECT[1] + GO_RECT[3] + 3.0, &attempt, [214, 208, 196, 255]);
+                let font = FontKind::ArialPx(11, true);
+                let w = ui.text_width(font, &attempt);
+                ui.text_shadowed(font, (GO_RECT[0] + (GO_RECT[2] - w) / 2.0).round(), GO_RECT[1] + GO_RECT[3] + 3.0, &attempt, [255, 250, 232, 255], crate::bitmap::ui::HARD_SHADOW);
             }
         } else if !ev.is_mine(&pid) {
             // A full event keeps the standard GO key in its disabled state; EVENT FULL sits under it.
