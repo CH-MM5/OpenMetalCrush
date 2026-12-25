@@ -105,6 +105,23 @@ impl MudroomRules {
         if self.attempts < 0 { "∞".into() } else { self.attempts.to_string() }
     }
 
+    /// Whether every truck in the event has spent all their attempts (only finite limits can be done; unlimited
+    /// attempts never are). While false the fastest racer is only "Fastest, for now".
+    pub fn attempts_done(&self, racer_attempts: impl IntoIterator<Item = u32>) -> bool {
+        if self.attempts < 0 {
+            return false;
+        }
+        let limit = self.attempts as u32;
+        let (mut count, mut all) = (0usize, true);
+        for attempts in racer_attempts {
+            count += 1;
+            if attempts < limit {
+                all = false;
+            }
+        }
+        count > 0 && all
+    }
+
     /// The settings line under the time/track: `8 Trucks · 1 Lap · 3 Attempts · Hard Ghost · Clear Weather`.
     pub fn settings_line(&self) -> String {
         let laps = if self.laps == 1 { "1 Lap".into() } else { format!("{} Laps", self.laps) };
@@ -272,14 +289,20 @@ impl MudroomEvent {
         format!("TRUCKS IN {} OF {}", self.filled(), self.rules.slots)
     }
 
-    /// The fastest finished time on the event (red on the poster and its poster's time to beat).
+    /// The fastest finished time on the event (red on the poster as the time to beat / best time).
     pub fn best_ms(&self) -> u32 {
         self.racers.iter().map(|r| r.best_ms).filter(|&t| t > 0).min().unwrap_or(0)
     }
 
-    /// A racer's split from the event's best time (`+0.00` for the fastest, `+1.25` slower, `NO TIME` unset).
+    /// True when every truck in the event has used all their attempts.
+    pub fn attempts_done(&self) -> bool {
+        self.rules.attempts_done(self.racers.iter().map(|r| r.attempts))
+    }
+
+    /// A racer's split from the event's best time (`Fastest` once every truck is out of attempts, else
+    /// `Fastest, for now`, `+1.25` slower, `NO TIME` unset).
     pub fn split_text(&self, racer_best_ms: u32) -> String {
-        split_text(racer_best_ms, self.best_ms())
+        split_text(racer_best_ms, self.best_ms(), self.attempts_done())
     }
 
     /// The presenter's wheels lost.
@@ -355,10 +378,13 @@ pub fn lineup_picture(cell: [f32; 4]) -> [f32; 4] {
     [cell[0], cell[1], cell[2], cell[3] - lineup_footer_h(cell[3])]
 }
 
-/// A racer's split from the best time: `+0.00` for the fastest, `+1.25` slower, `NO TIME` for no finish.
-pub fn split_text(racer_best_ms: u32, best_ms: u32) -> String {
+/// A racer's split from the best time: `Fastest` for the fastest once every truck has used all its attempts (else
+/// `Fastest, for now`), `+1.25` slower, `NO TIME` for no finish.
+pub fn split_text(racer_best_ms: u32, best_ms: u32, attempts_done: bool) -> String {
     if racer_best_ms == 0 || best_ms == 0 {
         "NO TIME".into()
+    } else if racer_best_ms == best_ms {
+        if attempts_done { "Fastest".into() } else { "Fastest, for now".into() }
     } else {
         format!("+{:.2}", racer_best_ms.saturating_sub(best_ms) as f64 / 1000.0)
     }

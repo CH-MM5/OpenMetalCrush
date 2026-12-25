@@ -1,7 +1,7 @@
 //! Mudroom Events (OMC only): the cinder-block wall of async multiplayer event flyers, an event's page, the flyer
 //! editor (both flows of `FLOWS.md`) and the posted page. The art pack (`MUDROOM.POD` in `assets/mudroom`) supplies the
 //! wall, blank sheet, ghost and status badges, New Event plate and Mudroom key; live data is drawn here: the track
-//! picture (stock track preview or a painted fallback), title, presenter, time to beat, settings, and the lineup with
+//! picture (stock track preview or a painted fallback), title, presenter with split, time to beat or best time, settings, and the lineup with
 //! drawn helmet portraits and open slots.
 
 use super::Screen;
@@ -375,6 +375,8 @@ fn draft_title(raw: &str) -> String {
 struct SheetRacer {
     name: String,
     best_ms: u32,
+    /// Attempts spent (the poster marks the fastest "Fastest" once every truck has used all attempts).
+    attempts: u32,
     shot: Option<MudroomShot>,
     /// The photo captured from that racer's replay (a PNG data URL).
     shot_image: Option<String>,
@@ -406,13 +408,23 @@ impl Sheet {
             racers: e
                 .racers
                 .iter()
-                .map(|r| SheetRacer { name: r.name.clone(), best_ms: r.best_ms, shot: r.shot.clone(), shot_image: r.shot_image.clone() })
+                .map(|r| SheetRacer {
+                    name: r.name.clone(),
+                    best_ms: r.best_ms,
+                    attempts: r.attempts,
+                    shot: r.shot.clone(),
+                    shot_image: r.shot_image.clone(),
+                })
                 .collect(),
         }
     }
 
     fn full(&self) -> bool {
         self.racers.len() >= self.rules.slots as usize
+    }
+
+    fn attempts_done(&self) -> bool {
+        self.rules.attempts_done(self.racers.iter().map(|r| r.attempts))
     }
 }
 
@@ -471,12 +483,23 @@ fn draw_sheet(ui: &mut Ui, ctx: &mut MenuContext, s: &Sheet, ox: f32, oy: f32, s
     let title_color = if s.title.trim().is_empty() && placeholder_title { [150, 132, 106, 255] } else { INK };
     let tpx = fit_font(ui, &title, 204.0 * scale, fp(15.0), fp(7.0), true);
     text_center(ui, FontKind::ArialPx(tpx, true), lx(114.0), ly(131.0), &title, title_color);
-    // Presenter line.
-    let presenter = format!("Presented by {}.", s.host_name);
-    text_center(ui, FontKind::ArialPx(fp(8.0), true), lx(114.0), ly(148.0), &presenter, INK);
+    // Presenter line with the host's split from the event's best time.
+    let attempts_done = s.attempts_done();
+    let best_ms = s.time_ms.unwrap_or(0);
+    let host_split = s.racers.first().map_or_else(|| "NO TIME".into(), |r| split_text(r.best_ms, best_ms, attempts_done));
+    let presenter = format!("Presented by {} ({}).", s.host_name, host_split);
+    let ppx = fit_font(ui, &presenter, 204.0 * scale, fp(8.0), 5, true);
+    text_center(ui, FontKind::ArialPx(ppx, true), lx(114.0), ly(148.0), &presenter, INK);
     // Rule lines.
     ui.fill([lx(14.0), ly(160.0), 200.0 * scale, 1.0 * scale], [188, 168, 136, 255]);
-    ui.text_clipped(FontKind::ArialPx(fp(8.0), true), lx(16.0), ly(164.0), "Time to Beat", INK, None);
+    ui.text_clipped(
+        FontKind::ArialPx(fp(8.0), true),
+        lx(16.0),
+        ly(164.0),
+        if attempts_done { "Best Time" } else { "Time to Beat" },
+        INK,
+        None,
+    );
     let time_text = s.time_ms.map(fmt_time).unwrap_or_else(|| "—".into());
     let tfont = FontKind::ArialPx(fp(12.0), true);
     let tw = ui.text_width(tfont, &time_text);
@@ -495,7 +518,6 @@ fn draw_sheet(ui: &mut Ui, ctx: &mut MenuContext, s: &Sheet, ox: f32, oy: f32, s
     // with its name and split on a paper caption strip; empty slots are inviting photo placeholders.
     let slots = s.rules.slots.clamp(2, 8);
     let cells = lineup_cells(slots);
-    let best_ms = s.time_ms.unwrap_or(0);
     let full = s.full();
     for (i, cell) in cells.iter().enumerate() {
         let pic = lineup_picture(*cell);
@@ -513,9 +535,9 @@ fn draw_sheet(ui: &mut Ui, ctx: &mut MenuContext, s: &Sheet, ox: f32, oy: f32, s
             }
             ui.fill(footer, [246, 237, 216, 255]);
             ui.fill([footer[0], footer[1], footer[2], (1.0 * scale).max(1.0)], [188, 168, 136, 255]);
-            let split = split_text(r.best_ms, best_ms);
-            let npx = fit_font(ui, &r.name, cell[2] * scale - 4.0 * scale, if wide { fp(8.0) } else { fp(7.0) }, fp(5.0), true);
-            let spx = fit_font(ui, &split, cell[2] * scale - 4.0 * scale, if wide { fp(7.0) } else { fp(6.0) }, fp(5.0), true);
+            let split = split_text(r.best_ms, best_ms, attempts_done);
+            let npx = fit_font(ui, &r.name, cell[2] * scale - 4.0 * scale, if wide { fp(8.0) } else { fp(7.0) }, 5, true);
+            let spx = fit_font(ui, &split, cell[2] * scale - 4.0 * scale, if wide { fp(7.0) } else { fp(6.0) }, 5, true);
             let y_name = if tall { footer[1] + 1.0 * scale } else { footer[1] };
             let y_split = if tall { footer[1] + 9.0 * scale } else { footer[1] + 7.0 * scale };
             text_center_clip(ui, FontKind::ArialPx(npx, true), tile[0] + tile[2] / 2.0, y_name, &r.name, INK, footer);
@@ -1015,12 +1037,24 @@ impl Mudroom {
                 e.racers
                     .iter()
                     .skip(1)
-                    .map(|r| SheetRacer { name: r.name.clone(), best_ms: r.best_ms, shot: r.shot.clone(), shot_image: r.shot_image.clone() })
+                    .map(|r| SheetRacer {
+                        name: r.name.clone(),
+                        best_ms: r.best_ms,
+                        attempts: r.attempts,
+                        shot: r.shot.clone(),
+                        shot_image: r.shot_image.clone(),
+                    })
                     .collect()
             })
             .unwrap_or_default();
         let mut racers = Vec::new();
-        racers.push(SheetRacer { name: name.clone(), best_ms: draft.time_ms.unwrap_or(0), shot: Some(draft.shot()), shot_image: draft.photo_image.clone() });
+        racers.push(SheetRacer {
+            name: name.clone(),
+            best_ms: draft.time_ms.unwrap_or(0),
+            attempts: draft.runs,
+            shot: Some(draft.shot()),
+            shot_image: draft.photo_image.clone(),
+        });
         racers.extend(editing_racers);
         // The flyer's time to beat is the fastest finished time across everyone in the lineup (just the draft's own
         // run until other racers exist, and an edit preview matches the posted event's overall best).
@@ -1414,6 +1448,31 @@ mod tests {
         server.local = false;
         h.data.mudroom.merge_wall(vec![server]);
         assert_eq!(h.data.mudroom.events.first().map(|e| e.id.as_str()), Some("e-server"));
+    }
+
+    #[test]
+    fn poster_shows_host_split_fastest_state_and_best_time_when_attempts_are_done() {
+        let mut h = Harness::new();
+        let net = NetView::default();
+        let (mut s, _) = h.with(&net, |ctx| {
+            ctx.data.mudroom.open = MudroomOpen::Detail { id: FIRST_EVENT_ID.into() };
+            Mudroom::new(ctx)
+        });
+        let _ = h.frame(&mut s, &net, None, "", vec![]);
+        assert!(h.texts.iter().any(|t| t == "Presented by MUD GOBLIN (+2.91)."), "{:?}", h.texts);
+        assert!(h.texts.iter().any(|t| t == "Time to Beat"), "{:?}", h.texts);
+        assert!(h.texts.iter().any(|t| t == "Fastest, for now"), "{:?}", h.texts);
+        assert!(!h.texts.iter().any(|t| t.contains("+0.00")), "fastest is named: {:?}", h.texts);
+        // HEIGHTS HAVOC is full and all 8 racers used both attempts: finished poster wording.
+        let (mut full, _) = h.with(&net, |ctx| {
+            ctx.data.mudroom.open = MudroomOpen::Detail { id: "heights".into() };
+            Mudroom::new(ctx)
+        });
+        let _ = h.frame(&mut full, &net, None, "", vec![]);
+        assert!(h.texts.iter().any(|t| t == "Presented by PRIYA (Fastest)."), "{:?}", h.texts);
+        assert!(h.texts.iter().any(|t| t == "Best Time"), "{:?}", h.texts);
+        assert!(!h.texts.iter().any(|t| t == "Time to Beat"), "{:?}", h.texts);
+        assert!(!h.texts.iter().any(|t| t == "Fastest, for now"), "{:?}", h.texts);
     }
 
     #[test]

@@ -297,6 +297,7 @@ const POSTER_FONT: &str = "omc-poster-bold";
 pub struct PhotoRacer {
     pub name: String,
     pub best_ms: u32,
+    pub attempts: u32,
     pub shot: Option<omc_rules::mudroom::MudroomShot>,
     pub shot_image: Option<String>,
 }
@@ -328,10 +329,14 @@ impl PhotoPoster {
             racers: event
                 .racers
                 .iter()
-                .map(|r| PhotoRacer { name: r.name.clone(), best_ms: r.best_ms, shot: r.shot.clone(), shot_image: r.shot_image.clone() })
+                .map(|r| PhotoRacer { name: r.name.clone(), best_ms: r.best_ms, attempts: r.attempts, shot: r.shot.clone(), shot_image: r.shot_image.clone() })
                 .collect(),
             hero_image: event.photo_image.clone(),
         }
+    }
+
+    fn attempts_done(&self) -> bool {
+        self.rules.attempts_done(self.racers.iter().map(|r| r.attempts))
     }
 }
 
@@ -633,10 +638,22 @@ pub fn show_poster(ctx: &egui::Context, poster: &PhotoPoster, ui_art: &mut Photo
     let title_color = if poster.title.trim().is_empty() && poster.placeholder_title { Color32::from_rgb(150, 132, 106) } else { ink };
     let tpx = fit_poster_size(&inter, &title, 204.0 * ps, fs(15.0), fs(7.0));
     inter.text(egui::pos2(lx(114.0), ly(131.0)), Align2::CENTER_TOP, &title, poster_font(tpx), title_color);
-    let presenter = format!("Presented by {}.", poster.host_name);
-    inter.text(egui::pos2(lx(114.0), ly(148.0)), Align2::CENTER_TOP, &presenter, poster_font(fs(8.0)), ink);
+    let attempts_done = poster.attempts_done();
+    let host_split = poster
+        .racers
+        .first()
+        .map_or_else(|| "NO TIME".into(), |r| omc_rules::mudroom::split_text(r.best_ms, poster.time_ms, attempts_done));
+    let presenter = format!("Presented by {} ({}).", poster.host_name, host_split);
+    let ppx = fit_poster_size(&inter, &presenter, 204.0 * ps, fs(8.0), fs(5.0));
+    inter.text(egui::pos2(lx(114.0), ly(148.0)), Align2::CENTER_TOP, &presenter, poster_font(ppx), ink);
     inter.line_segment([egui::pos2(lx(14.0), ly(160.0)), egui::pos2(lx(214.0), ly(160.0))], Stroke::new((1.0 * ps).max(1.0), rule));
-    inter.text(egui::pos2(lx(16.0), ly(164.0)), Align2::LEFT_TOP, "Time to Beat", poster_font(fs(8.0)), ink);
+    inter.text(
+        egui::pos2(lx(16.0), ly(164.0)),
+        Align2::LEFT_TOP,
+        if attempts_done { "Best Time" } else { "Time to Beat" },
+        poster_font(fs(8.0)),
+        ink,
+    );
     let time_text = if poster.time_ms > 0 { omc_rules::mudroom::fmt_time(poster.time_ms) } else { "—".into() };
     inter.text(egui::pos2(lx(70.0), ly(162.0)), Align2::LEFT_TOP, &time_text, poster_font(fs(12.0)), if poster.time_ms > 0 { dark_red } else { muted });
     let track = poster.rules.track.to_uppercase();
@@ -668,7 +685,7 @@ pub fn show_poster(ctx: &egui::Context, poster: &PhotoPoster, ui_art: &mut Photo
             }
             inter.rect_filled(footer, 0.0, Color32::from_rgb(246, 237, 216));
             inter.rect_filled(egui::Rect::from_min_size(footer.left_top(), egui::vec2(footer.width(), (1.0 * ps).max(1.0))), 0.0, rule);
-            let split = omc_rules::mudroom::split_text(r.best_ms, poster.time_ms);
+            let split = omc_rules::mudroom::split_text(r.best_ms, poster.time_ms, attempts_done);
             let npx = fit_poster_size(&inter, &r.name, cell[2] * ps - 4.0 * ps, fs(if wide { 8.0 } else { 7.0 }), fs(5.0));
             let spx = fit_poster_size(&inter, &split, cell[2] * ps - 4.0 * ps, fs(if wide { 7.0 } else { 6.0 }), fs(5.0));
             let y_name = ly(cell[1] + pic[3] + if tall { 1.0 } else { 0.0 });

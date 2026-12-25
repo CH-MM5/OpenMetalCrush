@@ -314,13 +314,15 @@ fn poster_canvas(event: &MudroomEvent) -> Canvas {
     let mut ts = 32.0f32;
     Canvas::fit(&mut ts, 16.0, 408.0, &title);
     c.text(&title, 228.0, 253.0, ts, 1, INK);
-    let presenter = format!("Presented by {}.", event.host_name);
+    let attempts_done = event.attempts_done();
+    let best = event.best_ms();
+    let host_split = event.host().map_or_else(|| "NO TIME".into(), |r| split_text(r.best_ms, best, attempts_done));
+    let presenter = format!("Presented by {} ({}).", event.host_name, host_split);
     let mut ps = 16.0f32;
     Canvas::fit(&mut ps, 11.0, 408.0, &presenter);
     c.text(&presenter, 228.0, 290.0, ps, 1, INK);
     c.fill(24.0, 310.0, 408.0, 1.0, RULE);
-    c.text("TIME TO BEAT", 26.0, 317.0, 15.0, 0, INK);
-    let best = event.best_ms();
+    c.text(if attempts_done { "BEST TIME" } else { "TIME TO BEAT" }, 26.0, 317.0, 15.0, 0, INK);
     let best_text = if best > 0 { fmt_time(best) } else { "—".into() };
     c.text(&best_text, 166.0, 314.0, 21.0, 0, DARK_RED);
     let track = event.rules.track.to_uppercase();
@@ -369,7 +371,7 @@ fn poster_canvas(event: &MudroomEvent) -> Canvas {
             }
             c.fill(tile[0], footer_y, tile[2], fh, [246, 237, 216, 255]);
             c.fill(tile[0], footer_y, tile[2], 2.0, [188, 168, 136, 255]);
-            let split = split_text(r.best_ms, best);
+            let split = split_text(r.best_ms, best, attempts_done);
             let (name_y, split_y, name_px, split_px) = if tall { (footer_y + 2.0, footer_y + 18.0, 16.0, 14.0) } else { (footer_y + 1.0, footer_y + 15.0, 14.0, 12.0) };
             let mut ns = name_px;
             Canvas::fit(&mut ns, 8.0, tile[2] - 8.0, &r.name);
@@ -436,8 +438,16 @@ mod tests {
     fn fastest_time_and_splits_follow_the_best_time() {
         let ev = fixtures("Sam", "sam").remove(0);
         assert_eq!(ev.best_ms(), 99_950, "Priya's faster time is the poster's best");
-        assert_eq!(ev.split_text(99_950), "+0.00");
-        assert_eq!(ev.split_text(102_860), "+2.91");
+        assert!(!ev.attempts_done(), "four racers of eight, attempts remain");
+        assert_eq!(ev.split_text(99_950), "Fastest, for now");
+        assert_eq!(ev.split_text(105_550), "+5.60");
         assert_eq!(ev.split_text(0), "NO TIME");
+        let full = fixtures("Sam", "sam").remove(1);
+        assert!(full.attempts_done(), "HEIGHTS HAVOC: everyone used their 2 attempts");
+        assert_eq!(full.split_text(101_800), "Fastest");
+        assert_eq!(full.split_text(108_200), "+6.40");
+        let open_done = fixtures("Sam", "sam").into_iter().find(|e| e.id == "canyon").unwrap();
+        assert!(open_done.attempts_done(), "every truck in CANYON RUN used both attempts even with open slots");
+        assert_eq!(open_done.split_text(103_080), "Fastest");
     }
 }
