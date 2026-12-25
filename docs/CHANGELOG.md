@@ -230,7 +230,9 @@
   result returns to the editor (`end_race`); the actual wheels lost are read from the finished race simulation, not a
   mock counter by attempt number. A background client (`mudroom_sync.rs`) talks to the Mudroom server
   (`OpenMTM2-Server`, `mudroomd`): identify the device, fetch the wall, post events and attempts, keeping the local
-  fixtures and own events when offline. `--menu mudroom` opens the screen.
+  fixtures and own events when offline. The wall is ordered by latest modification (`updatedMs`, working on the
+  server and locally; creation time is the fallback for older events): creating, editing, or racing any poster moves
+  it to the front, while the uploaded `posterImage` bytes are still served blindly. `--menu mudroom` opens the screen.
 - **Poster photos from the race replay** (`photo.rs`, `replay_bar::PHOTO_CAMERAS`): after a Mudroom race finishes, the
   race replay is stepped silently through the replay (no race music or FPS overlay) and pre-generates a selection of
   4:3 whole-view screenshots (`480 x 360`): four moments between the green light and the player's finish (never the

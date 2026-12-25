@@ -245,9 +245,13 @@ pub struct MudroomEvent {
     pub photo: MudroomShot,
     /// Presenter first (`racers[0]`), then the lineup in joining order.
     pub racers: Vec<MudroomRacer>,
-    /// Creation order in milliseconds since the epoch (newest first on the wall).
+    /// Creation time in milliseconds since the epoch.
     #[serde(default)]
     pub created_ms: u64,
+    /// Latest modification time in milliseconds since the epoch (creation, an edit, or a racer's attempt); the
+    /// wall is ordered by this newest first.
+    #[serde(default)]
+    pub updated_ms: u64,
     /// Not synced to the server yet (the server's answer replaces it).
     #[serde(default)]
     pub local: bool,
@@ -266,6 +270,11 @@ pub struct MudroomEvent {
 }
 
 impl MudroomEvent {
+    /// When this poster last changed: an edit/attempt's time, or creation time for older events without one.
+    pub fn modified_ms(&self) -> u64 {
+        self.updated_ms.max(self.created_ms)
+    }
+
     pub fn host(&self) -> Option<&MudroomRacer> {
         self.racers.first()
     }
@@ -493,13 +502,14 @@ pub fn fixtures(player_name: &str, player_id: &str) -> Vec<MudroomEvent> {
         photo,
         racers,
         created_ms,
+        updated_ms: created_ms,
         local: false,
         photo_image: None,
         poster_image: None,
         ghost_replay: None,
         ghost_truck: None,
     };
-    // The wall order is newest -> oldest. `created_ms` is only a stable order key.
+    // The wall order is latest-modified first; fixtures share their creation and modification time.
     let oldest = 1_000_000u64;
     vec![
         ev(
@@ -889,6 +899,8 @@ impl MudroomData {
             self.events = fixtures(player_name, &self.player_id);
             self.seeded = true;
         }
+        // Keep a wall saved by an older build (creation-ordered) in latest-modified order too.
+        self.sort_wall();
     }
 
     pub fn event(&self, id: &str) -> Option<&MudroomEvent> {
@@ -916,17 +928,32 @@ impl MudroomData {
             return;
         }
         let pid = self.player_id.clone();
+        let mut touched = false;
         if let Some(ev) = self.event_mut(event_id) {
             if let Some(r) = ev.racers.iter_mut().find(|r| r.id == pid) {
                 r.shot_image = photo.clone();
                 if let Some(a) = r.attempt_log.last_mut() {
                     a.shot_image = photo.clone();
                 }
+                touched = true;
             }
             if ev.host_id == pid {
                 ev.photo_image = photo;
+                touched = true;
             }
         }
+        if touched {
+            self.touch_event(event_id);
+        }
+    }
+
+    /// Marks an event as modified now and re-sorts the wall by latest modification.
+    fn touch_event(&mut self, event_id: &str) {
+        let now = now_unix_ms();
+        if let Some(ev) = self.event_mut(event_id) {
+            ev.updated_ms = ev.modified_ms().max(now);
+        }
+        self.sort_wall();
     }
 
     /// Saves the race replay text (soft ghost) and truck file on the draft.
@@ -942,6 +969,7 @@ impl MudroomData {
     /// Saves a racer's replay text/truck on their row in `event_id` (a submitted ghost for other racers).
     pub fn set_racer_replay(&mut self, event_id: &str, replay: Option<String>, truck: Option<String>) {
         let pid = self.player_id.clone();
+        let mut touched = false;
         if let Some(ev) = self.event_mut(event_id) {
             if let Some(r) = ev.racers.iter_mut().find(|r| r.id == pid) {
                 r.ghost_replay = replay.clone();
@@ -950,7 +978,11 @@ impl MudroomData {
                     a.replay_text = replay;
                     a.truck_file = truck;
                 }
+                touched = true;
             }
+        }
+        if touched {
+            self.touch_event(event_id);
         }
     }
 
@@ -1070,6 +1102,7 @@ impl MudroomData {
                     photo: self.draft.shot(),
                     racers,
                     created_ms: old.created_ms,
+                    updated_ms: now_ms.max(old.created_ms),
                     local: true,
                     photo_image: self.draft.photo_image.clone(),
                     poster_image: None,
@@ -1077,6 +1110,7 @@ impl MudroomData {
                     ghost_truck: self.draft.ghost_truck.clone(),
                 };
                 self.draft.edit_id = Some(edit.clone());
+                self.sort_wall();
                 return Some(edit);
             }
         }
@@ -1097,6 +1131,7 @@ impl MudroomData {
             photo: self.draft.shot(),
             racers: vec![me],
             created_ms: now_ms,
+            updated_ms: now_ms,
             local: true,
             photo_image: self.draft.photo_image.clone(),
             poster_image: None,
@@ -1105,6 +1140,7 @@ impl MudroomData {
         };
         self.events.insert(0, ev);
         self.draft.edit_id = Some(id.clone());
+        self.sort_wall();
         Some(id)
     }
 
@@ -1218,6 +1254,9 @@ impl MudroomData {
                 None => {}
             }
         }
+        if member {
+            self.touch_event(event_id);
+        }
         self.open = MudroomOpen::Detail { id: event_id.to_string() };
         if !member {
             "EVENT FULL".into()
@@ -1236,12 +1275,14 @@ impl MudroomData {
         let pid = self.player_id.clone();
         let name = player_name.trim().to_string();
         let attempt = MudroomAttempt { abandoned: true, ..Default::default() };
+        let mut touched = false;
         if let Some(ev) = self.event_mut(event_id) {
             if let Some(r) = ev.racers.iter_mut().find(|r| r.id == pid) {
                 r.name = name;
                 r.attempts += 1;
                 r.mine = true;
                 r.attempt_log.push(attempt);
+                touched = true;
             } else if !ev.full() {
                 ev.racers.push(MudroomRacer {
                     id: pid.clone(),
@@ -1256,7 +1297,11 @@ impl MudroomData {
                     ghost_truck: None,
                     mine: true,
                 });
+                touched = true;
             }
+        }
+        if touched {
+            self.touch_event(event_id);
         }
         self.open = MudroomOpen::Detail { id: event_id.to_string() };
         self.request_attempt = Some(MudroomAttemptRequest { event_id: event_id.to_string(), time_ms: 0, wheels_lost: 0, abandoned: true });
@@ -1382,7 +1427,7 @@ impl MudroomData {
     }
 
     fn sort_wall(&mut self) {
-        self.events.sort_by(|a, b| b.created_ms.cmp(&a.created_ms));
+        self.events.sort_by(|a, b| b.modified_ms().cmp(&a.modified_ms()).then_with(|| a.id.cmp(&b.id)));
     }
 
     /// Records a finished attempt on an event locally.
@@ -1390,6 +1435,7 @@ impl MudroomData {
         let pid = self.player_id.clone();
         let name = player_name.trim().to_string();
         let attempt = MudroomAttempt { time_ms, wheels_lost: wheels_lost.min(4), shot: Some(shot.clone()), abandoned: false, ..Default::default() };
+        let now = now_unix_ms();
         let Some(ev) = self.event_mut(event_id) else { return false };
         if let Some(r) = ev.racers.iter_mut().find(|r| r.id == pid) {
             r.name = name;
@@ -1400,6 +1446,8 @@ impl MudroomData {
                 r.wheels_lost = wheels_lost.min(4);
                 r.shot = Some(shot);
             }
+            ev.updated_ms = ev.modified_ms().max(now);
+            self.sort_wall();
             return true;
         }
         if ev.racers.len() >= ev.rules.slots as usize {
@@ -1409,6 +1457,8 @@ impl MudroomData {
             id: pid, name, best_ms: time_ms, wheels_lost: wheels_lost.min(4), shot: Some(shot), attempts: 1, attempt_log: vec![attempt],
             shot_image: None, ghost_replay: None, ghost_truck: None, mine: true,
         });
+        ev.updated_ms = ev.modified_ms().max(now);
+        self.sort_wall();
         true
     }
 }
@@ -1551,7 +1601,7 @@ mod tests {
         data.finish_draft_run(99_900, 0);
         data.draft.pos = 0.86;
         data.draft.cam = 1;
-        let id = data.post_draft("SAM", 5_000).expect("posted");
+        let id = data.post_draft("SAM", 2_000_000).expect("posted");
         assert_eq!(data.events[0].id, id);
         let own = data.event(&id).unwrap();
         assert_eq!(own.title, "BLOCK PARTY BRAWL");
@@ -1769,6 +1819,43 @@ mod tests {
         json.as_object_mut().unwrap().remove("conditions");
         let old: MudroomEvent = serde_json::from_value(json).unwrap();
         assert!(old.conditions.is_empty());
+    }
+
+    #[test]
+    fn wall_orders_posters_by_latest_modification() {
+        let mut data = MudroomData::default();
+        data.player_id = "me".into();
+        data.ensure_seeded("Sam");
+        assert_eq!(data.events.iter().map(|e| e.id.as_str()).collect::<Vec<_>>(), ["scrapyard", "heights", "canyon", "farmroad", "excavation"]);
+        assert_eq!(data.event("scrapyard").unwrap().updated_ms, data.event("scrapyard").unwrap().created_ms);
+        // Create two timed events: newest modified is first.
+        data.new_draft();
+        data.draft.title = "FIRST EVENT".into();
+        data.finish_draft_run(99_000, 0);
+        let first = data.save_draft("Sam", 2_000_000).unwrap();
+        assert_eq!(data.events[0].id, first);
+        data.new_draft();
+        data.draft.title = "SECOND EVENT".into();
+        data.finish_draft_run(98_000, 0);
+        let second = data.save_draft("Sam", 2_000_100).unwrap();
+        assert_eq!(data.events.iter().map(|e| e.id.as_str()).take(2).collect::<Vec<_>>(), [second.as_str(), first.as_str()]);
+        // Editing the older event moves it back to the front.
+        assert!(data.copy_event(&first));
+        data.draft.title = "FIRST EVENT EDITED".into();
+        data.save_draft("Sam", 2_000_200);
+        assert_eq!(data.events[0].id, first, "latest modification first, not creation");
+        assert_eq!(data.event(&first).unwrap().updated_ms, 2_000_200);
+        assert_eq!(data.event(&second).unwrap().created_ms, 2_000_100);
+        // A race attempt on an older fixture also brings its poster forward.
+        data.record_event_run("excavation", "Sam", 97_000, 0);
+        assert_eq!(data.events[0].id, "excavation", "an attempt is a modification");
+        // Older saved JSON without updatedMs falls back to creation time.
+        let mut old = serde_json::to_value(data.event("canyon").unwrap()).unwrap();
+        old.as_object_mut().unwrap().remove("updatedMs");
+        old["createdMs"] = serde_json::json!(1_000_002);
+        let old: MudroomEvent = serde_json::from_value(old).unwrap();
+        assert_eq!(old.updated_ms, 0);
+        assert_eq!(old.modified_ms(), 1_000_002);
     }
 
     #[test]

@@ -1505,7 +1505,7 @@ mod tests {
             d.runs = 1;
         }
         let name = h.data.profiles.current_driver().name.clone();
-        h.data.mudroom.save_draft(&name, 5_000);
+        h.data.mudroom.save_draft(&name, 2_000_000);
         let (_, _) = h.frame(&mut s2, &net, None, "", vec![]);
         assert!(h.texts.iter().any(|t| t.contains("GO AGAIN")), "the host's attempt is the primary action: {:?}", h.texts);
         assert!(h.texts.iter().any(|t| t.contains("SAVED ON THE WALL")), "{:?}", h.texts);
@@ -1519,7 +1519,7 @@ mod tests {
         assert_eq!(h.data.mudroom.open, MudroomOpen::Make, "the editor stays on the big poster");
 
         // The posted page view still works (dev/legacy) and has no Copy Event.
-        let id = h.data.mudroom.post_draft(&name, 6_000).expect("posted view");
+        let id = h.data.mudroom.post_draft(&name, 2_000_100).expect("posted view");
         assert_eq!(id, own.id);
         let mut s3 = h.with(&net, |ctx| Mudroom::new(ctx)).0;
         let _ = h.frame(&mut s3, &net, None, "", vec![]);
