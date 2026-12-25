@@ -1332,15 +1332,19 @@ impl<'a> Ui<'a> {
                 self.round_box(r, radius, 1.0, dim(rgba(top)), dim(rgba(bottom)), dim(edge), Some(dim([255, 255, 255, 64])));
                 // `.stage-button`: italic 700 13 px Arial, 20 px for GO and 15 px for the primary; a label wider than
                 // the button (less its 6 px sides) wraps onto lines 1.1 em apart, centred as a block.
+                let compact = !go && !primary && r[2] < 90.0;
                 let font = if go {
                     FontKind::Go
                 } else if primary {
                     FontKind::ButtonPrimary
+                } else if compact {
+                    FontKind::ArialItalicPx(9, true)
                 } else {
                     FontKind::Button
                 };
                 let color = dim(if go { GREEN } else { fg });
-                let lines = if self.sys(font).is_some() { self.wrap(font, label, r[2] - 12.0) } else { vec![label.to_string()] };
+                let pad = if compact { 4.0 } else { 12.0 };
+                let lines = if self.sys(font).is_some() { self.wrap(font, label, r[2] - pad) } else { vec![label.to_string()] };
                 if lines.len() > 1 {
                     let step = font.style().map(|st| st.px * 1.1).unwrap_or(14.0);
                     let lh = self.line_height(font);
