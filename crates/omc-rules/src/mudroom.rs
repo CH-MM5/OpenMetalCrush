@@ -13,7 +13,7 @@ pub const TRACKS: [&str; 10] = [
     "FARM ROAD 29", "THE HEIGHTS", "SCRAPYARD RUN", "CRAZY '98", "SIDEWINDER CANYON",
     "THE EXCAVATION", "VOODOO ISLAND", "TUMBLEWEED FLATS", "BREAKNECK RIDGE", "TINHORN JUNCTION",
 ];
-pub const CONDITIONS: [&str; 4] = ["CLEAR", "CLOUDY", "DUSK", "STORM"];
+pub const CONDITIONS: [&str; 9] = ["CLEAR", "CLOUDY", "FOGGY", "DENSE FOG", "RAIN", "SNOW", "DUSK", "NIGHT", "PITCH BLACK"];
 pub const CAMS: [&str; 3] = ["RIGHT", "BIG FRONT", "RACE CAM"];
 /// The poster sheet's stage size (the flyer's own coordinates).
 pub const POSTER_W: f32 = 228.0;
@@ -52,7 +52,7 @@ pub struct MudroomRules {
     pub track_file: Option<String>,
     /// `soft` or `hard`.
     pub ghost: String,
-    /// `CLEAR`, `CLOUDY`, `DUSK` or `STORM`.
+    /// The Races screen's weather (`CONDITIONS`: `CLEAR`, `CLOUDY`, ..., `SNOW`, `DUSK`, ...).
     pub condition: String,
 }
 
@@ -72,8 +72,7 @@ impl MudroomRules {
         self.track_file = self.track_file.as_deref().map(str::trim).filter(|f| !f.is_empty()).map(str::to_uppercase);
         let ghost = self.ghost.to_lowercase();
         self.ghost = if ghost == "hard" { "hard".into() } else { "soft".into() };
-        let cond = self.condition.to_uppercase();
-        self.condition = CONDITIONS.iter().find(|c| **c == cond).map(|c| c.to_string()).unwrap_or_else(|| CONDITIONS[0].into());
+        self.condition = clean_condition(&self.condition);
         self
     }
 
@@ -115,12 +114,13 @@ impl MudroomRules {
         count > 0 && all
     }
 
-    /// The settings line under the time/track: `8 Trucks · 1 Lap · 3 Attempts · Hard Ghost · Clear Weather`.
+    /// The settings line under the time/track: `8 Trucks · 1 Lap · 3 Attempts · Hard Ghost · Clear` (weather names
+    /// are the Races screen's `WEATHER_NAMES`).
     pub fn settings_line(&self) -> String {
         let laps = if self.laps == 1 { "1 Lap".into() } else { format!("{} Laps", self.laps) };
         let attempts = if self.attempts < 0 { "Unlimited Attempts".into() } else if self.attempts == 1 { "1 Attempt".into() } else { format!("{} Attempts", self.attempts) };
         let ghost = match self.ghost.as_str() { "hard" => "Hard Ghost", _ => "Soft Ghost" };
-        let weather = match self.condition.as_str() { "CLOUDY" => "Cloudy Weather", "DUSK" => "Dusk Weather", "STORM" => "Stormy Weather", _ => "Clear Weather" };
+        let weather = crate::weather::weather_name(weather_index(&self.condition) as i32);
         format!("{} Trucks · {} · {} · {} · {}", self.slots, laps, attempts, ghost, weather)
     }
 }
@@ -146,8 +146,7 @@ impl MudroomShot {
     pub fn clamped(mut self) -> MudroomShot {
         self.pos = self.pos.clamp(0.0, 1.0);
         self.cam = self.cam.min(2);
-        let cond = self.condition.to_uppercase();
-        self.condition = CONDITIONS.iter().find(|c| **c == cond).map(|c| c.to_string()).unwrap_or_else(|| "CLEAR".into());
+        self.condition = clean_condition(&self.condition);
         self
     }
 }
@@ -523,10 +522,10 @@ pub fn fixtures(player_name: &str, player_id: &str) -> Vec<MudroomEvent> {
             "heights-havoc",
             "HEIGHTS HAVOC",
             ("priya", "PRIYA"),
-            rules(8, 2, 2, "THE HEIGHTS", "soft", "STORM"),
-            MudroomShot { pos: 0.34, cam: 1, condition: "STORM".into() },
+            rules(8, 2, 2, "THE HEIGHTS", "soft", "SNOW"),
+            MudroomShot { pos: 0.34, cam: 1, condition: "SNOW".into() },
             vec![
-                racer("priya", "PRIYA", 101_800, 0, shot(0.34, 1, "STORM"), 2),
+                racer("priya", "PRIYA", 101_800, 0, shot(0.34, 1, "SNOW"), 2),
                 racer("devon", "DEVON", 108_200, 4, shot(0.72, 2, "CLOUDY"), 2),
                 racer("rabbit", "RABBIT", 104_000, 1, shot(0.86, 1, "CLEAR"), 2),
                 racer("mud-goblin", "MUD GOBLIN", 103_100, 2, shot(0.62, 0, "CLEAR"), 2),
@@ -562,7 +561,7 @@ pub fn fixtures(player_name: &str, player_id: &str) -> Vec<MudroomEvent> {
             MudroomShot { pos: 0.5, cam: 1, condition: "CLOUDY".into() },
             vec![
                 racer("priya", "PRIYA", 101_800, 0, shot(0.5, 1, "CLOUDY"), 3),
-                racer("mud-goblin", "MUD GOBLIN", 102_860, 2, shot(0.62, 0, "STORM"), 3),
+                racer("mud-goblin", "MUD GOBLIN", 102_860, 2, shot(0.62, 0, "RAIN"), 3),
                 racer("devon", "DEVON", 104_310, 4, shot(0.72, 2, "CLEAR"), 3),
                 racer("rabbit", "RABBIT", 103_080, 1, shot(0.86, 1, "CLEAR"), 3),
                 racer("tex", "TEX", 105_900, 3, None, 3),
@@ -1452,14 +1451,24 @@ pub fn track_stem(name: &str) -> &'static str {
     }
 }
 
-/// The race weather index for a Mudroom condition (OMC weather list: 0 clear, 1 cloudy, 4 rain, 6 dusk).
-pub fn weather_index(condition: &str) -> u32 {
-    match condition.to_uppercase().as_str() {
-        "CLOUDY" => 1,
-        "STORM" => 4,
-        "DUSK" => 6,
-        _ => 0,
+/// A Mudroom condition string normalized to the Races screen's weather name (`CONDITIONS`, upper case). A legacy
+/// pre-weather-name `STORM` event becomes `RAIN`; anything unknown becomes `CLEAR`.
+pub fn clean_condition(condition: &str) -> String {
+    let up = condition.split_whitespace().collect::<Vec<_>>().join(" ").to_uppercase();
+    if up == "STORM" {
+        return "RAIN".into();
     }
+    CONDITIONS.iter().find(|c| **c == up).map(|c| c.to_string()).unwrap_or_else(|| CONDITIONS[0].into())
+}
+
+/// The race weather index for a Mudroom condition: 0 Clear, 1 Cloudy, 2 Foggy, 3 Dense Fog, 4 Rain, 5 Snow, 6 Dusk,
+/// 7 Night, 8 Pitch Black (the same order as `CONDITIONS` and `WEATHER_NAMES`). Legacy `STORM` counts as Rain.
+pub fn weather_index(condition: &str) -> u32 {
+    let up = condition.split_whitespace().collect::<Vec<_>>().join(" ").to_uppercase();
+    if up == "STORM" {
+        return 4;
+    }
+    CONDITIONS.iter().position(|c| **c == up).unwrap_or(0) as u32
 }
 
 /// Milliseconds since the Unix epoch (for ordering new events on the wall).
@@ -1493,7 +1502,7 @@ mod tests {
         assert_eq!(first.title, "SCRAPYARD SHOWDOWN");
         assert_eq!(first.rules.track, "SCRAPYARD RUN");
         assert_eq!(first.trucks_in(), "TRUCKS IN 4 OF 8");
-        assert_eq!(first.rules.settings_line(), "8 Trucks · 1 Lap · 3 Attempts · Hard Ghost · Clear Weather");
+        assert_eq!(first.rules.settings_line(), "8 Trucks · 1 Lap · 3 Attempts · Hard Ghost · Clear");
         let heights = f.iter().find(|e| e.id == "heights").unwrap();
         assert!(heights.full());
         assert_eq!(heights.trucks_in(), "TRUCKS IN 8 OF 8");
@@ -1526,7 +1535,7 @@ mod tests {
         d.laps = 20;
         d.track = "SIDEWINDER CANYON".into();
         d.track_file = Some("SNAKE.SIT".into());
-        d.condition = "STORM".into();
+        d.condition = "SNOW".into();
         d.ghost = "soft".into();
         let toast = data.finish_draft_run(101_200, 2);
         assert_eq!(toast, "TIME SET · 01:41.20");
@@ -1927,5 +1936,25 @@ mod tests {
         assert_eq!(me.attempt_log[2].replay_text.as_deref(), Some("SLOW REPLAY"));
         assert_eq!(me.attempt_log[3].time_ms, 98_000);
         assert_eq!(me.attempt_log[3].replay_text.as_deref(), Some("FAST REPLAY"));
+    }
+
+    #[test]
+    fn conditions_use_the_races_screen_weather_names_and_round_trip_to_weather_numbers() {
+        use crate::weather::{weather_name, WEATHER_NAMES};
+        assert_eq!(CONDITIONS.len(), WEATHER_NAMES.len());
+        for (i, (cond, name)) in CONDITIONS.iter().zip(WEATHER_NAMES.iter()).enumerate() {
+            assert_eq!(weather_index(cond), i as u32, "{cond} -> {i}");
+            assert_eq!(weather_name(weather_index(cond) as i32), *name);
+            assert_eq!(clean_condition(&format!("  {}  ", cond.to_lowercase())), *cond);
+        }
+        assert_eq!(clean_condition("Snow"), "SNOW");
+        assert_eq!(weather_index("Snow"), 5);
+        assert_eq!(clean_condition("Storm"), "RAIN", "a legacy Storm condition means Rain");
+        assert_eq!(weather_index("storm"), 4);
+        assert_eq!(clean_condition("unknown weather"), "CLEAR");
+        let snow = MudroomRules { condition: "SNOW".into(), ..Default::default() };
+        assert_eq!(snow.settings_line(), "8 Trucks · 1 Lap · 3 Attempts · Soft Ghost · Snow");
+        let dusk = MudroomRules { condition: "DUSK".into(), ..Default::default() };
+        assert_eq!(dusk.settings_line(), "8 Trucks · 1 Lap · 3 Attempts · Soft Ghost · Dusk");
     }
 }

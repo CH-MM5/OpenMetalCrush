@@ -493,10 +493,15 @@ fn accent_rgb(name: &str) -> [u8; 3] {
 }
 
 fn tint_color(condition: &str) -> Option<Color32> {
-    match condition.to_uppercase().as_str() {
+    match omc_rules::mudroom::clean_condition(condition).as_str() {
         "CLOUDY" => Some(Color32::from_rgba_unmultiplied(120, 145, 160, 70)),
         "DUSK" => Some(Color32::from_rgba_unmultiplied(26, 30, 74, 84)),
-        "STORM" => Some(Color32::from_rgba_unmultiplied(24, 32, 44, 110)),
+        "FOGGY" => Some(Color32::from_rgba_unmultiplied(150, 156, 160, 90)),
+        "DENSE FOG" => Some(Color32::from_rgba_unmultiplied(176, 180, 182, 140)),
+        "RAIN" => Some(Color32::from_rgba_unmultiplied(24, 32, 44, 110)),
+        "SNOW" => Some(Color32::from_rgba_unmultiplied(210, 216, 224, 80)),
+        "NIGHT" => Some(Color32::from_rgba_unmultiplied(0, 0, 0, 110)),
+        "PITCH BLACK" => Some(Color32::from_rgba_unmultiplied(0, 0, 0, 180)),
         _ => None,
     }
 }
@@ -504,10 +509,16 @@ fn tint_color(condition: &str) -> Option<Color32> {
 /// The painted fallback landscape matching the bitmap poster's `draw_landscape` (same rects and colors).
 fn draw_landscape_egui(painter: &egui::Painter, r: egui::Rect, condition: &str, seed: usize) {
     let (x, y, w, h) = (r.left(), r.top(), r.width(), r.height());
-    let sky = match condition.to_uppercase().as_str() {
+    let cond = omc_rules::mudroom::clean_condition(condition);
+    let sky = match cond.as_str() {
         "DUSK" => [92u8, 62, 110],
-        "STORM" => [58, 66, 78],
         "CLOUDY" => [118, 146, 168],
+        "FOGGY" => [150, 156, 160],
+        "DENSE FOG" => [176, 180, 182],
+        "RAIN" => [58, 66, 78],
+        "SNOW" => [150, 160, 175],
+        "NIGHT" => [30, 34, 48],
+        "PITCH BLACK" => [8, 9, 14],
         _ => [116, 178, 220],
     };
     let fill = |painter: &egui::Painter, x: f32, y: f32, w: f32, h: f32, c: [u8; 3], a: u8| {
@@ -516,9 +527,9 @@ fn draw_landscape_egui(painter: &egui::Painter, r: egui::Rect, condition: &str, 
     };
     fill(painter, x, y, w, h, sky, 255);
     fill(painter, x, y + h * 0.42, w, h * 0.58, [sky[0].saturating_add(22), sky[1].saturating_add(18), sky[2].saturating_add(10)], 255);
-    if condition.eq_ignore_ascii_case("DUSK") {
+    if cond == "DUSK" {
         fill(painter, x + w * 0.62, y + h * 0.34, w * 0.16, h * 0.16, [250, 190, 90], 255);
-    } else if !condition.eq_ignore_ascii_case("STORM") {
+    } else if matches!(cond.as_str(), "CLEAR" | "CLOUDY") {
         fill(painter, x + w * 0.70, y + h * 0.14, w * 0.12, h * 0.12, [255, 236, 170], 220);
     }
     let hill = [(60 + (seed * 37) % 120) as u8 + 46, (110 + (seed * 13) % 40) as u8, 52, 255];
@@ -532,7 +543,7 @@ fn draw_landscape_egui(painter: &egui::Painter, r: egui::Rect, condition: &str, 
     fill(painter, x, y + h * 0.80, w, h * 0.20, [116, 86, 54], 255);
     fill(painter, x + w * 0.24, y + h * 0.58, w * 0.28, h * 0.10, [152, 116, 74], 255);
     fill(painter, x + w * 0.44, y + h * 0.50, w * 0.16, h * 0.18, [166, 128, 82], 255);
-    if condition.eq_ignore_ascii_case("STORM") {
+    if matches!(cond.as_str(), "RAIN" | "SNOW") {
         for i in 0..10 {
             fill(painter, x + w * (i as f32 + 0.3) / 10.0, y + h * 0.08, 1.0 * r.width() / 203.0, h * 0.30, [210, 220, 230], 90);
         }
@@ -544,10 +555,15 @@ fn draw_small_helmet_egui(painter: &egui::Painter, cell: egui::Rect, name: &str,
     let bg = Color32::from_rgb(32, 30, 28);
     painter.rect_filled(cell, 0.0, bg);
     if let Some(s) = shot {
-        let c = match s.condition.to_uppercase().as_str() {
+        let c = match omc_rules::mudroom::clean_condition(&s.condition).as_str() {
             "CLOUDY" => Color32::from_rgb(86, 104, 118),
             "DUSK" => Color32::from_rgb(62, 42, 78),
-            "STORM" => Color32::from_rgb(44, 52, 64),
+            "FOGGY" => Color32::from_rgb(120, 124, 128),
+            "DENSE FOG" => Color32::from_rgb(144, 148, 150),
+            "RAIN" => Color32::from_rgb(44, 52, 64),
+            "SNOW" => Color32::from_rgb(120, 132, 148),
+            "NIGHT" => Color32::from_rgb(24, 28, 42),
+            "PITCH BLACK" => Color32::from_rgb(8, 9, 14),
             _ => Color32::from_rgb(84, 124, 150),
         };
         painter.rect_filled(cell, 0.0, c);

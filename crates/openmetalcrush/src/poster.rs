@@ -239,10 +239,16 @@ fn accent(name: &str) -> [u8; 4] {
 }
 
 fn fallback_picture(c: &mut Canvas, event: &MudroomEvent, x: f32, y: f32, w: f32, h: f32) {
-    let (top, bottom, ground) = match event.rules.condition.as_str() {
+    let cond = omc_rules::mudroom::clean_condition(&event.rules.condition);
+    let (top, bottom, ground) = match cond.as_str() {
         "DUSK" => ([64, 42, 92, 255], [188, 120, 96, 255], [58, 84, 52, 255]),
-        "STORM" => ([46, 54, 66, 255], [96, 108, 120, 255], [48, 76, 48, 255]),
         "CLOUDY" => ([96, 126, 150, 255], [176, 192, 200, 255], [64, 98, 52, 255]),
+        "FOGGY" => ([130, 134, 138, 255], [190, 192, 194, 255], [72, 92, 62, 255]),
+        "DENSE FOG" => ([140, 142, 144, 255], [198, 200, 201, 255], [76, 94, 66, 255]),
+        "RAIN" => ([46, 54, 66, 255], [96, 108, 120, 255], [48, 76, 48, 255]),
+        "SNOW" => ([130, 138, 150, 255], [210, 214, 220, 255], [96, 112, 96, 255]),
+        "NIGHT" => ([18, 22, 34, 255], [48, 56, 76, 255], [36, 46, 34, 255]),
+        "PITCH BLACK" => ([6, 7, 10, 255], [18, 20, 26, 255], [20, 24, 20, 255]),
         _ => ([72, 142, 208, 255], [180, 216, 234, 255], [72, 104, 54, 255]),
     };
     for row in 0..h as u32 {
@@ -255,7 +261,7 @@ fn fallback_picture(c: &mut Canvas, event: &MudroomEvent, x: f32, y: f32, w: f32
         ];
         c.fill(x, y + row as f32, w, 1.0, col);
     }
-    if matches!(event.rules.condition.as_str(), "CLEAR" | "CLOUDY" | "DUSK") {
+    if matches!(cond.as_str(), "CLEAR" | "CLOUDY" | "DUSK") {
         c.circle(x + w * 0.72, y + h * 0.26, 22.0, [250, 232, 170, 255]);
     }
     c.fill(x, y + h * 0.62, w, h * 0.38, ground);
@@ -349,15 +355,11 @@ fn poster_canvas(event: &MudroomEvent) -> Canvas {
         if event.rules.laps == 1 { "LAP" } else { "LAPS" },
         if event.rules.attempts < 0 { "UNLIMITED ATTEMPTS".to_string() } else if event.rules.attempts == 1 { "1 ATTEMPT".into() } else { format!("{} ATTEMPTS", event.rules.attempts) }
     );
+    let weather = omc_rules::weather::weather_name(omc_rules::mudroom::weather_index(&event.rules.condition) as i32).to_uppercase();
     let second = format!(
         "{} GHOST · {}",
         if event.rules.ghost == "hard" { "HARD" } else { "SOFT" },
-        match event.rules.condition.as_str() {
-            "CLOUDY" => "CLOUDY WEATHER",
-            "DUSK" => "DUSK WEATHER",
-            "STORM" => "STORMY WEATHER",
-            _ => "CLEAR WEATHER",
-        }
+        weather
     );
     let mut f1 = 15.0f32;
     Canvas::fit(&mut f1, 10.0, 408.0, &first);

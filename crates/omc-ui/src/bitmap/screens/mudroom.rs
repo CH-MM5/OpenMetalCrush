@@ -109,7 +109,7 @@ impl Mudroom {
                 mud.draft.attempts = 2;
                 mud.draft.laps = 20;
                 mud.draft.track = "SIDEWINDER CANYON".into();
-                mud.draft.condition = "STORM".into();
+                mud.draft.condition = "SNOW".into();
                 mud.finish_draft_run(101_200, 2);
                 m.view = View::Make;
             } else if v == "posted" || v == "posted-photo" {
@@ -223,10 +223,15 @@ fn accent(name: &str) -> [u8; 3] {
 }
 
 fn tint_of(condition: &str) -> Option<[u8; 4]> {
-    match condition.to_uppercase().as_str() {
+    match clean_condition(condition).as_str() {
         "CLOUDY" => Some([120, 145, 160, 70]),
         "DUSK" => Some([26, 30, 74, 84]),
-        "STORM" => Some([24, 32, 44, 110]),
+        "FOGGY" => Some([150, 156, 160, 90]),
+        "DENSE FOG" => Some([176, 180, 182, 140]),
+        "RAIN" => Some([24, 32, 44, 110]),
+        "SNOW" => Some([210, 216, 224, 80]),
+        "NIGHT" => Some([0, 0, 0, 110]),
+        "PITCH BLACK" => Some([0, 0, 0, 180]),
         _ => None,
     }
 }
@@ -234,18 +239,24 @@ fn tint_of(condition: &str) -> Option<[u8; 4]> {
 /// The painted fallback landscape for a hero photo when the install has no track preview picture.
 fn draw_landscape(ui: &mut Ui, r: Rect, condition: &str, seed: usize) {
     let [x, y, w, h] = r;
-    let sky = match condition.to_uppercase().as_str() {
+    let cond = clean_condition(condition);
+    let sky = match cond.as_str() {
         "DUSK" => [92, 62, 110, 255],
-        "STORM" => [58, 66, 78, 255],
         "CLOUDY" => [118, 146, 168, 255],
+        "FOGGY" => [150, 156, 160, 255],
+        "DENSE FOG" => [176, 180, 182, 255],
+        "RAIN" => [58, 66, 78, 255],
+        "SNOW" => [150, 160, 175, 255],
+        "NIGHT" => [30, 34, 48, 255],
+        "PITCH BLACK" => [8, 9, 14, 255],
         _ => [116, 178, 220, 255],
     };
     ui.fill(r, sky);
-    // A lower sky band and the sun or a storm cloud.
+    let daylight = matches!(cond.as_str(), "CLEAR" | "CLOUDY" | "DUSK");
     ui.fill([x, y + h * 0.42, w, h * 0.58], [sky[0].saturating_add(22), sky[1].saturating_add(18), sky[2].saturating_add(10), 255]);
-    if matches!(condition.to_uppercase().as_str(), "DUSK") {
+    if matches!(cond.as_str(), "DUSK") {
         ui.fill([x + w * 0.62, y + h * 0.34, w * 0.16, h * 0.16], [250, 190, 90, 255]);
-    } else if !matches!(condition.to_uppercase().as_str(), "STORM") {
+    } else if daylight {
         ui.fill([x + w * 0.70, y + h * 0.14, w * 0.12, h * 0.12], [255, 236, 170, 220]);
     }
     // Hills.
@@ -261,7 +272,7 @@ fn draw_landscape(ui: &mut Ui, r: Rect, condition: &str, seed: usize) {
     ui.fill([x, y + h * 0.80, w, h * 0.20], [116, 86, 54, 255]);
     ui.fill([x + w * 0.24, y + h * 0.58, w * 0.28, h * 0.10], [152, 116, 74, 255]);
     ui.fill([x + w * 0.44, y + h * 0.50, w * 0.16, h * 0.18], [166, 128, 82, 255]);
-    if matches!(condition.to_uppercase().as_str(), "STORM") {
+    if matches!(cond.as_str(), "RAIN" | "SNOW") {
         for i in 0..10 {
             let rx = x + w * (i as f32 + 0.3) / 10.0;
             ui.fill([rx, y + h * 0.08, 1.0, h * 0.30], [210, 220, 230, 90]);
@@ -340,10 +351,15 @@ fn draw_helmet(ui: &mut Ui, r: Rect, name: &str, shot: Option<&MudroomShot>, dar
     let bg = if dark { [18, 18, 22, 255] } else { [32, 30, 28, 255] };
     ui.fill(r, bg);
     if let Some(s) = shot {
-        let c = match s.condition.to_uppercase().as_str() {
+        let c = match clean_condition(&s.condition).as_str() {
             "CLOUDY" => [86, 104, 118, 255],
             "DUSK" => [62, 42, 78, 255],
-            "STORM" => [44, 52, 64, 255],
+            "FOGGY" => [120, 124, 128, 255],
+            "DENSE FOG" => [144, 148, 150, 255],
+            "RAIN" => [44, 52, 64, 255],
+            "SNOW" => [120, 132, 148, 255],
+            "NIGHT" => [24, 28, 42, 255],
+            "PITCH BLACK" => [8, 9, 14, 255],
             _ => [84, 124, 150, 255],
         };
         ui.fill(r, c);
@@ -794,7 +810,7 @@ impl Mudroom {
         let mut picked: Option<MudroomPhotoChoice> = None;
         if n == 0 {
             ui.text_clipped(FontKind::ArialPx(8, true), px + 12.0, top + 20.0, "NO SCREENSHOTS FROM THIS RACE.", [210, 200, 184, 255], None);
-            ui.text_clipped(FontKind::ArialPx(6, true), px + 12.0, top + 34.0, "RACE AGAIN TO CAPTURE A 4:3 SHOT.", [170, 166, 156, 255], None);
+            ui.text_clipped(FontKind::ArialPx(6, true), px + 12.0, top + 34.0, "GO AGAIN TO CAPTURE A 4:3 SHOT.", [170, 166, 156, 255], None);
         }
         for (i, c) in choices.iter().enumerate() {
             let row = i / cols;
@@ -918,7 +934,7 @@ impl Mudroom {
         Nav::Stay
     }
 
-    /// Starts a Mudroom race on an event, or the draft's `SET A TIME` / `RACE AGAIN`.
+    /// Starts a Mudroom race on an event, or the draft's `GO RACE` / `GO AGAIN`.
     fn start_race(&mut self, ctx: &mut MenuContext, ev: &MudroomEvent, kind: &str, name: &str) -> Result<(), String> {
         let rules = ev.rules.clone();
         let track_file = mudroom_track_for(ctx, &rules);
@@ -972,7 +988,7 @@ impl Mudroom {
         Ok(())
     }
 
-    /// Starts the draft's race (`SET A TIME` / `RACE AGAIN`).
+    /// Starts the draft's race (`GO RACE` / `GO AGAIN`).
     fn start_draft_race(&mut self, ctx: &mut MenuContext, name: &str) -> Result<(), String> {
         if !ctx.data.mudroom.draft.can_run() {
             return Err("Out of attempts on this event.".into());
@@ -1125,7 +1141,7 @@ impl Mudroom {
             let (msg, color) = if mud.draft.photo_image.is_some() {
                 ("4:3 RACE SHOT", [150, 220, 150, 255])
             } else {
-                ("NO PHOTO — RACE AGAIN", [190, 186, 176, 255])
+                ("NO PHOTO — GO AGAIN", [190, 186, 176, 255])
             };
             ui.text_clipped(FontKind::ArialPx(8, true), px + 52.0, py + 38.0, msg, color, None);
             if !mud.photo_choices.is_empty()
@@ -1253,16 +1269,10 @@ impl Mudroom {
     }
 }
 
-/// The Mudroom condition for a Races-screen weather index (Clear, Cloudy, Rain -> Storm, Dusk; similar weathers
-/// borrow the closest of the four).
+/// The Mudroom condition for a Races-screen weather index: the same weather name (`CONDITIONS` mirrors
+/// `WEATHER_NAMES`: Clear, Cloudy, Foggy, Dense Fog, Rain, Snow, Dusk, Night, Pitch Black).
 fn condition_for_weather(w: u32) -> &'static str {
-    match w {
-        0 => "CLEAR",
-        1 | 2 | 3 => "CLOUDY",
-        4 | 5 => "STORM",
-        6 | 7 | 8 => "DUSK",
-        _ => "CLEAR",
-    }
+    CONDITIONS.get(w as usize).copied().unwrap_or(CONDITIONS[0])
 }
 
 /// The Races screen's current setup: track display name, track file, laps, Mudroom condition. Uses `race_config`
@@ -1446,7 +1456,7 @@ mod tests {
             d.attempts = 2;
             d.laps = 20;
             d.track = "SIDEWINDER CANYON".into();
-            d.condition = "STORM".into();
+            d.condition = "SNOW".into();
             d.time_ms = Some(101_200);
             d.wheels_lost = 2;
             d.runs = 1;
@@ -1500,7 +1510,7 @@ mod tests {
         assert_eq!(cond.physics(), Some(omc_rules::settings::Physics::Cp4));
         assert_eq!(cond.difficulty(), Some(2));
         assert_eq!(cond.rules().get("looseWheels"), Some(&serde_json::json!(true)));
-        // SET A TIME starts the race under the event's snapshot and difficulty.
+        // GO RACE starts the race under the event's snapshot and difficulty.
         let (_, actions) = h.frame(&mut s, &net, Some([143.0, 251.0]), "", vec![]);
         let req = actions
             .iter()
@@ -1508,7 +1518,7 @@ mod tests {
                 MenuAction::StartRace(req) => Some(req),
                 _ => None,
             })
-            .expect("SET A TIME starts a race");
+            .expect("GO RACE starts a race");
         assert_eq!(req.difficulty, 2);
         assert_eq!(req.conditions.as_ref().and_then(|c| c.physics()), Some(omc_rules::settings::Physics::Cp4));
         assert_eq!(req.conditions.as_ref().and_then(|c| c.rules().get("looseWheels")), Some(&serde_json::json!(true)));
@@ -1645,7 +1655,7 @@ mod tests {
         }
         h.data.mudroom.open = MudroomOpen::Make;
         let _ = h.frame(&mut s, &net, None, "", vec![]);
-        // RACE AGAIN sits at (290, 196, 328, 26) in the editor.
+        // GO AGAIN sits in the editor left panel.
         let (_, actions) = h.frame(&mut s, &net, Some([143.0, 251.0]), "", vec![]);
         let req = actions
             .iter()
@@ -1653,7 +1663,7 @@ mod tests {
                 MenuAction::StartRace(req) => Some(req),
                 _ => None,
             })
-            .expect("RACE AGAIN starts a race");
+            .expect("GO AGAIN starts a race");
         let ghost = req.ghost.as_ref().expect("previous run as soft ghost");
         assert_eq!(ghost.replay_text.as_deref(), Some("MY PREVIOUS RUN"));
         assert_eq!(ghost.truck, "BIGFOOT.TRK");
@@ -1726,16 +1736,60 @@ mod tests {
         assert_eq!(h.data.mudroom.draft.laps, 5);
         assert_eq!(h.data.mudroom.draft.condition, "DUSK");
         assert!(h.texts.iter().any(|t| t == "LEARNING TO FLY"), "the poster carries the Races setup: {:?}", h.texts);
-        assert!(h.texts.iter().any(|t| t.contains("5 Laps") && t.contains("Dusk Weather")), "{:?}", h.texts);
-        // The SET A TIME button starts a race on that exact Races setup.
+        assert!(h.texts.iter().any(|t| t.contains("5 Laps") && t.contains("Dusk")), "{:?}", h.texts);
+        // The GO RACE button starts a race on that exact Races setup.
         let (_, actions) = h.frame(&mut s, &net, Some([143.0, 251.0]), "", vec![]);
         let req = actions.iter().find_map(|a| match a {
             MenuAction::StartRace(req) => Some(req),
             _ => None,
-        }).expect("SET A TIME starts a race");
+        }).expect("GO RACE starts a race");
         assert_eq!(req.track, "LEARNING.SIT");
         assert_eq!(req.laps, 5);
         assert_eq!(req.weather, Some(6));
+    }
+
+    #[test]
+    fn every_races_weather_name_stays_itself_and_snow_does_not_become_rain() {
+        for (i, cond) in CONDITIONS.iter().enumerate() {
+            assert_eq!(condition_for_weather(i as u32), *cond);
+            assert_eq!(weather_index(cond), i as u32);
+        }
+        assert_eq!(clean_condition("Storm"), "RAIN");
+        use crate::bitmap::context::RaceConfig;
+        let mut h = Harness::new();
+        h.catalog.tracks.push(omc_rules::catalog::CatalogTrack {
+            file: "LEARNING.SIT".into(),
+            name: "Learning To Fly".into(),
+            race_type: "circuit".into(),
+            default_laps: 2,
+            ..Default::default()
+        });
+        h.catalog.trucks.push(omc_rules::catalog::CatalogTruck { file: "BIGFOOT.TRK".into(), name: "Bigfoot".into(), ..Default::default() });
+        h.race_config = Some(RaceConfig {
+            mode: "circuit".into(),
+            track: "LEARNING.SIT".into(),
+            laps: 3,
+            difficulty: 1,
+            game_mode: "default".into(),
+            opponents: Vec::new(),
+            weather: Some(5),
+            free_roam: false,
+            spectator: false,
+            playable: true,
+        });
+        h.data.mudroom.new_draft();
+        let net = NetView::default();
+        let (mut s, _) = h.with(&net, |ctx| Mudroom::new(ctx));
+        let _ = h.frame(&mut s, &net, None, "", vec![]);
+        assert_eq!(h.data.mudroom.draft.condition, "SNOW");
+        assert!(h.texts.iter().any(|t| t.contains("Snow")), "the poster says Snow: {:?}", h.texts);
+        assert!(!h.texts.iter().any(|t| t.contains("Rain") || t.contains("Weather")), "not Rain or a Weather suffix: {:?}", h.texts);
+        let (_, actions) = h.frame(&mut s, &net, Some([143.0, 251.0]), "", vec![]);
+        let req = actions.iter().find_map(|a| match a {
+            MenuAction::StartRace(req) => Some(req),
+            _ => None,
+        }).expect("GO RACE starts a race");
+        assert_eq!(req.weather, Some(5), "Snow stays weather 5");
     }
 
     #[test]

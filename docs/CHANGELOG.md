@@ -222,10 +222,10 @@
   `assets/mudroom/*.png` (high-resolution PNGs generated from `mudroom-art/source`, transparency already keyed) and
   used even when a mounted archive supplies only the low-resolution BMPs. An event opens on its detail page (`RACE` starts a real race on its track, `SHARE`). **NEW EVENT**
   opens the flyer editor: Flow B builds a no-time poster (title, slots, attempts and ghost editable; no photo;
-  `SET A TIME`). Racing someone else's event is only an attempt/response on their poster: it updates the racer row and
+  `GO RACE`). Racing someone else's event is only an attempt/response on their poster: it updates the racer row and
   returns to the event page, never seeding a new poster where the racer would be the presenter (the editor has no
   Flow A). Track, laps and weather come from the Races screen, not from extra Mudroom selects. Once a time is
-  recorded, track, laps and weather lock while slots, attempts, ghost, title and photo stay editable; `RACE AGAIN`
+  recorded, track, laps and weather lock while slots, attempts, ghost, title and photo stay editable; `GO AGAIN`
   runs the draft and `POST EVENT` puts the flyer on the wall. Races run through the real game (`StartRace`) and their
   result returns to the editor (`end_race`); the actual wheels lost are read from the finished race simulation, not a
   mock counter by attempt number. A background client (`mudroom_sync.rs`) talks to the Mudroom server
@@ -249,7 +249,11 @@
   the conditions block. The server stores/returns `conditions` as an opaque map with generic key/primitive validation
   (unknown/future rule names survive), so a new shared rule added to settings/host-rules works automatically without
   Mudroom or server changes; older events without `conditions` keep the old per-player local settings.
-- **Soft ghosts** (`GhostRaceParams::replay_text`): each finished Mudroom run also keeps its replay text; `RACE AGAIN`
+- **Mudroom weather names match the Races screen**: Mudroom conditions are the Races screen's nine weather names
+  (`Clear`, `Cloudy`, `Foggy`, `Dense Fog`, `Rain`, `Snow`, `Dusk`, `Night`, `Pitch Black`), mapped one-to-one to the
+  Races weather numbers, on the poster settings line, hero fallback picture/tint and uploaded PNG. Setting Snow now
+  starts a Snow race instead of Rain; an older event stored as `STORM` reads as Rain.
+- **Soft ghosts** (`GhostRaceParams::replay_text`): each finished Mudroom run also keeps its replay text; `GO AGAIN`
   races the previous run as a see-through ghost, and events with a recorded presenter replay race that ghost (soft,
   pass-through) through the existing ghost pipeline. Hard (bumping) ghosts are left for later.
 - **Mudroom refinements**: the driver name is the identity, with its capitalization kept (`sync_identity`): changing the
@@ -258,8 +262,8 @@
   with the photo and replay of each run for future all-attempts ghost modes), and a race ended before the finish spends
   one attempt and is logged as abandoned (`{ abandoned: true }`) without changing the best time. A player racing an
   event races all submitted ghosts except their own (the multi-ghost renderer draws a list of see-through trucks and all
-  of them appear on the course maps). Finished races from the Mudroom (event attempts and draft SET A TIME / RACE
-  AGAIN runs) take the same Hall of Fame place as any other player race, with a saved replay when `saveHallReplays` is
+  of them appear on the course maps). Finished races from the Mudroom (event attempts and draft GO RACE / GO AGAIN
+  runs) take the same Hall of Fame place as any other player race, with a saved replay when `saveHallReplays` is
   on, while still returning to the Mudroom editor instead of the Winner's Circle. There is no event creation from the
   Hall of Fame or the Winner's Circle for now
   (the Winner's Circle's **New Mudroom Event** button is gone; **NEW EVENT** lives on the Mudroom wall). The editor
@@ -289,7 +293,7 @@
   renderer's static big-poster reference view from the same event JSON and diffs the poster crop to keep the two
   views in step. A timed
   draft (set by racing) auto-saves to the wall and server by default: there is no **Post Event** button, racing is
-  the host's primary action (`SET A TIME`, then `RACE AGAIN`), later edits/photo choices update the same saved event
+  the host's primary action (`GO RACE`, then `GO AGAIN`), later edits/photo choices update the same saved event
   (keeping its lineup), and leaving the editor auto-saves. The classic Main bar uses the high-resolution
   generic blank keys (`GCLASBTN`, `GNAVBTN`, `GOVALBTN` PNGs from `mudroom-art/buttons/masters`) with crisp drawn labels
   (including GO) and sits at the same place on every screen, Mudroom included.
