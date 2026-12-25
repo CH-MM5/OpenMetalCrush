@@ -281,22 +281,30 @@
   warmer manila paper (`#EFE3C8`) instead of near-white, in both the game and the uploaded PNG. Poster lineups are now
   an image-first tile wall (no "THE LINEUP" heading): every racer picture, including the 4th-row slots, is a full
   thumbnail with a small paper name/split caption, and empty slots are inviting photo cards with a plus medallion.
-  The zoomed event page, editor and posted page are one **big poster page**: the sheet sits on the right (`280..562`,
-  `48..431`, clear of the header logo, top-right window controls and bottom watermark) with the compact controls-only
-  content on the left between the boots, header and poster (no modern panel box, repeated title, host, time, rules,
-  trucks-in or lineup), no dimming over the art, and only a lone **Continue** button on the left between the boots and
-  poster (no second Back button, no main-menu bar); the main wall flyers are the only smaller poster view. The photo
-  chooser uses a compact 4-column grid in that left area too and offers 12 pre-generated shots to every player (4
-  moments across 3 cameras for the presenter; 12 moments of the presenter's camera for a locked competitor). Classic menu bars, including Continue and the other
-  Mudroom-page keys, now all draw on the bundled high-resolution blank sheets with crisp labels rather than the
-  old low-resolution UI.POD button bitmaps. `tools/mudroom-poster-parity.py` captures the bitmap big poster and the
-  renderer's static big-poster reference view from the same event JSON and diffs the poster crop to keep the two
-  views in step. A timed
+  The zoomed event page, editor and posted page are one **big poster page**: the sheet is full stage height
+  (`128..481`, `0..480`, taped over the right tail of the MUDROOM EVENTS wall title, clear of the boots, the top-right
+  window controls and the bottom-right watermark) with the compact controls-only content in the right-hand column
+  beside it (no modern panel box, repeated title, host, time, rules, trucks-in or lineup), no dimming over the art,
+  and no main-menu bar; the main wall flyers are the only smaller poster view. The primary action now sits at the
+  standard lower-right GO spot (`508..626`, `408..452`) as a **custom steel key** showing the attempt line
+  (`GO RACE · ATTEMPT 1 OF 3`, `GO AGAIN · ATTEMPT 2 OF 3`, `GO AGAIN · UNLIMITED`, `RACE · ATTEMPT 1 OF 3`, or disabled `OUT OF ATTEMPTS`):
+  classic menus use the bundled high-resolution rectangular blank `GCLASBTN` (not the stock oval GO sheet or the flat
+  yellow primary button), the modern skin draws a steel fallback key with the same wrapped label, and the event page's
+  RACE action uses the same spot and art. **Continue** and **Share** sit above it in the same right-hand stack; the
+  photo chooser offers 12 pre-generated shots to every player (4 moments across 3 cameras for the presenter; 12
+  moments of the presenter's camera for a locked competitor) in a 4x3 tray over the poster's lower text/lineup while
+  the hero photo stays visible above and updates on every click (`USE THIS PHOTO` is at the bottom-right action spot).
+  Classic menu bars, including Continue and the other Mudroom-page keys, all draw on the bundled high-resolution blank
+  sheets with crisp labels rather than the old low-resolution UI.POD button bitmaps.
+  `tools/mudroom-poster-parity.py` captures the bitmap big poster and the renderer's static big-poster reference view
+  from the same event JSON and diffs the poster crop (now at the full-height poster geometry) to keep the two views in
+  step. A timed
   draft (set by racing) auto-saves to the wall and server by default: there is no **Post Event** button, racing is
-  the host's primary action (`GO RACE`, then `GO AGAIN`), later edits/photo choices update the same saved event
-  (keeping its lineup), and leaving the editor auto-saves. The classic Main bar uses the high-resolution
-  generic blank keys (`GCLASBTN`, `GNAVBTN`, `GOVALBTN` PNGs from `mudroom-art/buttons/masters`) with crisp drawn labels
-  (including GO) and sits at the same place on every screen, Mudroom included.
+  the host's primary action (`GO RACE`, then `GO AGAIN`, with the attempt number and limit on the key), later
+  edits/photo choices update the same saved event (keeping its lineup), and leaving the editor auto-saves. The classic
+  Main bar uses the high-resolution generic blank keys (`GCLASBTN`, `GNAVBTN`, `GOVALBTN` PNGs from
+  `mudroom-art/buttons/masters`) with crisp drawn labels (including GO) and sits at the same place on every screen,
+  Mudroom included.
 
 ### Display
 

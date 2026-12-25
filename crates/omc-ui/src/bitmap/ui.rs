@@ -910,20 +910,25 @@ impl<'a> Ui<'a> {
     /// Lines no wider than `max` stage pixels (a single longer word stays whole).
     pub fn wrap(&self, k: FontKind, text: &str, max: f32) -> Vec<String> {
         if self.sys(k).is_none() {
-            return self.fonts.get(k).map(|f| f.wrap(text, (max / k.scale()).max(1.0) as u32)).unwrap_or_else(|| vec![text.to_string()]);
+            return text
+                .split('\n')
+                .flat_map(|part| self.fonts.get(k).map(|f| f.wrap(part, (max / k.scale()).max(1.0) as u32)).unwrap_or_else(|| vec![part.to_string()]))
+                .collect();
         }
         let mut lines = Vec::new();
-        let mut line = String::new();
-        for word in text.split_whitespace() {
-            let trial = if line.is_empty() { word.to_string() } else { format!("{line} {word}") };
-            if !line.is_empty() && self.text_width(k, &trial) > max {
-                lines.push(std::mem::replace(&mut line, word.to_string()));
-            } else {
-                line = trial;
+        for part in text.split('\n') {
+            let mut line = String::new();
+            for word in part.split_whitespace() {
+                let trial = if line.is_empty() { word.to_string() } else { format!("{line} {word}") };
+                if !line.is_empty() && self.text_width(k, &trial) > max {
+                    lines.push(std::mem::replace(&mut line, word.to_string()));
+                } else {
+                    line = trial;
+                }
             }
-        }
-        if !line.is_empty() {
-            lines.push(line);
+            if !line.is_empty() {
+                lines.push(line);
+            }
         }
         lines
     }
@@ -1162,6 +1167,30 @@ impl<'a> Ui<'a> {
                     self.text_in(font, r, label, color, Align::Centre);
                 }
             }
+            ButtonStyle::ClassicBlank { go } => {
+                // The modern fallback for a classic blank key: a brushed steel action key with a wrapped label,
+                // used instead of the yellow Primary button where a wide action carries an attempt line.
+                let lit = hover || (focused && self.state.keyboard);
+                let (top, bottom, edge, fg) = if !enabled {
+                    ([92, 96, 100, 255], [62, 66, 70, 255], [70, 74, 78, 255], [30, 30, 32, 255])
+                } else if held || accepted || clicked {
+                    ([196, 204, 214, 255], [118, 128, 140, 255], [90, 240, 110, 255], [12, 12, 14, 255])
+                } else if lit {
+                    ([176, 184, 194, 255], [104, 114, 126, 255], [226, 232, 240, 255], [0, 92, 196, 255])
+                } else {
+                    ([150, 156, 164, 255], [88, 94, 102, 255], [208, 212, 218, 255], [16, 16, 18, 255])
+                };
+                self.round_box(r, 5.0, 1.0, top, bottom, edge, Some([255, 255, 255, 54]));
+                let font = if go { FontKind::Go } else { FontKind::Button };
+                let lines = self.wrap(font, label, r[2] - 10.0);
+                let step = font.style().map(|st| st.px * 1.05).unwrap_or(13.65);
+                let lh = self.line_height(font);
+                let top_y = r[1] + (r[3] - step * lines.len() as f32) / 2.0 + (step - lh) / 2.0;
+                for (i, line) in lines.iter().enumerate() {
+                    let w = self.text_width(font, line);
+                    self.text_clipped(font, (r[0] + (r[2] - w) / 2.0).round(), (top_y + i as f32 * step).round(), line, fg, None);
+                }
+            }
             ButtonStyle::Hotspot | ButtonStyle::AnimatedGo | ButtonStyle::Options if sheet.is_some() => {
                 let img = sheet.unwrap();
                 let lit = hover || (focused && self.state.keyboard);
@@ -1193,7 +1222,7 @@ impl<'a> Ui<'a> {
                     self.image(img, [0.0, y, width, height], r, smooth);
                 }
             }
-            ButtonStyle::Hotspot | ButtonStyle::AnimatedGo | ButtonStyle::ClassicBlank { .. } => {
+            ButtonStyle::Hotspot | ButtonStyle::AnimatedGo => {
                 // `.stage-hotspot`: 16 px corners; disabled, darkened with a grey 2 px ring inside.
                 if !enabled {
                     self.round_box(r, 16.0, 2.0, [0, 0, 0, 153], [0, 0, 0, 153], [120, 120, 120, 179], None);

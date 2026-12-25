@@ -18,12 +18,13 @@ pub const CAMS: [&str; 3] = ["RIGHT", "BIG FRONT", "RACE CAM"];
 /// The poster sheet's stage size (the flyer's own coordinates).
 pub const POSTER_W: f32 = 228.0;
 pub const POSTER_H: f32 = 310.0;
-/// The big poster page: the sheet sits on the right (`280..562`, `48..431`), clear of the header logo, the top-right
-/// window controls and the bottom watermark, with its controls on the left between the boots, header and poster. The
-/// renderer's parity reference uses these same coordinates so the poster does not move.
-pub const BIG_POSTER_X: f32 = 280.0;
-pub const BIG_POSTER_Y: f32 = 48.0;
-pub const BIG_POSTER_SCALE: f32 = 282.0 / POSTER_W;
+/// The big poster page: a full-height sheet (`128..481`, `0..480`) taped over the wall's right-of-centre, overlapping
+/// the tail of the MUDROOM EVENTS title and clear of the boots, leaving the top-right window controls and the right
+/// action column (standard bottom-right GO spot) free. The renderer's parity reference uses these same coordinates so
+/// the poster does not move.
+pub const BIG_POSTER_X: f32 = 128.0;
+pub const BIG_POSTER_Y: f32 = 0.0;
+pub const BIG_POSTER_SCALE: f32 = 480.0 / POSTER_H;
 pub const GHOSTS: [&str; 2] = ["soft", "hard"];
 pub const SLOT_OPTS: [u8; 7] = [2, 3, 4, 5, 6, 7, 8];
 pub const LAP_OPTS: u8 = 99;
@@ -690,9 +691,9 @@ impl MudroomDraft {
         if !self.can_run() {
             "OUT OF ATTEMPTS".into()
         } else if self.time_ms.is_none() {
-            if self.attempts < 0 { "GO RACE".into() } else { format!("GO RACE · ATTEMPT {} OF {}", self.runs + 1, self.attempts) }
+            if self.attempts < 0 { "GO RACE · UNLIMITED".into() } else { format!("GO RACE · ATTEMPT {} OF {}", self.runs + 1, self.attempts) }
         } else if self.attempts < 0 {
-            "GO AGAIN".into()
+            "GO AGAIN · UNLIMITED".into()
         } else {
             format!("GO AGAIN · ATTEMPT {} OF {}", self.runs + 1, self.attempts)
         }
@@ -1547,7 +1548,7 @@ mod tests {
         assert_eq!(data.draft.race_again_label(), "OUT OF ATTEMPTS");
         data.draft.attempts = -1;
         assert!(data.draft.can_run());
-        assert_eq!(data.draft.race_again_label(), "GO AGAIN");
+        assert_eq!(data.draft.race_again_label(), "GO AGAIN · UNLIMITED");
         data.finish_draft_run(99_900, 0);
         data.draft.pos = 0.86;
         data.draft.cam = 1;
