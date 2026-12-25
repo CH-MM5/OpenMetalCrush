@@ -190,7 +190,6 @@ impl Mudroom {
         };
         let label = if after_race { "Continue" } else { "Back" };
         let (style, sheet) = if ui.skin == Skin::Classic {
-            crate::bitmap::stage::sunken_edge(ui, BACK_RECT);
             (ButtonStyle::ClassicBlank { go: false }, ctx.art.ui_image("GOVALBTN"))
         } else {
             (ButtonStyle::Bar { current: false, go: false, primary: false }, None)
@@ -667,7 +666,6 @@ fn text_center_clip(ui: &mut Ui, font: FontKind, cx: f32, y: f32, text: &str, co
 /// menus (falling back to the blank steel key if the install lacks it), or the modern stage's GO key otherwise.
 fn action_button(ui: &mut Ui, ctx: &mut MenuContext, key: &str, rect: Rect, label: &str, enabled: bool, sound: &'static str) -> bool {
     if ui.skin == Skin::Classic {
-        crate::bitmap::stage::sunken_edge(ui, rect);
         if let Some(sheet) = ctx.art.ui_image("GOBTN") {
             return ui.button_art(key, rect, label, ButtonStyle::AnimatedGo, enabled, sound, Some(&sheet));
         }
@@ -680,7 +678,6 @@ fn action_button(ui: &mut Ui, ctx: &mut MenuContext, key: &str, rect: Rect, labe
 /// A silver key matching the Mudroom page's Back/Continue button in either skin.
 fn silver_button(ui: &mut Ui, ctx: &mut MenuContext, key: &str, rect: Rect, label: &str, sound: &'static str) -> bool {
     if ui.skin == Skin::Classic {
-        crate::bitmap::stage::sunken_edge(ui, rect);
         let sheet = ctx.art.ui_image("GOVALBTN");
         ui.button_art(key, rect, label, ButtonStyle::ClassicBlank { go: false }, true, sound, sheet.as_ref())
     } else {

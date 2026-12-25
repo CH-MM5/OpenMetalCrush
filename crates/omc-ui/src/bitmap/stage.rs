@@ -182,19 +182,6 @@ fn vr_label(ctx: &MenuContext) -> String {
     ctx.tr(if ctx.vr_active { "Leave VR" } else { "Enter VR" })
 }
 
-/// A thin painted socket behind a classic bar key: a dark upper/left shadow and light lower/right lip, so the
-/// original menu art reads as recessed into the backdrop without touching the art itself.
-pub fn sunken_edge(ui: &mut Ui, r: [f32; 4]) {
-    let [x, y, w, h] = r;
-    let t = 1.0;
-    // Warm white lower/right lip behind the key.
-    ui.fill([x - 1.0, y + h, w + 2.0, t], [244, 244, 244, 220]);
-    ui.fill([x + w, y - 1.0, t, h + 2.0], [244, 244, 244, 220]);
-    // Black upper/left shadow behind the key.
-    ui.fill([x - 1.0, y - 1.0, w + 2.0, t], [0, 0, 0, 230]);
-    ui.fill([x - 1.0, y - 1.0, t, h + 2.0], [0, 0, 0, 230]);
-}
-
 /// A classic Main-bar key drawn on the bundled blank metal sheet, with its italic label wrapped to fit a compact slot.
 fn compact_bar_key(ui: &mut Ui, ctx: &mut MenuContext, key: &str, rect: [f32; 4], label: &str, enabled: bool, sound: &'static str) -> bool {
     let hot = enabled && ui.hovered_rect(rect);
@@ -297,7 +284,6 @@ pub fn frame(ui: &mut Ui, ctx: &mut MenuContext, spec: &FrameSpec) -> FrameOut {
             let pressed = if art {
                 // Cover the old Multiplayer bitmap behind both stacked keys, so no seam between them shows it through.
                 ui.fill([r[0] - 0.5, r[1] - 0.5, r[2] + 1.0, r[3] + MUDROOM_KEY_RECT[3] + 1.0], [0, 0, 0, 255]);
-                sunken_edge(ui, [r[0], r[1], r[2], r[3] + MUDROOM_KEY_RECT[3]]);
                 compact_bar_key(ui, ctx, "bar.multi", r, &text, enabled, sound)
             } else {
                 ui.button_art("bar.multi", r, &text, ButtonStyle::Bar { current: spec.current == Some(*act), go: false, primary: false }, enabled, sound, None)
@@ -318,9 +304,6 @@ pub fn frame(ui: &mut Ui, ctx: &mut MenuContext, spec: &FrameSpec) -> FrameOut {
             if current && matches!(*button, "driver" | "races" | "garage" | "multi") {
                 ui.fill([rect[0] - 0.5, rect[1] - 0.5, rect[2] + 1.0, rect[3] + 1.0], [0, 0, 0, 255]);
             }
-        }
-        if art && sheet.is_some() && ignition.is_none() {
-            sunken_edge(ui, rect);
         }
         if ui.button_art(&format!("bar.{button}"), rect, &ctx.tr(label), style, enabled, sound, sheet.as_ref()) {
             action = Some(*act);
