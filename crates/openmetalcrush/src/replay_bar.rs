@@ -743,8 +743,10 @@ pub fn show_poster(ctx: &egui::Context, poster: &PhotoPoster, ui_art: &mut Photo
             let y = footer.top() + (footer.height() - lh) * 0.5 - ps;
             inter.text(egui::pos2(tile.center().x, y), Align2::CENTER_TOP, label, poster_font(fpx), muted);
         }
-        let border = if racer.is_some() { Color32::from_rgb(78, 62, 46) } else { Color32::from_rgb(150, 132, 106) };
-        inter.rect_stroke(tile, 0.0, Stroke::new(border_t, border), egui::StrokeKind::Inside);
+        // Empty slots keep their thin inviting frame; filled racer tiles are frameless.
+        if racer.is_none() {
+            inter.rect_stroke(tile, 0.0, Stroke::new(border_t, Color32::from_rgb(150, 132, 106)), egui::StrokeKind::Inside);
+        }
     }
 }
 

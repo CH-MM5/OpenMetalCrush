@@ -611,8 +611,10 @@ fn draw_sheet(ui: &mut Ui, ctx: &mut MenuContext, s: &Sheet, ox: f32, oy: f32, s
             let lh = ui.line_height(f);
             text_center_clip(ui, f, tile[0] + tile[2] / 2.0, footer[1] + (footer[3] - lh) / 2.0 - 1.0 * scale, "OPEN SLOT", MUTED_INK, footer);
         }
-        let border = if racer.is_some() { [78, 62, 46, 255] } else { [150, 132, 106, 255] };
-        tile_border(ui, tile, border, (1.2 * scale).max(1.0));
+        // Empty slots keep their thin inviting frame; filled racer tiles are frameless.
+        if racer.is_none() {
+            tile_border(ui, tile, [150, 132, 106, 255], (1.2 * scale).max(1.0));
+        }
     }
     rect
 }

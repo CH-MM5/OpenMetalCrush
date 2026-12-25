@@ -394,7 +394,6 @@ fn poster_canvas(event: &MudroomEvent) -> Canvas {
             Canvas::fit(&mut ss, 8.0, tile[2] - 8.0, &split);
             c.text(&r.name, tile[0] + tile[2] / 2.0, name_y, ns, 1, INK);
             c.text(&split, tile[0] + tile[2] / 2.0, split_y, ss, 1, DARK_RED);
-            c.border(tile[0], tile[1], tile[2], tile[3], 2.5, [78, 62, 46, 255]);
         } else if !full {
             c.fill(tile[0], tile[1], tile[2], tile[3], [232, 219, 192, 255]);
             c.fill(image[0], image[1], image[2], image[3], [224, 208, 179, 255]);

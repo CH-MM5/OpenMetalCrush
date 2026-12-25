@@ -280,7 +280,8 @@
   and absolute racer times are not on posters. Posters use a
   warmer manila paper (`#EFE3C8`) instead of near-white, in both the game and the uploaded PNG. Poster lineups are now
   an image-first tile wall (no "THE LINEUP" heading): every racer picture, including the 4th-row slots, is a full
-  thumbnail with a small paper name/split caption, and empty slots are inviting photo cards with a plus medallion.
+  thumbnail with a small paper name/split caption (frameless once filled), and empty slots are inviting framed photo
+  cards with a plus medallion.
   The zoomed event page, editor and posted page are one **big poster page**: the sheet is full stage height
   (`150..503`, `0..480`, taped over the right tail of the MUDROOM EVENTS wall title, clear of the boots, the top-right
   window controls, the left input column and the bottom-right watermark) with roomier full-width inputs on the left
