@@ -216,7 +216,8 @@
 
 - **Mudroom Events** (OMC only, the `mudroom` screen): the async event wall from `async-multiplayer-ideas/FLOWS.md` on the
   640 x 480 bitmap menus. The classic main bar keeps its original five keys (Driver Check-in, Races, Garage, Multiplayer,
-  GO); a thin small **Mudroom Events** key the width of Multiplayer sits under it. The wall draws the `MUDROOM.POD` backdrop, the fixed `NEWEVBTN` plate,
+  GO); a thin small **Mudroom Events** key the width of Multiplayer sits under it. The wall hides GO until a race-able
+  event is opened. The wall draws the `MUDROOM.POD` backdrop, the fixed `NEWEVBTN` plate,
   taped flyers (`PSTRBTN`) in a clipped, wheel and button scrolling row with track previews, `GHSTBTN`, one
   `EOPENBTN`/`EFULLBTN` tag, live title, presenter, time to beat, settings, and a lineup. The art pack is bundled as
   `assets/mudroom/*.png` (high-resolution PNGs generated from `mudroom-art/source`, transparency already keyed) and
@@ -304,9 +305,8 @@
   toast says `NOT FASTER`, the poster keeps the old photo, and that stored photo is included as one of the chooser's
   options (selected by default) alongside the new race's shots, so clicking any shot (including the old one again)
   applies it immediately. The chooser is a gold-framed panel beside the poster headed `PHOTO`, and the editor opens
-  it with a full-width gold `PHOTO` button — one-word labels, no explanatory copy. Classic menu bars, including
-  Back and the other Mudroom-page keys, all draw on the bundled high-resolution blank sheets with crisp labels rather
-  than the old low-resolution UI.POD button bitmaps.
+  it with a full-width gold `PHOTO` button — one-word labels, no explanatory copy. The Mudroom page's Back/Continue
+  and other action keys draw on the bundled high-resolution blank sheets with crisp labels.
   `tools/mudroom-poster-parity.py` captures the bitmap big poster and the renderer's static big-poster reference view
   from the same event JSON and diffs the poster crop (now at the full-height poster geometry) to keep the two views in
   step. A timed

@@ -688,7 +688,7 @@ fn draw_wrapped(ui: &mut Ui, font: FontKind, x: f32, y: f32, max_w: f32, text: &
 impl Mudroom {
     /// The wall: art backdrop, New Event plate, scrolling flyer row and the wall's scroll buttons.
     fn wall(&mut self, ui: &mut Ui, ctx: &mut MenuContext) -> Nav {
-        let out = frame(ui, ctx, &FrameSpec { title: "Mudroom Events", backdrop: Some("MUDROOM"), bar: Bar::Main, current: Some(BarAction::Mudroom), ..Default::default() });
+        let out = frame(ui, ctx, &FrameSpec { title: "Mudroom Events", backdrop: Some("MUDROOM"), bar: Bar::Main, current: Some(BarAction::Mudroom), go_hidden: true, ..Default::default() });
         if let Some(a) = out.action {
             return Nav::Bar(a);
         }
@@ -1984,6 +1984,23 @@ mod tests {
         // Clicking where the New Event plate used to be now hits the first flyer under it, not New Event.
         let (_, _) = h.frame(&mut s, &net, Some([60.0, 200.0]), "", vec![]);
         assert!(matches!(h.data.mudroom.open, MudroomOpen::Detail { .. }), "opened {:?}", h.data.mudroom.open);
+    }
+
+    #[test]
+    fn the_wall_hides_go_until_an_event_is_selected() {
+        let mut h = Harness::new();
+        let net = NetView::default();
+        let (mut s, _) = h.with(&net, |ctx| Mudroom::new(ctx));
+        let (_, actions) = h.frame(&mut s, &net, Some([567.0, 430.0]), "", vec![]);
+        assert!(!h.texts.iter().any(|t| t == "GO"), "the wall bar has no GO key before an event is opened: {:?}", h.texts);
+        assert!(!actions.iter().any(|a| matches!(a, MenuAction::StartRace(_))), "hidden GO starts nothing");
+        for main in ["Driver Check-in", "Races", "Garage", "Multiplayer"] {
+            assert!(h.texts.iter().any(|t| t == main), "the rest of the main bar stays: {main}: {:?}", h.texts);
+        }
+        // Selecting the first event opens its detail, where a race-able event's GO key appears.
+        let (_, _) = h.frame(&mut s, &net, Some([200.0, 274.0]), "", vec![]);
+        let _ = h.frame(&mut s, &net, None, "", vec![]);
+        assert!(h.texts.iter().any(|t| t == "GO"), "the selected race-able event shows GO: {:?}", h.texts);
     }
 
     #[test]

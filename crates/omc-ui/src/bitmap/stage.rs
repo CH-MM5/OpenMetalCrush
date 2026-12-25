@@ -101,11 +101,13 @@ pub struct FrameSpec<'a> {
     pub options: bool,
     /// The bar's GO looks and is disabled (a mode the track cannot take).
     pub go_enabled: bool,
+    /// Hide the bar's GO key until a race-able event is selected (the Mudroom Events wall).
+    pub go_hidden: bool,
 }
 
 impl Default for FrameSpec<'_> {
     fn default() -> Self {
-        FrameSpec { title: "", backdrop: None, bar: Bar::Main, labels: &[], current: None, plain_title: false, options: true, go_enabled: true }
+        FrameSpec { title: "", backdrop: None, bar: Bar::Main, labels: &[], current: None, plain_title: false, options: true, go_enabled: true, go_hidden: false }
     }
 }
 
@@ -224,7 +226,7 @@ pub fn frame(ui: &mut Ui, ctx: &mut MenuContext, spec: &FrameSpec) -> FrameOut {
     // Classic menus use the original game's button bitmaps (UI.POD) along the bottom, with no cover strip over the
     // backdrop. OMC's Mudroom Events key is a small separate key under the original Multiplayer button.
     for (button, label, act, modern_only) in bar_buttons(spec.bar) {
-        if art && *modern_only {
+        if (art && *modern_only) || (*act == BarAction::Go && spec.go_hidden) {
             continue;
         }
         let current = art && spec.current == Some(*act);
