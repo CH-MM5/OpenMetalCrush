@@ -223,7 +223,8 @@ pub fn frame(ui: &mut Ui, ctx: &mut MenuContext, spec: &FrameSpec) -> FrameOut {
     // never the low-resolution UI.POD button bitmaps. The classic backdrops have their old bar baked in: cover it
     // before drawing the blank buttons. (The Start screen's own ignition buttons keep their special layout.)
     let blank_bar = art && matches!(spec.bar, Bar::Main | Bar::Net | Bar::Hall | Bar::About | Bar::Tournament | Bar::Results | Bar::Back);
-    if blank_bar {
+    // The Mudroom's bundled high-resolution backdrop has no bar baked into it, so it needs no dark cover strip.
+    if blank_bar && spec.backdrop != Some("MUDROOM") {
         ui.fill([0.0, 398.0, 640.0, 56.0], [8, 12, 16, 255]);
     }
     for (button, label, act, modern_only) in bar_buttons(spec.bar) {
