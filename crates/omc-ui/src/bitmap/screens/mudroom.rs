@@ -921,7 +921,6 @@ impl Mudroom {
         let me = ev.racer(&pid);
         let joined = me.is_some();
         let can_race = joined || !ev.full();
-        let ghosts = ctx.data.mudroom.event_ghosts(&ev.id, &pid);
         let info_x = px + 4.0;
         let info_y = 164.0;
         if can_race {
@@ -930,9 +929,6 @@ impl Mudroom {
             let left = limit < 0 || (attempts as i32) < limit;
             if !left {
                 draw_wrapped(ui, FontKind::ArialPx(8, true), info_x, info_y, pw - 8.0, "BEST LAP STAYS ON THE POSTER", [190, 186, 176, 255], 10.0);
-            } else if !ghosts.is_empty() {
-                let msg = if ghosts.len() == 1 { "1 SOFT GHOST · PASS RIGHT THROUGH IT".to_string() } else { format!("{} SOFT GHOSTS · PASS RIGHT THROUGH THEM", ghosts.len()) };
-                draw_wrapped(ui, FontKind::ArialPx(8, true), info_x, info_y, pw - 8.0, &msg, [150, 200, 150, 255], 10.0);
             }
             let label = if !left {
                 "OUT OF ATTEMPTS".to_string()
