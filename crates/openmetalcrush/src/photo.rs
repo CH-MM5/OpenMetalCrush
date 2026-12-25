@@ -147,13 +147,9 @@ pub struct PhotoResult {
     pub cam: u8,
 }
 
-/// A frame's pixels scaled into a 4:3 poster screenshot data URL (None when the frame is empty or encoding fails).
-pub fn photo_from_frame(w: usize, h: usize, rgba: &[u8]) -> Option<String> {
-    photo_from_frame_for_cam(w, h, rgba, 0)
-}
-
-/// `photo_from_frame` for Mudroom poster camera `cam`: RaceCam crops tighter around its centered truck; the chase
-/// cameras keep the whole 4:3 view.
+/// A frame's pixels scaled into a 4:3 poster screenshot data URL for Mudroom poster camera `cam` (None when the
+/// frame is empty or encoding fails): RaceCam crops tighter around its centered truck; the chase cameras keep the
+/// whole 4:3 view.
 pub fn photo_from_frame_for_cam(w: usize, h: usize, rgba: &[u8], cam: u8) -> Option<String> {
     if w == 0 || h == 0 || rgba.len() < w * h * 4 {
         return None;
@@ -234,9 +230,9 @@ mod tests {
         assert_eq!(&png[..8], &[0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
         assert_eq!(u32::from_be_bytes([png[16], png[17], png[18], png[19]]), PHOTO_W as u32);
         assert_eq!(u32::from_be_bytes([png[20], png[21], png[22], png[23]]), PHOTO_H as u32);
-        let url = photo_from_frame(w, h, &rgba).unwrap();
+        let url = photo_from_frame_for_cam(w, h, &rgba, 0).unwrap();
         assert!(url.starts_with("data:image/png;base64,"));
-        assert!(photo_from_frame(0, 0, &[]).is_none());
+        assert!(photo_from_frame_for_cam(0, 0, &[], 0).is_none());
         // A centered truck on a wide view stays in the captured frame.
         let (w, h) = (128, 72);
         let mut rgba = vec![40u8; w * h * 4];
@@ -251,7 +247,7 @@ mod tests {
                 }
             }
         }
-        let url = photo_from_frame(w, h, &rgba).unwrap();
+        let url = photo_from_frame_for_cam(w, h, &rgba, 0).unwrap();
         let png = base64::engine::general_purpose::STANDARD.decode(url.strip_prefix("data:image/png;base64,").unwrap()).unwrap();
         assert_eq!(&png[..8], &[0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
         assert_eq!(u32::from_be_bytes([png[16], png[17], png[18], png[19]]), PHOTO_W as u32);
