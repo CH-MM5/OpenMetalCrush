@@ -1,3 +1,0 @@
-ancestorEntries = ["crates/openmetalcrush/src/app.rs", "crates/openmetalcrush/src/screens.rs"]
-ourEntries = ["crates/openmetalcrush/src/app.rs", "crates/openmetalcrush/src/screens.rs"]
-theirEntries = ["crates/openmetalcrush/src/app.rs", "crates/openmetalcrush/src/screens.rs"]

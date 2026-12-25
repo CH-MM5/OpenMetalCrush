@@ -4082,8 +4082,13 @@ impl App {
                                 self.replay_result(r, event_loop);
                             }
                             if photo && poster.preview {
-                                self.photo_preview_pending = true;
-                                self.photo_preview_ready = Some(Instant::now() + std::time::Duration::from_millis(80));
+                                // Continuous scrubbing must not push the readback deadline forward on every mouse
+                                // move: schedule the next ~10 fps preview as soon as the previous one has read, then
+                                // let the capture read whatever the latest slider position is when it is due.
+                                if !self.photo_preview_pending {
+                                    self.photo_preview_pending = true;
+                                    self.photo_preview_ready = Some(Instant::now() + std::time::Duration::from_millis(80));
+                                }
                             }
                         }
                         crate::replay_bar::ReplayAction::Camera(id) => {
