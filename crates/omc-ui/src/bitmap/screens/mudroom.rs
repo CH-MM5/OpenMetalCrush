@@ -40,8 +40,8 @@ const PANEL_Y: f32 = 120.0;
 const PANEL_W: f32 = 142.0;
 /// The original classic menu GO button's spot (also used by the Mudroom action key).
 const GO_RECT: Rect = [508.0, 410.0, 115.0, 40.0];
-/// Back lives under the boots at the lower left; it closes the photo chooser or returns to the wall.
-const BACK_RECT: Rect = [9.0, 432.0, 115.0, 40.0];
+/// Back sits on the same bottom row as GO and the menu keys; it closes the photo chooser or returns to the wall.
+const BACK_RECT: Rect = [9.0, 410.0, 115.0, 40.0];
 /// Share sits just above GO on the event page (and at the bottom-right action spot on the posted page).
 const SHARE_RECT: Rect = [508.0, 356.0, 115.0, 40.0];
 
@@ -190,6 +190,7 @@ impl Mudroom {
         };
         let label = if after_race { "Continue" } else { "Back" };
         let (style, sheet) = if ui.skin == Skin::Classic {
+            crate::bitmap::stage::sunken_edge(ui, BACK_RECT);
             (ButtonStyle::ClassicBlank { go: false }, ctx.art.ui_image("GOVALBTN"))
         } else {
             (ButtonStyle::Bar { current: false, go: false, primary: false }, None)
@@ -666,6 +667,7 @@ fn text_center_clip(ui: &mut Ui, font: FontKind, cx: f32, y: f32, text: &str, co
 /// menus (falling back to the blank steel key if the install lacks it), or the modern stage's GO key otherwise.
 fn action_button(ui: &mut Ui, ctx: &mut MenuContext, key: &str, rect: Rect, label: &str, enabled: bool, sound: &'static str) -> bool {
     if ui.skin == Skin::Classic {
+        crate::bitmap::stage::sunken_edge(ui, rect);
         if let Some(sheet) = ctx.art.ui_image("GOBTN") {
             return ui.button_art(key, rect, label, ButtonStyle::AnimatedGo, enabled, sound, Some(&sheet));
         }
@@ -673,6 +675,17 @@ fn action_button(ui: &mut Ui, ctx: &mut MenuContext, key: &str, rect: Rect, labe
         return ui.button_art(key, rect, label, ButtonStyle::ClassicBlank { go: false }, enabled, sound, sheet.as_ref());
     }
     ui.button_art(key, rect, label, ButtonStyle::Bar { current: false, go: true, primary: false }, enabled, sound, None)
+}
+
+/// A silver key matching the Mudroom page's Back/Continue button in either skin.
+fn silver_button(ui: &mut Ui, ctx: &mut MenuContext, key: &str, rect: Rect, label: &str, sound: &'static str) -> bool {
+    if ui.skin == Skin::Classic {
+        crate::bitmap::stage::sunken_edge(ui, rect);
+        let sheet = ctx.art.ui_image("GOVALBTN");
+        ui.button_art(key, rect, label, ButtonStyle::ClassicBlank { go: false }, true, sound, sheet.as_ref())
+    } else {
+        ui.button_art(key, rect, label, ButtonStyle::Bar { current: false, go: false, primary: false }, true, sound, None)
+    }
 }
 
 /// Draws wrapped small print in the narrow side column.
@@ -688,7 +701,7 @@ fn draw_wrapped(ui: &mut Ui, font: FontKind, x: f32, y: f32, max_w: f32, text: &
 impl Mudroom {
     /// The wall: art backdrop, New Event plate, scrolling flyer row and the wall's scroll buttons.
     fn wall(&mut self, ui: &mut Ui, ctx: &mut MenuContext) -> Nav {
-        let out = frame(ui, ctx, &FrameSpec { title: "Mudroom Events", backdrop: Some("MUDROOM"), bar: Bar::Main, current: Some(BarAction::Mudroom), go_hidden: true, ..Default::default() });
+        let out = frame(ui, ctx, &FrameSpec { title: "Mudroom Events", backdrop: Some("MUDROOM"), bar: Bar::Main, current: Some(BarAction::Mudroom), go_enabled: false, ..Default::default() });
         if let Some(a) = out.action {
             return Nav::Bar(a);
         }
@@ -976,8 +989,8 @@ impl Mudroom {
                 }
             }
             if left {
-                // The attempt counter sits under the button, not on it: larger bright type with a dark shadow so it
-                // stays readable over the wall.
+                // The attempts-left line sits just above GO: larger bright type with a dark shadow so it stays
+                // readable over the wall.
                 let attempt = if limit < 0 {
                     "Unlimited Attempts".to_string()
                 } else {
@@ -986,14 +999,15 @@ impl Mudroom {
                 };
                 let font = FontKind::ArialPx(11, true);
                 let w = ui.text_width(font, &attempt);
-                ui.text_shadowed(font, (GO_RECT[0] + (GO_RECT[2] - w) / 2.0).round(), GO_RECT[1] + GO_RECT[3] + 3.0, &attempt, [255, 250, 232, 255], crate::bitmap::ui::HARD_SHADOW);
+                let y = GO_RECT[1] - ui.line_height(font) - 2.0;
+                ui.text_shadowed(font, (GO_RECT[0] + (GO_RECT[2] - w) / 2.0).round(), y, &attempt, [255, 250, 232, 255], crate::bitmap::ui::HARD_SHADOW);
             }
         } else if !ev.is_mine(&pid) {
             // A full event keeps the standard GO key in its disabled state; EVENT FULL sits under it.
             let _ = action_button(ui, ctx, "mudroom.race", GO_RECT, "GO", false, "GOOFF");
             text_center(ui, FontKind::ArialPx(8, true), GO_RECT[0] + GO_RECT[2] / 2.0, GO_RECT[1] + GO_RECT[3] + 3.0, "EVENT FULL", [244, 112, 78, 255]);
         }
-        if ui.button("mudroom.share", SHARE_RECT, "↗ SHARE", ButtonStyle::Normal, true) {
+        if silver_button(ui, ctx, "mudroom.share", SHARE_RECT, "Share", "STARTOFF") {
             self.share(ctx, &ev.slug);
         }
         if let Some(m) = toast_msg {
@@ -1315,7 +1329,7 @@ impl Mudroom {
         ui.fill(flag, GOLD);
         ui.text_in(FontKind::ArialPx(9, true), flag, "MINE", INK, Align::Centre);
         // Controls only: Share at the usual bottom-right action spot and Back under the boots; the poster carries the event.
-        if ui.button("mudroom.posted.share", GO_RECT, "↗ SHARE", ButtonStyle::Normal, true) {
+        if silver_button(ui, ctx, "mudroom.posted.share", GO_RECT, "Share", "STARTOFF") {
             self.share(ctx, &ev.slug);
         }
         self.back_button(ui, ctx);
@@ -1657,10 +1671,10 @@ mod tests {
         assert_eq!(h.data.mudroom.draft.photo_image.as_deref(), Some("data:image/png;base64,BBBB"));
         assert!(h.data.mudroom.photo_editing);
         // Back under the boots closes the chooser (staying in the editor); a second Back returns to the wall.
-        let _ = h.frame(&mut s, &net, Some([66.0, 452.0]), "", vec![]);
+        let _ = h.frame(&mut s, &net, Some([66.0, 430.0]), "", vec![]);
         assert!(!h.data.mudroom.photo_editing);
         assert_eq!(h.data.mudroom.open, MudroomOpen::Make, "closing the chooser stays in the editor");
-        let _ = h.frame(&mut s, &net, Some([66.0, 452.0]), "", vec![]);
+        let _ = h.frame(&mut s, &net, Some([66.0, 430.0]), "", vec![]);
         assert_eq!(h.data.mudroom.open, MudroomOpen::Wall);
     }
 
@@ -1700,7 +1714,7 @@ mod tests {
         let _ = h.frame(&mut s, &net, Some([539.0, 154.0]), "", vec![]);
         assert_eq!(h.data.mudroom.draft.photo_image.as_deref(), Some("data:image/png;base64,OLD"));
         // Backing out closes the chooser keeping the stored photo; the editor uses the same one-word PHOTO button.
-        let _ = h.frame(&mut s, &net, Some([66.0, 452.0]), "", vec![]);
+        let _ = h.frame(&mut s, &net, Some([66.0, 430.0]), "", vec![]);
         assert!(!h.data.mudroom.photo_editing);
         assert_eq!(h.data.mudroom.open, MudroomOpen::Make);
         assert_eq!(h.data.mudroom.draft.photo_image.as_deref(), Some("data:image/png;base64,OLD"));
@@ -1926,7 +1940,7 @@ mod tests {
         h.data.mudroom.draft.attempts = 2;
         h.data.mudroom.draft.ghost = "hard".into();
         // Back under the boots returns to the wall (still in the middle of the event).
-        let _ = h.frame(&mut s, &net, Some([66.0, 452.0]), "", vec![]);
+        let _ = h.frame(&mut s, &net, Some([66.0, 430.0]), "", vec![]);
         assert_eq!(h.data.mudroom.open, MudroomOpen::Wall);
         assert_eq!(h.data.mudroom.draft.title, "TRACK DAY", "the typed title is committed when leaving");
         assert_eq!(h.data.mudroom.draft.slots, 5);
@@ -1995,17 +2009,17 @@ mod tests {
     }
 
     #[test]
-    fn the_wall_hides_go_until_an_event_is_selected() {
+    fn the_wall_shows_a_disabled_go_until_an_event_is_selected() {
         let mut h = Harness::new();
         let net = NetView::default();
         let (mut s, _) = h.with(&net, |ctx| Mudroom::new(ctx));
         let (_, actions) = h.frame(&mut s, &net, Some([567.0, 430.0]), "", vec![]);
-        assert!(!h.texts.iter().any(|t| t == "GO"), "the wall bar has no GO key before an event is opened: {:?}", h.texts);
-        assert!(!actions.iter().any(|a| matches!(a, MenuAction::StartRace(_))), "hidden GO starts nothing");
+        assert!(h.texts.iter().any(|t| t == "GO"), "the wall bar keeps its disabled GO key before an event is opened: {:?}", h.texts);
+        assert!(!actions.iter().any(|a| matches!(a, MenuAction::StartRace(_))), "disabled GO starts nothing");
         for main in ["Driver Check-in", "Races", "Garage", "Multiplayer"] {
             assert!(h.texts.iter().any(|t| t == main), "the rest of the main bar stays: {main}: {:?}", h.texts);
         }
-        // Selecting the first event opens its detail, where a race-able event's GO key appears.
+        // Selecting a race-able event opens its detail, where its GO key is active.
         let (_, _) = h.frame(&mut s, &net, Some([200.0, 274.0]), "", vec![]);
         let _ = h.frame(&mut s, &net, None, "", vec![]);
         assert!(h.texts.iter().any(|t| t == "GO"), "the selected race-able event shows GO: {:?}", h.texts);
@@ -2026,7 +2040,7 @@ mod tests {
         assert!(h.texts.iter().any(|t| t == "GO"), "the event action uses the same GO key: {:?}", h.texts);
         assert!(h.texts.iter().any(|t| t == "2 Attempts Left"), "the attempts left sits under GO: {:?}", h.texts);
         // Back under the boots returns to the wall.
-        let _ = h.frame(&mut s, &net, Some([66.0, 452.0]), "", vec![]);
+        let _ = h.frame(&mut s, &net, Some([66.0, 430.0]), "", vec![]);
         assert_eq!(h.data.mudroom.open, MudroomOpen::Wall);
     }
 
@@ -2059,7 +2073,7 @@ mod tests {
             Mudroom::new(ctx)
         });
         h.data.dirty.mudroom = false;
-        let _ = h.frame(&mut s, &net, Some([66.0, 452.0]), "", vec![]);
+        let _ = h.frame(&mut s, &net, Some([66.0, 430.0]), "", vec![]);
         assert_eq!(h.data.mudroom.open, MudroomOpen::Wall);
         assert!(h.data.mudroom.request_post, "leaving the editor asks for the server post");
         assert!(h.data.dirty.mudroom, "and the local mudroom.json write must include the saved draft");
@@ -2072,7 +2086,7 @@ mod tests {
         let (mut s, _) = h.with(&net, |ctx| Mudroom::new(ctx));
         let _ = h.frame(&mut s, &net, Some([200.0, 274.0]), "", vec![]);
         assert_eq!(h.data.mudroom.open, MudroomOpen::Detail { id: FIRST_EVENT_ID.into() });
-        let (_, _) = h.frame(&mut s, &net, Some([66.0, 452.0]), "", vec![]);
+        let (_, _) = h.frame(&mut s, &net, Some([66.0, 430.0]), "", vec![]);
         assert_eq!(h.data.mudroom.open, MudroomOpen::Wall);
     }
 }

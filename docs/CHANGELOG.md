@@ -216,12 +216,13 @@
 
 - **Mudroom Events** (OMC only, the `mudroom` screen): the async event wall from `async-multiplayer-ideas/FLOWS.md` on the
   640 x 480 bitmap menus. The classic main bar keeps its original five keys (Driver Check-in, Races, Garage, Multiplayer,
-  GO); Multiplayer and a compact italic **Mudroom Events** key are stacked flush inside the old Multiplayer slot. The wall hides GO until a race-able
+  GO); Multiplayer and a compact italic **Mudroom Events** key are stacked flush inside the old Multiplayer slot, with a
+  thin black/white painted socket behind each key so it reads as recessed. The wall shows GO disabled until a race-able
   event is opened. The wall draws the `MUDROOM.POD` backdrop, the fixed `NEWEVBTN` plate,
   taped flyers (`PSTRBTN`) in a clipped, wheel and button scrolling row with track previews, `GHSTBTN`, one
   `EOPENBTN`/`EFULLBTN` tag, live title, presenter, time to beat, settings, and a lineup. The art pack is bundled as
   `assets/mudroom/*.png` (high-resolution PNGs generated from `mudroom-art/source`, transparency already keyed) and
-  used even when a mounted archive supplies only the low-resolution BMPs. An event opens on its detail page (`RACE` starts a real race on its track, `SHARE`). **NEW EVENT**
+  used even when a mounted archive supplies only the low-resolution BMPs. An event opens on its detail page (`GO` starts a real race on its track, `Share`). **NEW EVENT**
   opens the flyer editor: Flow B builds a no-time poster (title, slots, attempts and ghost editable; no photo;
   `GO RACE`). Racing someone else's event is only an attempt/response on their poster: it updates the racer row and
   returns to the event page, never seeding a new poster where the racer would be the presenter (the editor has no
@@ -296,9 +297,9 @@
   and **Continue** after a race (photo chooser, timed draft, posted page, or an event already raced); it closes the
   photo chooser when open, otherwise returns to the wall. The primary action sits at the standard lower-right GO spot
   (`508..623`, `410..450`) as the **original classic menu GO button** (`GOBTN` art): just `GO`, or disabled `OUT OF ATTEMPTS` (every page, including
-  the event page; a larger, bright `n Attempts Left` (or `Unlimited Attempts`) sits under the event page's key, or `EVENT FULL` under its disabled `GO`
+  the event page; a larger, bright `n Attempts Left` (or `Unlimited Attempts`) sits above the event page's key, or `EVENT FULL` under its disabled `GO`
   when the player cannot join a full event). The event page's Share sits just above GO (and at the bottom-right
-  action spot on the posted page). The modern skin draws its GO key. The photo chooser offers 12
+  action spot on the posted page) on the same silver key as Back. The modern skin draws its GO key. The photo chooser offers 12
   pre-generated shots to every player (4 moments across 3 cameras for the presenter; 12 moments of the presenter's
   camera for a locked competitor) in a 2-column column beside the poster (never over it) while the hero photo and
   whole flyer stay visible and update on every click; there is no separate Use This Photo button (clicking a shot uses
