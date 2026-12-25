@@ -812,20 +812,13 @@ impl Mudroom {
         }
     }
 
-    /// The big poster's pre-captured photo chooser: the race's 4:3 screenshots (12 choices) fill a tray over the
-    /// poster's lower text/lineup while the hero photo stays visible above; clicking a shot applies it immediately and
-    /// Back (under the boots) closes the chooser.
+    /// The big poster's pre-captured photo chooser: the race's 4:3 screenshots (12 choices) sit in the right-hand
+    /// column beside the poster (never over it), leaving the hero photo and the whole flyer visible; clicking a shot
+    /// applies it immediately and Back (under the boots) closes the chooser.
     fn photo_picker(&mut self, ui: &mut Ui, ctx: &mut MenuContext) {
-        let sheet_w = POSTER_W * BIG_SCALE;
-        let tray: Rect = [BIG_X + 8.0, BIG_Y + 236.0, sheet_w - 16.0, 220.0];
-        ui.round_box(tray, 5.0, 1.0, [20, 17, 14, 255], [12, 10, 8, 255], [188, 168, 136, 255], None);
-        let tx = tray[0] + 10.0;
-        let inner_w = tray[2] - 20.0;
-        ui.text_clipped(FontKind::ArialPx(10, true), tx, tray[1] + 7.0, "CHOOSE YOUR POSTER PHOTO", [255, 236, 180, 255], None);
-        let sub = "4:3 RACE SHOTS · CLICK ONE TO USE IT";
-        let sub_font = FontKind::ArialPx(6, true);
-        let sub_w = ui.text_width(sub_font, sub);
-        ui.text_clipped(sub_font, tx + inner_w - sub_w, tray[1] + 10.0, sub, [190, 186, 176, 255], None);
+        let (px, pw) = (508.0, 124.0);
+        ui.text_clipped(FontKind::ArialPx(8, true), px, 112.0, "CHOOSE YOUR POSTER PHOTO", [255, 236, 180, 255], None);
+        ui.text_clipped(FontKind::ArialPx(6, true), px, 124.0, "4:3 RACE SHOTS · CLICK ONE TO USE IT", [190, 186, 176, 255], None);
         let choices = ctx.data.mudroom.photo_choices.clone();
         let pid = ctx.data.mudroom.player_id.clone();
         let current = match &ctx.data.mudroom.open {
@@ -840,26 +833,26 @@ impl Mudroom {
             MudroomOpen::Wall => None,
         };
         let n = choices.len();
-        let cols = 4usize;
+        let cols = 2usize;
         let rows = ((n + cols - 1) / cols).max(1);
         let gap = 4.0;
-        let grid_y = tray[1] + 26.0;
-        let avail_h = (tray[1] + tray[3] - 8.0 - grid_y).max(24.0);
-        let max_w = (inner_w - gap * (cols as f32 - 1.0)) / cols as f32;
+        let grid_y: f32 = 136.0;
+        let avail_h = (448.0 - grid_y).max(24.0);
+        let max_w = (pw - gap * (cols as f32 - 1.0)) / cols as f32;
         let max_h = (avail_h - gap * (rows as f32 - 1.0)) / rows as f32;
         let tw = max_w.min(max_h * 4.0 / 3.0);
         let th = tw * 0.75;
         let mut picked: Option<MudroomPhotoChoice> = None;
         if n == 0 {
-            ui.text_clipped(FontKind::ArialPx(9, true), tx, grid_y + 26.0, "NO SCREENSHOTS FROM THIS RACE.", [210, 200, 184, 255], None);
-            ui.text_clipped(FontKind::ArialPx(7, true), tx, grid_y + 42.0, "GO AGAIN TO CAPTURE A 4:3 SHOT.", [170, 166, 156, 255], None);
+            ui.text_clipped(FontKind::ArialPx(8, true), px, grid_y + 20.0, "NO SCREENSHOTS.", [210, 200, 184, 255], None);
+            ui.text_clipped(FontKind::ArialPx(6, true), px, grid_y + 34.0, "GO AGAIN TO CAPTURE A 4:3 SHOT.", [170, 166, 156, 255], None);
         }
         for (i, c) in choices.iter().enumerate() {
             let row = i / cols;
             let col = i % cols;
             let in_row = (n - row * cols).min(cols);
             let row_w = in_row as f32 * tw + (in_row as f32 - 1.0) * gap;
-            let rx = tx + (inner_w - row_w) / 2.0 + col as f32 * (tw + gap);
+            let rx = px + (pw - row_w) / 2.0 + col as f32 * (tw + gap);
             let ry = grid_y + row as f32 * (th + gap);
             let rect = [rx, ry, tw, th];
             if let Some(img) = ctx.art.decode_photo(&c.image) {
@@ -870,12 +863,12 @@ impl Mudroom {
             let strip = [rx, ry + th - 11.0, tw, 11.0];
             ui.fill(strip, [0, 0, 0, 176]);
             let label = format!("{} {}", CAMS[c.camera.min(2) as usize], fmt_time(c.time_ms.max(1)));
-            let lf = FontKind::ArialPx(fit_font(ui, &label, tw - 4.0, 7, 4, true), true);
+            let lf = FontKind::ArialPx(fit_font(ui, &label, tw - 4.0, 6, 4, true), true);
             let lw = ui.text_width(lf, &label);
             ui.text_clipped(lf, rx + (tw - lw) / 2.0, ry + th - 10.0, &label, [255, 255, 255, 255], Some(strip));
             let selected = current.as_deref() == Some(c.image.as_str());
             let edge = if selected { GOLD } else { [128, 114, 94, 255] };
-            tile_border(ui, rect, edge, if selected { 2.5 } else { 1.5 });
+            tile_border(ui, rect, edge, if selected { 2.5 } else { 1.0 });
             if ui.hit_button(&format!("mudroom.shot.{i}"), rect, true) {
                 picked = Some(c.clone());
             }
@@ -1609,7 +1602,7 @@ mod tests {
         assert!(h.texts.iter().any(|t| t == "RACE CAM 00:02.00"), "{:?}", h.texts);
         assert!(!h.texts.iter().any(|t| t.contains("USE THIS PHOTO")), "the chooser has no Use This Photo button: {:?}", h.texts);
         // Second tile (BIG FRONT): choosing it updates the draft camera and photo without leaving the chooser.
-        let _ = h.frame(&mut s, &net, Some([326.0, 290.0]), "", vec![]);
+        let _ = h.frame(&mut s, &net, Some([602.0, 158.0]), "", vec![]);
         assert_eq!(h.data.mudroom.draft.cam, 1);
         assert_eq!(h.data.mudroom.draft.photo_image.as_deref(), Some("data:image/png;base64,BBBB"));
         assert!(h.data.mudroom.photo_editing);

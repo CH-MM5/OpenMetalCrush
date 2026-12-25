@@ -295,9 +295,9 @@
   classic menus use the bundled high-resolution rectangular blank `GCLASBTN` (not the stock oval GO sheet or the flat
   yellow primary button), the modern skin draws a steel fallback key with the same wrapped label, and the event page's
   RACE action uses the same spot and art. The photo chooser offers 12 pre-generated shots to every player (4 moments
-  across 3 cameras for the presenter; 12 moments of the presenter's camera for a locked competitor) in a 4x3 tray over
-  the poster's lower text/lineup while the hero photo stays visible above and updates on every click; there is no
-  separate Use This Photo button (clicking a shot uses it and Back closes the chooser). Classic menu bars, including
+  across 3 cameras for the presenter; 12 moments of the presenter's camera for a locked competitor) in a 2x6 column
+  beside the poster (never over it) while the hero photo and whole flyer stay visible and update on every click; there
+  is no separate Use This Photo button (clicking a shot uses it and Back closes the chooser). Classic menu bars, including
   Back and the other Mudroom-page keys, all draw on the bundled high-resolution blank sheets with crisp labels rather
   than the old low-resolution UI.POD button bitmaps.
   `tools/mudroom-poster-parity.py` captures the bitmap big poster and the renderer's static big-poster reference view
