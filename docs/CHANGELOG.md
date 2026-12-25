@@ -216,7 +216,7 @@
 
 - **Mudroom Events** (OMC only, the `mudroom` screen): the async event wall from `async-multiplayer-ideas/FLOWS.md` on the
   640 x 480 bitmap menus. The classic main bar keeps its original five keys (Driver Check-in, Races, Garage, Multiplayer,
-  GO); a thin small **Mudroom Events** key the width of Multiplayer sits under it. The wall hides GO until a race-able
+  GO); a thin small italic **Mudroom Events** key the width of Multiplayer sits under it. The wall hides GO until a race-able
   event is opened. The wall draws the `MUDROOM.POD` backdrop, the fixed `NEWEVBTN` plate,
   taped flyers (`PSTRBTN`) in a clipped, wheel and button scrolling row with track previews, `GHSTBTN`, one
   `EOPENBTN`/`EFULLBTN` tag, live title, presenter, time to beat, settings, and a lineup. The art pack is bundled as

@@ -82,6 +82,8 @@ pub enum FontKind {
     DialogTitle,
     /// Arial at a size, bold or not (the About roll's canvas, about.js `fontOf`; the Winner's Circle's lines).
     ArialPx(u8, bool),
+    /// Arial at a size, slanted, bold or not (the classic bar's drawn labels, matching the italic button art).
+    ArialItalicPx(u8, bool),
     /// A title at a smaller size, slanted (`Title`) or upright (`TitlePlain`): a translated title too long for the
     /// stage's top (OMC's own: the browser's page let it run under the corner buttons).
     TitleAt(u8, bool),
@@ -101,7 +103,7 @@ impl FontKind {
             FontKind::Hud => 1.0,
             FontKind::Filter => 0.62,
             FontKind::DialogTitle => 1.0,
-            FontKind::Px(px) | FontKind::PxBold(px) | FontKind::ArialPx(px, _) => px as f32 / 13.0 * 0.7,
+            FontKind::Px(px) | FontKind::PxBold(px) | FontKind::ArialPx(px, _) | FontKind::ArialItalicPx(px, _) => px as f32 / 13.0 * 0.7,
         }
     }
 
@@ -126,6 +128,7 @@ impl FontKind {
             FontKind::Filter => Style::new(Family::Body, 13.0 * 0.88, true, false),
             FontKind::DialogTitle => Style::new(Family::Body, 32.0, true, false).spaced(0.64),
             FontKind::ArialPx(px, bold) => Style::new(Family::Arial, px as f32, bold, false),
+            FontKind::ArialItalicPx(px, bold) => Style::new(Family::Arial, px as f32, bold, true),
         })
     }
 }
@@ -134,7 +137,7 @@ impl Fonts {
     pub fn get(&self, k: FontKind) -> Option<&Font> {
         match k {
             FontKind::Body | FontKind::Hud | FontKind::Bold | FontKind::Label | FontKind::Button => self.body.as_ref(),
-            FontKind::Small | FontKind::TableHead | FontKind::Px(_) | FontKind::PxBold(_) | FontKind::ArialPx(..) | FontKind::Filter => self.small.as_ref().or(self.body.as_ref()),
+            FontKind::Small | FontKind::TableHead | FontKind::Px(_) | FontKind::PxBold(_) | FontKind::ArialPx(..) | FontKind::ArialItalicPx(..) | FontKind::Filter => self.small.as_ref().or(self.body.as_ref()),
             FontKind::Title | FontKind::TitlePlain | FontKind::TitleAt(..) | FontKind::DialogTitle | FontKind::Go | FontKind::ButtonPrimary => self.title.as_ref().or(self.body.as_ref()),
         }
     }

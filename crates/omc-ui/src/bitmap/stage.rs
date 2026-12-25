@@ -285,7 +285,7 @@ pub fn frame(ui: &mut Ui, ctx: &mut MenuContext, spec: &FrameSpec) -> FrameOut {
             if ui.button_art("bar.mudroom", r, &label, ButtonStyle::Hotspot, !current, "STARTOFF", sheet.as_ref()) {
                 action = Some(BarAction::Mudroom);
             }
-            let font = FontKind::ArialPx(9, true);
+            let font = FontKind::ArialItalicPx(9, true);
             let lh = ui.line_height(font);
             let w = ui.text_width(font, &label);
             let fg = if current { [52, 52, 56, 255] } else if hot { [0, 92, 196, 255] } else { [16, 16, 18, 255] };
