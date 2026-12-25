@@ -88,7 +88,7 @@ pub fn race(args: &Args) -> Result<(Race, LoadTimes), String> {
 
     // A saved replay to play (`--replay`): its track, weather and trucks (replay.js `levelPath`), and its saved
     // race conditions when it has them.
-    let (replay_file, replay_conditions) = match &args.replay {
+    let (replay_file, _replay_conditions) = match &args.replay {
         Some(p) => {
             let (replay, conditions) = crate::replay::load_rpl_file(Path::new(p))?;
             (Some(replay), conditions)
