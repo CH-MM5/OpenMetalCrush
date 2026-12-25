@@ -307,7 +307,10 @@
   step. A timed
   draft (set by racing) auto-saves to the wall and server by default: there is no **Post Event** button, racing is
   the host's primary action (`GO RACE`, then `GO AGAIN`, with the attempt number and limit on the key), later
-  edits/photo choices update the same saved event (keeping its lineup), and leaving the editor auto-saves. The classic
+  edits/photo choices update the same saved event (keeping its lineup), and leaving the editor auto-saves. An
+  untimed draft being built is kept too: leaving for Races and clicking **NEW EVENT** again resumes it with the
+  entered title, trucks, attempts and ghost (while track, laps and weather refresh from the Races screen); only a
+  finished timed draft starts a fresh event. The classic
   Main bar uses the high-resolution generic blank keys (`GCLASBTN`, `GNAVBTN`, `GOVALBTN` PNGs from
   `mudroom-art/buttons/masters`) with crisp drawn labels (including GO) and sits at the same place on every screen,
   Mudroom included.

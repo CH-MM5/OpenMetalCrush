@@ -195,6 +195,7 @@ impl Mudroom {
             (ButtonStyle::Bar { current: false, go: false, primary: false }, None)
         };
         if ui.button_art("mudroom.back", BACK_RECT, label, style, true, "STARTOFF", sheet.as_ref()) {
+            commit_title_edit(ui, ctx);
             if ctx.data.mudroom.photo_editing {
                 if matches!(ctx.data.mudroom.open, MudroomOpen::Make) && ctx.data.mudroom.draft.has_time() {
                     let name = player_name(ctx);
@@ -230,6 +231,18 @@ fn text_center(ui: &mut Ui, font: FontKind, cx: f32, y: f32, text: &str, color: 
     let w = ui.text_width(font, text);
     ui.text_clipped(font, (cx - w / 2.0).round(), y, text, color, None);
     w
+}
+
+/// Commits the event-name box's uncommitted text into the draft before leaving the editor (a Back press can arrive
+/// before the field's blur is drawn).
+fn commit_title_edit(ui: &Ui, ctx: &mut MenuContext) {
+    if let Some(typed) = ui.editing_text("mudroom.title") {
+        let title = draft_title(typed);
+        if ctx.data.mudroom.draft.title != title {
+            ctx.data.mudroom.draft.title = title;
+            ctx.data.dirty.mudroom = true;
+        }
+    }
 }
 
 fn fit_font(ui: &Ui, text: &str, max_w: f32, start: u8, min: u8, bold: bool) -> u8 {
@@ -805,13 +818,21 @@ impl Mudroom {
             ui.text_clipped(f, 632.0 - w - 4.0, 102.0, &status, [232, 228, 216, 255], None);
         }
         if open_new {
-            let name = player_name(ctx);
             let mud = &mut ctx.data.mudroom;
-            mud.new_draft();
+            // An untimed draft is still being built (for example after stepping over to Races for the track/weather):
+            // NEW EVENT resumes it with every entered field instead of wiping it. A timed draft (set by a race, or a
+            // posted/copied event) is finished; NEW EVENT starts fresh.
+            let resume = !mud.draft.has_time();
+            if !resume {
+                mud.new_draft();
+            }
+            let had_entries = resume && !mud.draft.title.trim().is_empty();
             ctx.data.dirty.mudroom = true;
-            self.toast("New event — pick a time and build the flyer.", now);
+            self.toast(
+                if had_entries { "Continuing your event — pick a time and build the flyer." } else { "New event — pick a time and build the flyer." },
+                now,
+            );
             self.set_view(ctx, View::Make);
-            let _ = name;
         } else if let Some(id) = open_event {
             self.set_view(ctx, View::Detail(id));
         }
@@ -1092,6 +1113,7 @@ impl Mudroom {
             return self.bar_nav(ctx, a);
         }
         if out.back {
+            commit_title_edit(ui, ctx);
             self.set_view(ctx, View::Wall);
             return Nav::Stay;
         }
@@ -1820,6 +1842,70 @@ mod tests {
             _ => None,
         }).expect("GO RACE starts a race");
         assert_eq!(req.weather, Some(5), "Snow stays weather 5");
+    }
+
+    #[test]
+    fn a_new_event_keeps_its_entries_across_a_trip_to_the_races_screen() {
+        use crate::bitmap::context::RaceConfig;
+        let mut h = Harness::new();
+        h.catalog.tracks.push(omc_rules::catalog::CatalogTrack {
+            file: "LEARNING.SIT".into(),
+            name: "Learning To Fly".into(),
+            race_type: "circuit".into(),
+            default_laps: 2,
+            ..Default::default()
+        });
+        h.catalog.trucks.push(omc_rules::catalog::CatalogTruck { file: "BIGFOOT.TRK".into(), name: "Bigfoot".into(), ..Default::default() });
+        let net = NetView::default();
+        let (mut s, _) = h.with(&net, |ctx| {
+            ctx.data.mudroom.new_draft();
+            Mudroom::new(ctx)
+        });
+        let _ = h.frame(&mut s, &net, None, "", vec![]);
+        // Type the event title in the editor and change settings.
+        let _ = h.frame(&mut s, &net, Some([75.0, 142.0]), "", vec![]);
+        let _ = h.frame(&mut s, &net, None, "TRACK DAY", vec![]);
+        h.data.mudroom.draft.slots = 5;
+        h.data.mudroom.draft.attempts = 2;
+        h.data.mudroom.draft.ghost = "hard".into();
+        // Back under the boots returns to the wall (still in the middle of the event).
+        let _ = h.frame(&mut s, &net, Some([66.0, 452.0]), "", vec![]);
+        assert_eq!(h.data.mudroom.open, MudroomOpen::Wall);
+        assert_eq!(h.data.mudroom.draft.title, "TRACK DAY", "the typed title is committed when leaving");
+        assert_eq!(h.data.mudroom.draft.slots, 5);
+        assert_eq!(h.data.mudroom.draft.attempts, 2);
+        assert_eq!(h.data.mudroom.draft.ghost, "hard");
+        // Go to Races and change track/laps/weather; coming back remakes the Mudroom screen from saved state.
+        h.race_config = Some(RaceConfig {
+            mode: "circuit".into(),
+            track: "LEARNING.SIT".into(),
+            laps: 5,
+            difficulty: 1,
+            game_mode: "default".into(),
+            opponents: Vec::new(),
+            weather: Some(5),
+            free_roam: false,
+            spectator: false,
+            playable: true,
+        });
+        let mut s2 = h.with(&net, |ctx| Mudroom::new(ctx)).0;
+        // The wall's NEW EVENT resumes the untimed draft instead of resetting it.
+        let _ = h.frame(&mut s2, &net, Some([64.0, 200.0]), "", vec![]);
+        let _ = h.frame(&mut s2, &net, None, "", vec![]);
+        assert_eq!(h.data.mudroom.open, MudroomOpen::Make);
+        let d = &h.data.mudroom.draft;
+        assert_eq!(d.title, "TRACK DAY");
+        assert_eq!(d.slots, 5);
+        assert_eq!(d.attempts, 2);
+        assert_eq!(d.ghost, "hard");
+        // Track, laps and weather follow the Races screen as usual.
+        assert_eq!(d.track, "LEARNING TO FLY");
+        assert_eq!(d.track_file.as_deref(), Some("LEARNING.SIT"));
+        assert_eq!(d.laps, 5);
+        assert_eq!(d.condition, "SNOW");
+        assert!(h.texts.iter().any(|t| t == "TRACK DAY"), "the poster still shows the title: {:?}", h.texts);
+        assert!(h.texts.iter().any(|t| t == "Back"), "before the first race the lower-left button says Back: {:?}", h.texts);
+        assert!(!h.texts.iter().any(|t| t == "Continue"), "no Continue before a race: {:?}", h.texts);
     }
 
     #[test]
