@@ -13,12 +13,12 @@ pub const TRACKS: [&str; 10] = [
     "THE EXCAVATION", "VOODOO ISLAND", "TUMBLEWEED FLATS", "BREAKNECK RIDGE", "TINHORN JUNCTION",
 ];
 pub const CONDITIONS: [&str; 4] = ["CLEAR", "CLOUDY", "DUSK", "STORM"];
-pub const CAMS: [&str; 3] = ["RIGHT", "COCKPIT", "RACE CAM"];
+pub const CAMS: [&str; 3] = ["RIGHT", "BIG FRONT", "RACE CAM"];
 /// The poster sheet's stage size (the flyer's own coordinates).
 pub const POSTER_W: f32 = 228.0;
 pub const POSTER_H: f32 = 310.0;
 /// The big poster page: the sheet fills the height of the 640 x 480 stage on the left (`8..472`), with its edit
-/// controls on the right. The in-renderer photo picker uses these same coordinates so the poster does not move.
+/// controls on the right. The renderer's parity reference uses these same coordinates so the poster does not move.
 pub const BIG_POSTER_X: f32 = 8.0;
 pub const BIG_POSTER_Y: f32 = 8.0;
 pub const BIG_POSTER_SCALE: f32 = 464.0 / 310.0;
@@ -719,6 +719,17 @@ impl MudroomDraft {
     }
 }
 
+/// One candidate poster screenshot captured from a finished Mudroom race, chosen on the zoomed poster screen.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct MudroomPhotoChoice {
+    /// The poster camera index (0 RIGHT, 1 BIG FRONT, 2 RACE CAM).
+    pub camera: u8,
+    /// The moment in the replay, milliseconds.
+    pub time_ms: u32,
+    /// The 4:3 PNG data URL.
+    pub image: String,
+}
+
 /// What the app should do after a race that a Mudroom flow started.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -802,6 +813,12 @@ pub struct MudroomData {
     /// A player-identification request is already in flight (runtime).
     #[serde(skip)]
     pub connecting: bool,
+    /// Screenshots captured from the race just finished, offered on the big poster's photo chooser (runtime).
+    #[serde(skip)]
+    pub photo_choices: Vec<MudroomPhotoChoice>,
+    /// The big poster is showing the screenshot chooser instead of its usual right-hand panel (runtime).
+    #[serde(skip)]
+    pub photo_editing: bool,
 }
 
 impl Default for MudroomData {
@@ -823,6 +840,8 @@ impl Default for MudroomData {
             request_post: false,
             request_attempt: None,
             connecting: false,
+            photo_choices: Vec::new(),
+            photo_editing: false,
         }
     }
 }
@@ -1082,6 +1101,37 @@ impl MudroomData {
         let id = self.save_draft_event(player_name, now_ms)?;
         self.open = MudroomOpen::Posted { id: id.clone() };
         Some(id)
+    }
+
+    /// Chooses one of the race's pre-captured screenshots on the big poster screen: a draft's photo, or the
+    /// player's racer row on an event (also the event hero and camera when they host it).
+    pub fn choose_photo(&mut self, camera: u8, image: String) {
+        let cam = camera.min(2);
+        match self.open.clone() {
+            MudroomOpen::Make => {
+                self.draft.cam = cam;
+                self.set_photo("", Some(image));
+            }
+            MudroomOpen::Detail { id } => {
+                let pid = self.player_id.clone();
+                if let Some(ev) = self.event_mut(&id) {
+                    if ev.host_id == pid {
+                        ev.photo.cam = cam;
+                    }
+                }
+                self.set_photo(&id, Some(image));
+            }
+            MudroomOpen::Posted { id } => {
+                let pid = self.player_id.clone();
+                if let Some(ev) = self.event_mut(&id) {
+                    if ev.host_id == pid {
+                        ev.photo.cam = cam;
+                    }
+                }
+                self.set_photo(&id, Some(image));
+            }
+            MudroomOpen::Wall => {}
+        }
     }
 
     /// Records a finished draft run (Flow B or RACE AGAIN) in the draft; returns the toast line.

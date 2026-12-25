@@ -3,6 +3,7 @@
 //! the 456 x 620 poster PNG draw it aspect-preserved (cover), so it is never stretched or squashed.
 
 use base64::Engine;
+use omc_rules::mudroom::MudroomPhotoChoice;
 
 /// Every poster screenshot is 4:3 (`480 x 360`), whatever the window's shape.
 pub const PHOTO_W: usize = 480;
@@ -11,6 +12,14 @@ pub const PHOTO_ASPECT: f32 = 4.0 / 3.0;
 
 /// The warm manila paper the posters use (matches the server's `PAPER`).
 pub const PAPER_RGB: [u8; 3] = [239, 227, 200];
+
+/// What the auto screenshot capture needs from the poster being edited: its camera and whether the presenter's
+/// camera is locked (a competitor's run uses the presenter's chosen angle).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PhotoCapture {
+    pub cam: u8,
+    pub locked: bool,
+}
 
 /// The centered 4:3 crop rectangle of a `w` x `h` camera view: the whole view's height (or width, when narrower than
 /// 4:3) is kept and scaled into the 4:3 poster screenshot, never stretched.
@@ -29,16 +38,11 @@ pub fn crop_4x3_rect(w: usize, h: usize) -> (usize, usize, usize, usize) {
     ((w - cw) / 2, (h - ch) / 2, cw, ch)
 }
 
-/// The preview texture's pixels: the whole camera view cropped to 4:3 and resampled to `PHOTO_W` x `PHOTO_H` RGBA.
-pub fn preview_rgba(w: usize, h: usize, rgba: &[u8]) -> Vec<u8> {
-    let rect = crop_4x3_rect(w, h);
-    crop_and_resize_rect(w, h, rgba, rect)
-}
-
 /// Crops the frame to 4:3 and resamples it to `PHOTO_W` x `PHOTO_H` RGBA (bilinear).
 #[cfg(test)]
 pub fn crop_and_resize(w: usize, h: usize, rgba: &[u8]) -> Vec<u8> {
-    preview_rgba(w, h, rgba)
+    let rect = crop_4x3_rect(w, h);
+    crop_and_resize_rect(w, h, rgba, rect)
 }
 
 /// Crops `rgba` to `(cx, cy, cw, ch)` and resamples it to `PHOTO_W` x `PHOTO_H` RGBA (bilinear).
@@ -112,24 +116,26 @@ pub fn data_url(png: &[u8]) -> String {
     format!("data:image/png;base64,{}", base64::engine::general_purpose::STANDARD.encode(png))
 }
 
-/// What the post-race photo replay hands back: the chosen 4:3 photo (None when skipped), the race replay as text
-/// for soft ghosts and the truck file the replay was recorded with.
+/// What the automatic post-race screenshot capture hands back: the default chosen photo, every captured 4:3
+/// screenshot candidate (for the big poster's photo editor), the race replay as text for soft ghosts and the truck
+/// file the replay was recorded with.
 #[derive(Clone, Debug, Default)]
 pub struct PhotoResult {
     pub data_url: Option<String>,
+    pub choices: Vec<MudroomPhotoChoice>,
     pub replay_text: String,
     pub truck: String,
-    /// The Mudroom camera index of the chosen frame (0 RIGHT, 1 COCKPIT, 2 RACE CAM).
+    /// The Mudroom camera index of the default chosen frame (0 RIGHT, 1 BIG FRONT, 2 RACE CAM).
     pub cam: u8,
 }
 
 /// A frame's pixels scaled into a 4:3 poster screenshot data URL (None when the frame is empty or encoding fails).
-#[cfg(test)]
 pub fn photo_from_frame(w: usize, h: usize, rgba: &[u8]) -> Option<String> {
     if w == 0 || h == 0 || rgba.len() < w * h * 4 {
         return None;
     }
-    let scaled = preview_rgba(w, h, rgba);
+    let rect = crop_4x3_rect(w, h);
+    let scaled = crop_and_resize_rect(w, h, rgba, rect);
     let png = encode_png(PHOTO_W, PHOTO_H, &scaled).ok()?;
     Some(data_url(&png))
 }

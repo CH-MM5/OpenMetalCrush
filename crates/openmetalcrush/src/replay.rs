@@ -524,7 +524,7 @@ impl ReplayView {
         self.clock = t.clamp(0.0, self.playback.duration);
     }
 
-    /// Puts the camera on poster camera index `cam` (0 RIGHT, 1 COCKPIT, 2 RACE CAM).
+    /// Puts the camera on poster camera index `cam` (0 RIGHT, 1 BIG FRONT, 2 RACE CAM).
     pub fn photo_camera(&mut self, cam: u8) {
         let view = crate::replay_bar::PHOTO_CAMERAS[(cam as usize).min(2)].0;
         let _ = self.act(crate::replay_bar::ReplayAction::Camera(view));
@@ -621,7 +621,6 @@ impl ReplayView {
             A::SaveClassic => self.save(true),
             A::Hide => self.show_bar(false),
             A::Close => return KeyResult::Close,
-            A::UsePhoto | A::SkipPhoto => {}
         }
         KeyResult::Handled
     }

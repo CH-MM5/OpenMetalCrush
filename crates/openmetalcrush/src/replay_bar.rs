@@ -51,10 +51,6 @@ pub enum ReplayAction {
     Hide,
     /// Close (Esc).
     Close,
-    /// Mudroom photo picker: use the previewed screenshot.
-    UsePhoto,
-    /// Mudroom photo picker: skip the photo.
-    SkipPhoto,
 }
 
 /// What the bar shows this frame.
@@ -293,8 +289,7 @@ pub fn show(ctx: &egui::Context, strings: &Strings, s: &BarState) -> BarOut {
 }
 
 /// The three cameras the Mudroom screenshots offer: the game camera each uses and its label. Blimp cam is gone.
-pub const PHOTO_CAMERAS: [(u32, &str); 3] = [(7, "RIGHT"), (0, "COCKPIT"), (4, "RACE CAM")];
-const CAMERA_ORDER: [u8; 3] = [0, 1, 2];
+pub const PHOTO_CAMERAS: [(u32, &str); 3] = [(7, "RIGHT"), (9, "BIG FRONT"), (4, "RACE CAM")];
 const POSTER_FONT: &str = "omc-poster-bold";
 
 /// One racer as the Mudroom poster draws them (host first).
@@ -306,9 +301,9 @@ pub struct PhotoRacer {
     pub shot_image: Option<String>,
 }
 
-/// The real draft/event poster the post-race photo picker previews and edits on the big poster page: the replay
-/// screenshot appears in the hero photo (presenter or new draft) or in the competitor's lineup tile (`live_slot`),
-/// and the 4:3 preview texture is drawn cover into that same picture slot.
+/// The event poster the parity render draws in the renderer: the same full-height big poster page as the menus'
+/// bitmap big poster, drawn from the event's stored 4:3 screenshots. It is the reference capture for
+/// `tools/mudroom-poster-parity.py` (never shown during normal play).
 #[derive(Clone, Debug)]
 pub struct PhotoPoster {
     pub title: String,
@@ -319,24 +314,10 @@ pub struct PhotoPoster {
     pub time_ms: u32,
     pub racers: Vec<PhotoRacer>,
     pub hero_image: Option<String>,
-    pub live_slot: Option<usize>,
-    /// The presenter's poster camera index (0 RIGHT, 1 COCKPIT, 2 RACE CAM).
-    pub cam: u8,
-    /// True for competitors on someone else's event: the presenter's camera is fixed and cannot be changed.
-    pub camera_locked: bool,
-    /// The live 4:3 preview replaces the picture in `live_slot` (false for the static parity/dev render).
-    pub preview: bool,
 }
 
 impl PhotoPoster {
-    pub fn camera_label(&self) -> &'static str {
-        PHOTO_CAMERAS[(self.cam as usize).min(PHOTO_CAMERAS.len() - 1)].1
-    }
-
-    /// The poster for an event, with `live_slot` (None: the hero; Some(index): that racer's tile) showing the live
-    /// replay preview when `preview` is true. With `preview` false the poster is drawn from its stored photos (the
-    /// reference render used by the poster parity tool).
-    pub fn from_event(event: &omc_rules::mudroom::MudroomEvent, live_slot: Option<usize>, camera_locked: bool, preview: bool) -> PhotoPoster {
+    pub fn from_event(event: &omc_rules::mudroom::MudroomEvent) -> PhotoPoster {
         PhotoPoster {
             title: event.title.clone(),
             placeholder_title: false,
@@ -350,10 +331,6 @@ impl PhotoPoster {
                 .map(|r| PhotoRacer { name: r.name.clone(), best_ms: r.best_ms, shot: r.shot.clone(), shot_image: r.shot_image.clone() })
                 .collect(),
             hero_image: event.photo_image.clone(),
-            live_slot,
-            cam: event.photo.cam.min(2),
-            camera_locked,
-            preview,
         }
     }
 }
@@ -369,15 +346,11 @@ impl Default for PhotoPoster {
             time_ms: 0,
             racers: vec![PhotoRacer { name: "Driver".into(), ..Default::default() }],
             hero_image: None,
-            live_slot: None,
-            cam: 0,
-            camera_locked: false,
-            preview: true,
         }
     }
 }
 
-/// The decoded Mudroom art, replay photos and live 4:3 preview the photo picker draws, cached once per race.
+/// The decoded Mudroom art and event photos the parity poster render draws, cached once per egui context.
 #[derive(Default)]
 pub struct PhotoUi {
     fonts_installed: bool,
@@ -387,12 +360,6 @@ pub struct PhotoUi {
     open_tag: Option<egui::TextureHandle>,
     full_tag: Option<egui::TextureHandle>,
     images: HashMap<u64, Option<egui::TextureHandle>>,
-    preview: Option<(u64, egui::TextureHandle)>,
-    /// The latest settled 4:3 camera view (480 x 360 RGBA), for the preview texture and the chosen PNG.
-    pub preview_rgba: Vec<u8>,
-    preview_serial: u64,
-    /// Whether the replay camera/frame is still settling for the next preview.
-    pub settling: bool,
 }
 
 fn sprite_image(bytes: &[u8]) -> Option<omc_assets::image::Image> {
@@ -428,27 +395,6 @@ impl PhotoUi {
         }
         fonts.families.insert(egui::FontFamily::Name(POSTER_FONT.into()), poster);
         ctx.set_fonts(fonts);
-    }
-
-    /// The latest settled preview pixels, ready for the next rendered overlay frame.
-    pub fn set_preview(&mut self, rgba: Vec<u8>) {
-        self.preview_rgba = rgba;
-        self.preview_serial = self.preview_serial.wrapping_add(1);
-    }
-
-    fn preview_tex(&mut self, ctx: &egui::Context) -> Option<egui::TextureHandle> {
-        if self.preview_rgba.len() != crate::photo::PHOTO_W * crate::photo::PHOTO_H * 4 {
-            return None;
-        }
-        if let Some((serial, tex)) = &self.preview {
-            if *serial == self.preview_serial {
-                return Some(tex.clone());
-            }
-        }
-        let img = egui::ColorImage::from_rgba_unmultiplied([crate::photo::PHOTO_W, crate::photo::PHOTO_H], &self.preview_rgba);
-        let tex = ctx.load_texture(format!("omc-photo-preview-{}", self.preview_serial), img, egui::TextureOptions::LINEAR);
-        self.preview = Some((self.preview_serial, tex.clone()));
-        Some(tex)
     }
 
     fn wall_tex(&mut self, ctx: &egui::Context) -> Option<egui::TextureHandle> {
@@ -619,17 +565,11 @@ fn draw_small_helmet_egui(painter: &egui::Painter, cell: egui::Rect, name: &str,
     painter.rect_filled(egui::Rect::from_min_size(egui::pos2(cx - rad * 0.10, cy - rad * 0.95), egui::vec2(rad * 0.20, rad * 0.70)), 0.0, Color32::from_rgba_unmultiplied(250, 250, 250, 220));
 }
 
-/// The in-renderer photo picker: the same full-height big poster as the menu big poster page, fixed left, with the
-/// live 4:3 camera preview drawn into its picture slot and the scrub/camera controls on the right. Continue (bottom
-/// right) keeps the previewed 4:3 screenshot; Skip closes without one.
-pub fn show_photo(ctx: &egui::Context, strings: &Strings, s: &BarState, poster: &PhotoPoster, ui_art: &mut PhotoUi) -> BarOut {
-    let mut out = BarOut::default();
+pub fn show_poster(ctx: &egui::Context, poster: &PhotoPoster, ui_art: &mut PhotoUi) {
     let screen = ctx.content_rect();
-    let tr = |tag: &str| strings.tr(tag);
-    let inter = ctx.layer_painter(egui::LayerId::new(egui::Order::Background, Id::unique("omc-photo-poster")));
+    let inter = ctx.layer_painter(egui::LayerId::new(egui::Order::Background, Id::unique("omc-parity-poster")));
     let full_uv = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0));
     let map = omc_ui::bitmap::ui::StageMap::fit(screen.width(), screen.height());
-    let u = map.scale;
     let sr = |x: f32, y: f32, w: f32, h: f32| -> egui::Rect {
         egui::Rect::from_min_size(
             egui::pos2(screen.left() + map.offset[0] + x * map.scale, screen.top() + map.offset[1] + y * map.scale),
@@ -659,16 +599,10 @@ pub fn show_photo(ctx: &egui::Context, strings: &Strings, s: &BarState, poster: 
     let dark_red = Color32::from_rgb(168, 58, 20);
     let muted = Color32::from_rgb(92, 76, 58);
     let rule = Color32::from_rgb(188, 168, 136);
-    let gold = Color32::from_rgb(242, 183, 5);
-    let preview_tex = if poster.preview { ui_art.preview_tex(ctx) } else { None };
 
     // Hero picture.
     let hero = egui::Rect::from_min_size(egui::pos2(lx(12.0), ly(16.0)), egui::vec2(203.0 * ps, 112.0 * ps));
-    let hero_tex = if poster.preview && poster.live_slot.is_none() {
-        preview_tex.clone()
-    } else {
-        poster.hero_image.as_deref().and_then(|u| ui_art.data_tex(ctx, u))
-    };
+    let hero_tex = poster.hero_image.as_deref().and_then(|u| ui_art.data_tex(ctx, u));
     if let Some(tex) = hero_tex {
         draw_cover(&inter, &tex, hero);
     } else {
@@ -725,9 +659,8 @@ pub fn show_photo(ctx: &egui::Context, strings: &Strings, s: &BarState, poster: 
         let wide = cell[2] >= 80.0;
         let tall = cell[3] >= 80.0;
         let racer = poster.racers.get(1 + i);
-        let live = poster.preview && poster.live_slot == Some(1 + i);
         if let Some(r) = racer {
-            let tex = if live { preview_tex.clone() } else { r.shot_image.as_deref().and_then(|u| ui_art.data_tex(ctx, u)) };
+            let tex = r.shot_image.as_deref().and_then(|u| ui_art.data_tex(ctx, u));
             if let Some(tex) = tex {
                 draw_cover(&inter, &tex, image);
             } else {
@@ -763,136 +696,7 @@ pub fn show_photo(ctx: &egui::Context, strings: &Strings, s: &BarState, poster: 
         let border = if racer.is_some() { Color32::from_rgb(78, 62, 46) } else { Color32::from_rgb(150, 132, 106) };
         inter.rect_stroke(tile, 0.0, Stroke::new(border_t, border), egui::StrokeKind::Inside);
     }
-    if poster.preview {
-        // A thin accent outline on the slot the live preview is filling.
-        let live_rect = match poster.live_slot {
-            None => hero,
-            Some(index) => cells.get(index - 1).map(|cell| {
-                let pic = omc_rules::mudroom::lineup_picture(*cell);
-                egui::Rect::from_min_size(egui::pos2(lx(pic[0]), ly(pic[1])), egui::vec2(pic[2] * ps, pic[3] * ps))
-            }).unwrap_or(hero),
-        };
-        inter.rect_stroke(live_rect, 0.0, Stroke::new((2.0 * map.scale).max(2.0), ACCENT), egui::StrokeKind::Outside);
-    }
-
-    // Right-hand controls panel: scrub, cameras, skip; Continue sits bottom-right like the menu big poster's bar.
-    let panel = sr(360.0, 8.0, 270.0, 392.0);
-    let mut bar_actions = Vec::new();
-    let mut continue_clicked = false;
-    egui::Area::new(Id::unique("omc-photo-panel")).fixed_pos(panel.left_top()).order(egui::Order::Middle).show(ctx, |ui| {
-        egui::Frame::new().fill(PANEL).corner_radius(CornerRadius::same((8.0 * u).round().max(1.0) as u8)).stroke(Stroke::new((1.0 * u).max(1.0), PANEL_EDGE)).inner_margin(egui::Margin::same((10.0 * u).round() as i8)).show(ui, |ui| {
-            ui.set_width(panel.width() - 20.0 * u);
-            let v = ui.visuals_mut();
-            v.widgets.hovered.bg_stroke = Stroke::new((1.0 * u).max(1.0), ACCENT);
-            v.widgets.inactive.bg_stroke = Stroke::new((1.0 * u).max(1.0), PANEL_EDGE);
-            v.widgets.inactive.weak_bg_fill = PANEL;
-            v.override_text_color = Some(TEXT);
-            ui.label(RichText::new(tr("Choose a photo from your replay")).size(12.5 * u).strong().color(TEXT));
-            ui.label(RichText::new("4:3 RACE SCREENSHOT · AUTO-SAVED").size(8.0 * u).strong().color(Color32::from_rgb(170, 166, 156)));
-            ui.add_space(5.0 * u);
-            let gold_label = Color32::from_rgb(255, 214, 40);
-            ui.label(RichText::new("DRAG THE BIG YELLOW SLIDER").size(10.5 * u).strong().color(gold_label));
-            ui.label(RichText::new(if ui_art.settling { tr("Camera settling...") } else { "PICK THE FRAME FOR YOUR POSTER PHOTO".to_string() }).size(8.0 * u).strong().color(Color32::from_rgb(232, 228, 216)));
-            ui.add_space(2.0 * u);
-            let mut at = scrub_value(s.clock, s.duration);
-            // A big, unmistakable slider styled after the classic garage transfer slider (blue rail, black groove,
-            // bright active bar and blue-rimmed thumb), with the lime fill changed to yellow.
-            let (rail, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 38.0 * u), egui::Sense::click_and_drag());
-            if resp.clicked() || resp.dragged() || resp.is_pointer_button_down_on() {
-                if let Some(p) = resp.interact_pointer_pos() {
-                    let t = ((p.x - rail.left()) / rail.width().max(1.0)).clamp(0.0, 1.0) as f64;
-                    let next = (t * 1000.0).round();
-                    if (next - at).abs() >= 0.5 {
-                        at = next;
-                        bar_actions.push(ReplayAction::Seek(at));
-                    }
-                }
-            }
-            let blue = Color32::from_rgb(22, 66, 224);
-            let yellow = Color32::from_rgb(255, 214, 40);
-            let groove = Color32::from_rgb(5, 7, 11);
-            let rad = |px: f32| CornerRadius::same((px * u).round().clamp(1.0, 255.0) as u8);
-            let p = ui.painter();
-            p.rect_filled(rail, rad(7.0), blue);
-            p.rect_filled(rail.shrink(4.0 * u), rad(4.0), groove);
-            let inner = rail.shrink(4.0 * u);
-            let t = (at / 1000.0).clamp(0.0, 1.0) as f32;
-            let thumb_w = 24.0 * u;
-            let thumb_x = inner.left() + t * (inner.width() - thumb_w).max(0.0);
-            let thumb = egui::Rect::from_min_size(egui::pos2(thumb_x, rail.top() + 2.0 * u), egui::vec2(thumb_w, rail.height() - 4.0 * u));
-            let center = thumb.center().x;
-            if center > inner.left() {
-                p.rect_filled(egui::Rect::from_min_max(inner.left_top(), egui::pos2(center, inner.bottom())), rad(3.0), yellow);
-            }
-            p.rect_filled(thumb, rad(4.0), blue);
-            let center_in = thumb.shrink2(egui::vec2(4.0 * u, 4.0 * u));
-            let lit = resp.hovered() || resp.dragged() || resp.is_pointer_button_down_on();
-            p.rect_filled(center_in, rad(3.0), if lit { Color32::WHITE } else { yellow });
-            for dx in [-3.0f32, 3.0] {
-                p.rect_filled(
-                    egui::Rect::from_center_size(egui::pos2(center + dx * u, thumb.center().y), egui::vec2(1.6 * u, thumb.height() * 0.44)),
-                    0.0,
-                    Color32::from_rgb(22, 66, 224),
-                );
-            }
-            if lit {
-                p.rect_stroke(rail.expand(2.0 * u), rad(8.0), Stroke::new((2.0 * u).max(1.5), Color32::WHITE), egui::StrokeKind::Outside);
-            }
-            ui.add_space(2.0 * u);
-            ui.label(RichText::new(omc_rules::race_setup::format_race_time(s.clock)).size(14.0 * u).strong().color(TEXT));
-            ui.add_space(4.0 * u);
-            ui.label(RichText::new("Camera").size(10.5 * u).strong().color(TEXT));
-            if poster.camera_locked {
-                ui.label(RichText::new(format!("CAM {}", poster.camera_label())).size(11.0 * u).strong().color(TEXT));
-            } else {
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing = Vec2::new(4.0 * u, 3.0 * u);
-                    ui.spacing_mut().button_padding = Vec2::new(5.0 * u, 2.0 * u);
-                    for idx in CAMERA_ORDER {
-                        let (id, label) = PHOTO_CAMERAS[idx as usize];
-                        let active = s.view == id;
-                        let b = egui::Button::new(RichText::new(label).size(9.5 * u).strong().color(if active { Color32::from_rgb(0x1a, 0x12, 0x06) } else { TEXT }))
-                            .fill(if active { ACCENT } else { PANEL })
-                            .stroke(Stroke::new((1.0 * u).max(1.0), if active { ACCENT } else { PANEL_EDGE }))
-                            .corner_radius(CornerRadius::same((5.0 * u).round().max(1.0) as u8));
-                        if ui.add(b).clicked() {
-                            bar_actions.push(ReplayAction::Camera(id));
-                        }
-                    }
-                });
-            }
-            ui.add_space(4.0 * u);
-            ui.label(RichText::new("The whole 4:3 view is placed in the poster's photo slot.").size(8.5 * u).color(Color32::from_rgb(170, 166, 156)));
-            ui.add_space(5.0 * u);
-            let skip = egui::Button::new(RichText::new(tr("Skip photo")).size(10.5 * u).strong().color(TEXT))
-                .fill(PANEL)
-                .stroke(Stroke::new((1.0 * u).max(1.0), PANEL_EDGE))
-                .corner_radius(CornerRadius::same((5.0 * u).round().max(1.0) as u8));
-            if ui.add(skip).on_hover_text(tr("Close")).clicked() {
-                bar_actions.push(ReplayAction::SkipPhoto);
-            }
-        });
-    });
-    // Continue: the big poster page's lone bottom-right button.
-    let cont = sr(508.0, 408.0, 118.0, 44.0);
-    let ready = !poster.preview || preview_tex.is_some();
-    egui::Area::new(Id::unique("omc-photo-continue")).fixed_pos(cont.left_top()).order(egui::Order::Middle).show(ctx, |ui| {
-        let b = egui::Button::new(RichText::new("Continue").size(16.0 * u).strong().color(if ready { Color32::from_rgb(0x1a, 0x12, 0x06) } else { Color32::from_rgb(90, 86, 78) }))
-            .fill(if ready { gold } else { Color32::from_rgb(70, 66, 58) })
-            .stroke(Stroke::new((1.0 * u).max(1.0), if ready { Color32::from_rgb(255, 230, 140) } else { PANEL_EDGE }))
-            .corner_radius(CornerRadius::same((6.0 * u).round().max(1.0) as u8));
-        if ui.add_enabled_ui(ready, |ui| ui.add_sized([cont.width(), cont.height()], b)).inner.clicked() {
-            continue_clicked = true;
-        }
-    });
-    if continue_clicked {
-        bar_actions.push(ReplayAction::UsePhoto);
-    }
-    out.actions = bar_actions;
-    out.height = 0.0;
-    out
 }
-
 
 #[cfg(test)]
 mod tests {
@@ -961,7 +765,7 @@ mod tests {
 
     #[test]
     fn photo_cameras_are_three_without_blimp() {
-        assert_eq!(PHOTO_CAMERAS, [(7, "RIGHT"), (0, "COCKPIT"), (4, "RACE CAM")]);
+        assert_eq!(PHOTO_CAMERAS, [(7, "RIGHT"), (9, "BIG FRONT"), (4, "RACE CAM")]);
         assert!(PHOTO_CAMERAS.iter().all(|(_, label)| *label != "BLIMP"));
     }
 

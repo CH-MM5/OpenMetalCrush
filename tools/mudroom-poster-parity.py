@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Compare Mudroom's bitmap big-poster page with the in-renderer big-poster photo picker.
+"""Compare Mudroom's bitmap big-poster page with the renderer's static big-poster reference view.
 
 Both captures use the same deterministic event JSON (with a 4:3 test photo) at 640 x 480:
   * menu capture:     --menu mudroom --shot menu.bmp   (OMC_POSTER_PARITY_FILE)
@@ -156,7 +156,7 @@ def main():
     env["OMC_POSTER_PARITY_FILE"] = fixture
     # 1. Bitmap big poster page (the menus).
     run([args.exe, "--menu", "mudroom", "--install", args.install, "--hidden", "--size", "640x480", "--shot", menu_bmp], env, here)
-    # 2. In-renderer big poster photo page over a replay.
+    # 2. Static big-poster reference page in the renderer over a replay.
     env["OMC_PARITY_SHOT"] = renderer_bmp
     run([args.exe, "--replay", args.replay, "--install", args.install, "--hidden", "--size", "640x480"], env, here)
     wm, hm, rm = read_bmp(menu_bmp)
