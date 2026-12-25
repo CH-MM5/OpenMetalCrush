@@ -138,6 +138,7 @@ impl Mudroom {
         if self.view == View::Make && ctx.data.mudroom.draft.has_time() {
             let name = player_name(ctx);
             ctx.data.mudroom.save_draft(&name, now_unix_ms());
+            ctx.data.dirty.mudroom = true;
         }
         ctx.data.mudroom.open = match &view {
             View::Wall => MudroomOpen::Wall,
@@ -1699,6 +1700,24 @@ mod tests {
         // The Continue button (bottom right, where the other screens have it) returns to the wall.
         let _ = h.frame(&mut s, &net, Some([567.0, 430.0]), "", vec![]);
         assert_eq!(h.data.mudroom.open, MudroomOpen::Wall);
+    }
+
+    #[test]
+    fn leaving_a_timed_draft_marks_it_dirty_so_the_local_save_keeps_it() {
+        let mut h = Harness::new();
+        let net = NetView::default();
+        let (mut s, _) = h.with(&net, |ctx| {
+            let mud = &mut ctx.data.mudroom;
+            mud.new_draft();
+            mud.draft.title = "WIP EVENT".into();
+            mud.finish_draft_run(101_200, 0);
+            Mudroom::new(ctx)
+        });
+        h.data.dirty.mudroom = false;
+        let _ = h.frame(&mut s, &net, Some([567.0, 430.0]), "", vec![]);
+        assert_eq!(h.data.mudroom.open, MudroomOpen::Wall);
+        assert!(h.data.mudroom.request_post, "leaving the editor asks for the server post");
+        assert!(h.data.dirty.mudroom, "and the local mudroom.json write must include the saved draft");
     }
 
     #[test]
