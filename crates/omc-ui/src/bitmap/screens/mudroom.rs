@@ -967,12 +967,17 @@ impl Mudroom {
             if !left {
                 draw_wrapped(ui, FontKind::ArialPx(8, true), info_x, info_y, pw - 8.0, "BEST LAP STAYS ON THE POSTER", [190, 186, 176, 255], 10.0);
             }
-            let label = if left { "RACE".to_string() } else { "OUT OF ATTEMPTS".to_string() };
-            if action_button(ui, ctx, "mudroom.race", GO_RECT, &label, left, "GOOFF") {
+            let label = if left { "GO" } else { "OUT OF ATTEMPTS" };
+            if action_button(ui, ctx, "mudroom.race", GO_RECT, label, left, "GOOFF") {
                 match self.start_race(ctx, &ev, "event", &name) {
                     Ok(()) => {}
                     Err(m) => toast_msg = Some(m),
                 }
+            }
+            if left {
+                // The attempt counter sits under the button, not on it.
+                let attempt = if limit < 0 { format!("Attempt {}", attempts + 1) } else { format!("Attempt {} of {}", attempts + 1, limit) };
+                text_center(ui, FontKind::ArialPx(8, true), GO_RECT[0] + GO_RECT[2] / 2.0, GO_RECT[1] + GO_RECT[3] + 3.0, &attempt, [214, 208, 196, 255]);
             }
         } else if !ev.is_mine(&pid) {
             draw_wrapped(ui, FontKind::ArialPx(10, true), info_x, info_y, pw - 8.0, "EVENT FULL", [244, 112, 78, 255], 12.0);
@@ -1987,10 +1992,11 @@ mod tests {
         assert!(matches!(h.data.mudroom.open, MudroomOpen::Detail { .. }));
         let _ = h.frame(&mut s, &net, None, "", vec![]);
         assert!(h.texts.iter().any(|t| t == "Continue"), "an event the player has raced shows Continue under the boots: {:?}", h.texts);
-        for main in ["Driver Check-in", "Garage", "Multiplayer", "GO"] {
+        for main in ["Driver Check-in", "Garage", "Multiplayer"] {
             assert!(!h.texts.iter().any(|t| t == main), "no main menu buttons on the big poster page: {main}: {:?}", h.texts);
         }
-        assert!(h.texts.iter().any(|t| t.contains("RACE")), "{:?}", h.texts);
+        assert!(h.texts.iter().any(|t| t == "GO"), "the event action uses the same GO key: {:?}", h.texts);
+        assert!(h.texts.iter().any(|t| t == "Attempt 2 of 3"), "the attempt counter sits under GO: {:?}", h.texts);
         // Back under the boots returns to the wall.
         let _ = h.frame(&mut s, &net, Some([66.0, 452.0]), "", vec![]);
         assert_eq!(h.data.mudroom.open, MudroomOpen::Wall);
