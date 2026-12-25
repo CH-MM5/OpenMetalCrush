@@ -19,7 +19,7 @@ import sys
 import tempfile
 import zlib
 
-POSTER_X, POSTER_Y = 128, 0
+POSTER_X, POSTER_Y = 150, 0
 POSTER_W, POSTER_H = 228, 310
 POSTER_SCALE = 480.0 / 310.0
 POSTER_EDGE = 12

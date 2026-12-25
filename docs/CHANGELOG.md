@@ -282,20 +282,23 @@
   an image-first tile wall (no "THE LINEUP" heading): every racer picture, including the 4th-row slots, is a full
   thumbnail with a small paper name/split caption, and empty slots are inviting photo cards with a plus medallion.
   The zoomed event page, editor and posted page are one **big poster page**: the sheet is full stage height
-  (`128..481`, `0..480`, taped over the right tail of the MUDROOM EVENTS wall title, clear of the boots, the top-right
-  window controls and the bottom-right watermark) with the compact controls-only content in the right-hand column
-  beside it (no modern panel box, repeated title, host, time, rules, trucks-in or lineup), no dimming over the art,
-  and no main-menu bar; the main wall flyers are the only smaller poster view. The primary action now sits at the
-  standard lower-right GO spot (`508..626`, `408..452`) as a **custom steel key** showing the attempt line
+  (`150..503`, `0..480`, taped over the right tail of the MUDROOM EVENTS wall title, clear of the boots, the top-right
+  window controls, the left input column and the bottom-right watermark) with roomier full-width inputs on the left
+  over the wall (event name, photo row and stacked full-width TRUCKS / ATTEMPTS / GHOST selects, no modern panel box,
+  repeated title, host, time, rules, trucks-in or lineup), no dimming over the art, and no main-menu bar; the main wall
+  flyers are the only smaller poster view. **Back** replaces Continue and sits under the boots at the lower left
+  (`9..124`, `432..472`): it closes the photo chooser when open, otherwise returns to the wall (Share sits at the top
+  of the left column on the event and posted pages). The primary action sits at the standard lower-right GO spot
+  (`508..626`, `408..452`) as a **custom steel key** showing the attempt line
   (`GO RACE · ATTEMPT 1 OF 3`, `GO AGAIN · ATTEMPT 2 OF 3`, `GO AGAIN · UNLIMITED`, `RACE · ATTEMPT 1 OF 3`, or disabled `OUT OF ATTEMPTS`):
   classic menus use the bundled high-resolution rectangular blank `GCLASBTN` (not the stock oval GO sheet or the flat
   yellow primary button), the modern skin draws a steel fallback key with the same wrapped label, and the event page's
-  RACE action uses the same spot and art. **Continue** and **Share** sit above it in the same right-hand stack; the
-  photo chooser offers 12 pre-generated shots to every player (4 moments across 3 cameras for the presenter; 12
-  moments of the presenter's camera for a locked competitor) in a 4x3 tray over the poster's lower text/lineup while
-  the hero photo stays visible above and updates on every click (`USE THIS PHOTO` is at the bottom-right action spot).
-  Classic menu bars, including Continue and the other Mudroom-page keys, all draw on the bundled high-resolution blank
-  sheets with crisp labels rather than the old low-resolution UI.POD button bitmaps.
+  RACE action uses the same spot and art. The photo chooser offers 12 pre-generated shots to every player (4 moments
+  across 3 cameras for the presenter; 12 moments of the presenter's camera for a locked competitor) in a 4x3 tray over
+  the poster's lower text/lineup while the hero photo stays visible above and updates on every click; there is no
+  separate Use This Photo button (clicking a shot uses it and Back closes the chooser). Classic menu bars, including
+  Back and the other Mudroom-page keys, all draw on the bundled high-resolution blank sheets with crisp labels rather
+  than the old low-resolution UI.POD button bitmaps.
   `tools/mudroom-poster-parity.py` captures the bitmap big poster and the renderer's static big-poster reference view
   from the same event JSON and diffs the poster crop (now at the full-height poster geometry) to keep the two views in
   step. A timed

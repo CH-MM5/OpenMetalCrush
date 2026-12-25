@@ -18,11 +18,10 @@ pub const CAMS: [&str; 3] = ["RIGHT", "BIG FRONT", "RACE CAM"];
 /// The poster sheet's stage size (the flyer's own coordinates).
 pub const POSTER_W: f32 = 228.0;
 pub const POSTER_H: f32 = 310.0;
-/// The big poster page: a full-height sheet (`128..481`, `0..480`) taped over the wall's right-of-centre, overlapping
-/// the tail of the MUDROOM EVENTS title and clear of the boots, leaving the top-right window controls and the right
-/// action column (standard bottom-right GO spot) free. The renderer's parity reference uses these same coordinates so
-/// the poster does not move.
-pub const BIG_POSTER_X: f32 = 128.0;
+/// The big poster page: a full-height sheet (`150..503`, `0..480`) taped on the right, overlapping the tail of the
+/// MUDROOM EVENTS title and clear of the boots, the top-right window controls, the left input column and the standard
+/// bottom-right GO spot. The renderer's parity reference uses these same coordinates so the poster does not move.
+pub const BIG_POSTER_X: f32 = 150.0;
 pub const BIG_POSTER_Y: f32 = 0.0;
 pub const BIG_POSTER_SCALE: f32 = 480.0 / POSTER_H;
 pub const GHOSTS: [&str; 2] = ["soft", "hard"];

@@ -29,21 +29,21 @@ const DARK_RED: [u8; 4] = [168, 58, 20, 255];
 const MUTED_INK: [u8; 4] = [92, 76, 58, 255];
 const GOLD: [u8; 4] = [242, 183, 5, 255];
 /// The one big poster layout used by every zoomed Mudroom view (event page, editor and posted page): the sheet fills
-/// the stage height fixed on the right, with the controls on the left between the header, boots and poster. The wall
+/// the stage height on the right, with the inputs on the left over the wall between the title and the boots. The wall
 /// flyers are the only other poster size.
 const BIG_X: f32 = BIG_POSTER_X;
 const BIG_Y: f32 = BIG_POSTER_Y;
 const BIG_SCALE: f32 = BIG_POSTER_SCALE;
-/// The narrow right-hand column beside the big poster, from below the Options key to the buttons at the bottom.
-const PANEL_X: f32 = 486.0;
-const PANEL_Y: f32 = 112.0;
-const PANEL_W: f32 = 146.0;
+/// The left-hand input column between the title/logo, boots and poster.
+const PANEL_X: f32 = 4.0;
+const PANEL_Y: f32 = 120.0;
+const PANEL_W: f32 = 142.0;
 /// The standard classic bottom-right GO spot, used by the custom action button.
 const GO_RECT: Rect = [508.0, 408.0, 118.0, 44.0];
-/// Secondary actions (Continue, or Share) sit just above the bottom-right action.
-const CONTINUE_RECT: Rect = [508.0, 356.0, 118.0, 44.0];
-/// Detail/posted Share sits above Continue in the same right-hand stack.
-const SHARE_RECT: Rect = [508.0, 304.0, 118.0, 40.0];
+/// Back lives under the boots at the lower left; it closes the photo chooser or returns to the wall.
+const BACK_RECT: Rect = [9.0, 432.0, 115.0, 40.0];
+/// Share sits at the top of the left column on the event and posted pages.
+const SHARE_RECT: Rect = [6.0, 122.0, 138.0, 36.0];
 
 #[derive(Debug, Clone, PartialEq)]
 enum View {
@@ -171,15 +171,24 @@ impl Mudroom {
         ui.text_in(font, r, text, [255, 255, 255, 255], Align::Centre);
     }
 
-    /// The Continue button above the action at the lower right; returns to the wall.
-    fn continue_button(&mut self, ui: &mut Ui, ctx: &mut MenuContext, rect: Rect) {
+    /// The Back button under the boots: closes the photo chooser when it is open, else returns to the wall.
+    fn back_button(&mut self, ui: &mut Ui, ctx: &mut MenuContext) {
         let (style, sheet) = if ui.skin == Skin::Classic {
             (ButtonStyle::ClassicBlank { go: false }, ctx.art.ui_image("GOVALBTN"))
         } else {
             (ButtonStyle::Bar { current: false, go: false, primary: false }, None)
         };
-        if ui.button_art("bar.continue", rect, "Continue", style, true, "STARTOFF", sheet.as_ref()) {
-            self.set_view(ctx, View::Wall);
+        if ui.button_art("mudroom.back", BACK_RECT, "Back", style, true, "STARTOFF", sheet.as_ref()) {
+            if ctx.data.mudroom.photo_editing {
+                if matches!(ctx.data.mudroom.open, MudroomOpen::Make) && ctx.data.mudroom.draft.has_time() {
+                    let name = player_name(ctx);
+                    ctx.data.mudroom.save_draft(&name, now_unix_ms());
+                }
+                ctx.data.mudroom.photo_editing = false;
+                ctx.data.dirty.mudroom = true;
+            } else {
+                self.set_view(ctx, View::Wall);
+            }
         }
     }
 
@@ -802,9 +811,9 @@ impl Mudroom {
     }
 
     /// The big poster's pre-captured photo chooser: the race's 4:3 screenshots (12 choices) fill a tray over the
-    /// poster's lower text/lineup while the hero photo stays visible above; the hero updates on every click and
-    /// USE THIS PHOTO (standard bottom-right action spot) closes the chooser.
-    fn photo_picker(&mut self, ui: &mut Ui, ctx: &mut MenuContext) -> bool {
+    /// poster's lower text/lineup while the hero photo stays visible above; clicking a shot applies it immediately and
+    /// Back (under the boots) closes the chooser.
+    fn photo_picker(&mut self, ui: &mut Ui, ctx: &mut MenuContext) {
         let sheet_w = POSTER_W * BIG_SCALE;
         let tray: Rect = [BIG_X + 8.0, BIG_Y + 236.0, sheet_w - 16.0, 220.0];
         ui.round_box(tray, 5.0, 1.0, [20, 17, 14, 255], [12, 10, 8, 255], [188, 168, 136, 255], None);
@@ -877,16 +886,6 @@ impl Mudroom {
             }
             ctx.data.dirty.mudroom = true;
         }
-        let done = action_button(ui, ctx, "mudroom.photo_done", GO_RECT, "USE THIS PHOTO", true, PRESS_SOUND);
-        if done {
-            if matches!(ctx.data.mudroom.open, MudroomOpen::Make) && ctx.data.mudroom.draft.has_time() {
-                let name = player_name(ctx);
-                ctx.data.mudroom.save_draft(&name, now_unix_ms());
-            }
-            ctx.data.mudroom.photo_editing = false;
-            ctx.data.dirty.mudroom = true;
-        }
-        done
     }
 
     fn detail(&mut self, ui: &mut Ui, ctx: &mut MenuContext, id: &str) -> Nav {
@@ -913,27 +912,27 @@ impl Mudroom {
         draw_sheet(ui, ctx, &sheet, BIG_X, BIG_Y, BIG_SCALE, false, false);
         if ctx.data.mudroom.photo_editing && !ctx.data.mudroom.photo_choices.is_empty() {
             self.photo_picker(ui, ctx);
-            self.continue_button(ui, ctx, CONTINUE_RECT);
+            self.back_button(ui, ctx);
             return Nav::Stay;
         }
-        // Right-hand action stack: status small print above Share, Continue and the bottom-right GO action.
+        // Left-hand column: Share at the top, status small print, Back under the boots; the GO action is bottom right.
         let (px, pw) = (PANEL_X, PANEL_W);
         let mut toast_msg = None;
         let me = ev.racer(&pid);
         let joined = me.is_some();
         let can_race = joined || !ev.full();
         let ghosts = ctx.data.mudroom.event_ghosts(&ev.id, &pid);
-        let info_x = px + 8.0;
-        let info_y = 236.0;
+        let info_x = px + 4.0;
+        let info_y = 164.0;
         if can_race {
             let attempts = me.map_or(0, |r| r.attempts);
             let limit = ev.rules.attempts;
             let left = limit < 0 || (attempts as i32) < limit;
             if !left {
-                draw_wrapped(ui, FontKind::ArialPx(7, true), info_x, info_y, pw - 16.0, "BEST LAP STAYS ON THE POSTER", [190, 186, 176, 255], 9.0);
+                draw_wrapped(ui, FontKind::ArialPx(8, true), info_x, info_y, pw - 8.0, "BEST LAP STAYS ON THE POSTER", [190, 186, 176, 255], 10.0);
             } else if !ghosts.is_empty() {
                 let msg = if ghosts.len() == 1 { "1 SOFT GHOST · PASS RIGHT THROUGH IT".to_string() } else { format!("{} SOFT GHOSTS · PASS RIGHT THROUGH THEM", ghosts.len()) };
-                draw_wrapped(ui, FontKind::ArialPx(7, true), info_x, info_y, pw - 16.0, &msg, [150, 200, 150, 255], 9.0);
+                draw_wrapped(ui, FontKind::ArialPx(8, true), info_x, info_y, pw - 8.0, &msg, [150, 200, 150, 255], 10.0);
             }
             let label = if !left {
                 "OUT OF ATTEMPTS".to_string()
@@ -949,7 +948,7 @@ impl Mudroom {
                 }
             }
         } else if !ev.is_mine(&pid) {
-            draw_wrapped(ui, FontKind::ArialPx(9, true), info_x, info_y, pw - 16.0, "EVENT FULL", [244, 112, 78, 255], 11.0);
+            draw_wrapped(ui, FontKind::ArialPx(10, true), info_x, info_y, pw - 8.0, "EVENT FULL", [244, 112, 78, 255], 12.0);
         }
         if ui.button("mudroom.share", SHARE_RECT, "↗ SHARE", ButtonStyle::Normal, true) {
             self.share(ctx, &ev.slug);
@@ -957,7 +956,7 @@ impl Mudroom {
         if let Some(m) = toast_msg {
             self.toast(m, ctx.now_ms);
         }
-        self.continue_button(ui, ctx, CONTINUE_RECT);
+        self.back_button(ui, ctx);
         Nav::Stay
     }
 
@@ -1142,7 +1141,7 @@ impl Mudroom {
         draw_sheet(ui, ctx, &preview, BIG_X, BIG_Y, BIG_SCALE, false, true);
         if ctx.data.mudroom.photo_editing && !ctx.data.mudroom.photo_choices.is_empty() {
             self.photo_picker(ui, ctx);
-            self.continue_button(ui, ctx, CONTINUE_RECT);
+            self.back_button(ui, ctx);
             return Nav::Stay;
         }
         let (px, py, pw) = (PANEL_X, PANEL_Y, PANEL_W);
@@ -1151,14 +1150,16 @@ impl Mudroom {
         let mut do_set_time = false;
         let mut do_photo = false;
         let mut draft_changed = false;
-        let label_f = FontKind::ArialPx(8, true);
-        let label_c = [200, 196, 184, 255];
+        let label_f = FontKind::ArialPx(9, true);
+        let label_c = [210, 206, 194, 255];
         let has_time = draft.has_time();
-        // Compact right column: event name, photo row, then stacked TRUCKS / ATTEMPTS / GHOST selects.
+        let field_x = px + 2.0;
+        let field_w = pw - 4.0;
+        // Roomier left column: event name, photo row, then full-width stacked TRUCKS / ATTEMPTS / GHOST selects.
         let mud = &mut ctx.data.mudroom;
-        let title_r = [px + 8.0, py + 16.0, pw - 16.0, 24.0];
-        ui.text_clipped(label_f, px + 8.0, py + 2.0, "EVENT NAME", label_c, None);
-        if ui.text_field_styled("mudroom.title", title_r, &mut mud.draft.title, 24, FontKind::ArialPx(11, true), [27, 23, 20, 255], [242, 183, 5, 255], 4.0) {
+        let title_r = [field_x, py + 14.0, field_w, 26.0];
+        ui.text_clipped(label_f, field_x, py + 2.0, "EVENT NAME", label_c, None);
+        if ui.text_field_styled("mudroom.title", title_r, &mut mud.draft.title, 24, FontKind::ArialPx(12, true), [27, 23, 20, 255], [242, 183, 5, 255], 4.0) {
             mud.draft.title = draft_title(&mud.draft.title);
             draft_changed = true;
         }
@@ -1169,43 +1170,43 @@ impl Mudroom {
             } else {
                 ("NO PHOTO", [190, 186, 176, 255])
             };
-            ui.text_clipped(FontKind::ArialPx(7, true), px + 8.0, py + 51.0, msg, color, None);
+            ui.text_clipped(FontKind::ArialPx(8, true), field_x, py + 47.0, msg, color, None);
             if !mud.photo_choices.is_empty()
-                && ui.button("mudroom.photo_pick", [px + pw - 52.0, py + 44.0, 44.0, 22.0], "PHOTO", ButtonStyle::Normal, true)
+                && ui.button("mudroom.photo_pick", [field_x + field_w - 46.0, py + 42.0, 46.0, 20.0], "PHOTO", ButtonStyle::Normal, true)
             {
                 do_photo = true;
             }
         }
-        let selects_y = if has_time { py + 80.0 } else { py + 48.0 };
-        let select_x = px + pw - 86.0;
-        // Row 1 selects: TRUCKS, ATTEMPTS, GHOST (always editable).
+        let selects_y = if has_time { py + 66.0 } else { py + 44.0 };
+        let row_h = 36.0;
+        // Stacked full-width selects: TRUCKS, ATTEMPTS, GHOST (always editable).
         let slots_opts: Vec<String> = SLOT_OPTS.iter().map(|n| n.to_string()).collect();
         let mut slots_i = (mud.draft.slots.clamp(2, 8) - 2) as usize;
-        ui.text_clipped(label_f, px + 8.0, selects_y + 6.0, "TRUCKS", label_c, None);
-        if ui.select("mudroom.slots", [select_x, selects_y, 78.0, 22.0], &slots_opts, &mut slots_i, true) {
+        ui.text_clipped(label_f, field_x, selects_y, "TRUCKS", label_c, None);
+        if ui.select("mudroom.slots", [field_x, selects_y + 10.0, field_w, 22.0], &slots_opts, &mut slots_i, true) {
             mud.draft.slots = SLOT_OPTS[slots_i];
             draft_changed = true;
         }
-        let row2 = selects_y + 28.0;
+        let row2 = selects_y + row_h;
         let attempts_opts: Vec<String> = vec!["1".into(), "2".into(), "3".into(), "Unlimited".into()];
         let mut attempts_i = match mud.draft.attempts { 1 => 0, 2 => 1, 3 => 2, _ => 3 };
-        ui.text_clipped(label_f, px + 8.0, row2 + 6.0, "ATTEMPTS", label_c, None);
-        if ui.select("mudroom.attempts", [select_x, row2, 78.0, 22.0], &attempts_opts, &mut attempts_i, true) {
+        ui.text_clipped(label_f, field_x, row2, "ATTEMPTS", label_c, None);
+        if ui.select("mudroom.attempts", [field_x, row2 + 10.0, field_w, 22.0], &attempts_opts, &mut attempts_i, true) {
             mud.draft.attempts = match attempts_i { 0 => 1, 1 => 2, 2 => 3, _ => -1 };
             draft_changed = true;
         }
-        let row3 = row2 + 28.0;
+        let row3 = row2 + row_h;
         let ghost_opts: Vec<String> = GHOSTS.iter().map(|g| g.to_uppercase()).collect();
         let mut ghost_i = if mud.draft.ghost == "hard" { 1 } else { 0 };
-        ui.text_clipped(label_f, px + 8.0, row3 + 6.0, "GHOST", label_c, None);
-        if ui.select("mudroom.ghost", [select_x, row3, 78.0, 22.0], &ghost_opts, &mut ghost_i, true) {
+        ui.text_clipped(label_f, field_x, row3, "GHOST", label_c, None);
+        if ui.select("mudroom.ghost", [field_x, row3 + 10.0, field_w, 22.0], &ghost_opts, &mut ghost_i, true) {
             mud.draft.ghost = if ghost_i == 1 { "hard".into() } else { "soft".into() };
             draft_changed = true;
         }
         // Racing is the host's primary action at the standard lower-right GO spot: a custom steel key showing the
         // attempt number and limit (GO RACE / GO AGAIN · ATTEMPT n OF m), disabled when attempts are spent.
         if has_time {
-            ui.text_clipped(FontKind::ArialPx(7, true), px + 8.0, row3 + 32.0, "SAVED ON THE WALL", [150, 220, 150, 255], None);
+            ui.text_clipped(FontKind::ArialPx(8, true), field_x, row3 + 37.0, "SAVED ON THE WALL", [150, 220, 150, 255], None);
         }
         let can = mud.draft.can_run();
         let label = mud.draft.race_again_label().replace(" · ", "\n");
@@ -1241,7 +1242,7 @@ impl Mudroom {
         }
         // Mark changed fields dirty.
         ctx.data.dirty.mudroom = true;
-        self.continue_button(ui, ctx, CONTINUE_RECT);
+        self.back_button(ui, ctx);
         Nav::Stay
     }
 
@@ -1266,18 +1267,18 @@ impl Mudroom {
         draw_sheet(ui, ctx, &sheet, BIG_X, BIG_Y, BIG_SCALE, false, false);
         if ctx.data.mudroom.photo_editing && !ctx.data.mudroom.photo_choices.is_empty() {
             self.photo_picker(ui, ctx);
-            self.continue_button(ui, ctx, CONTINUE_RECT);
+            self.back_button(ui, ctx);
             return Nav::Stay;
         }
         // MINE flag pinned on the poster's upper-left tape corner.
         let flag = [BIG_X + 8.0, BIG_Y + 8.0, 64.0, 16.0];
         ui.fill(flag, GOLD);
         ui.text_in(FontKind::ArialPx(9, true), flag, "MINE", INK, Align::Centre);
-        // Controls only: the poster already shows the posted event; Share above the bottom-right Continue.
-        if ui.button("mudroom.posted.share", CONTINUE_RECT, "↗ SHARE", ButtonStyle::Normal, true) {
+        // Controls only: Share at the top of the left column and Back under the boots; the poster carries the event.
+        if ui.button("mudroom.posted.share", SHARE_RECT, "↗ SHARE", ButtonStyle::Normal, true) {
             self.share(ctx, &ev.slug);
         }
-        self.continue_button(ui, ctx, GO_RECT);
+        self.back_button(ui, ctx);
         Nav::Stay
     }
 }
@@ -1494,8 +1495,9 @@ mod tests {
         let mut s3 = h.with(&net, |ctx| Mudroom::new(ctx)).0;
         let _ = h.frame(&mut s3, &net, None, "", vec![]);
         assert!(!h.texts.iter().any(|t| t.contains("COPY EVENT")), "Copy Event is gone: {:?}", h.texts);
-        assert!(h.texts.iter().any(|t| t.contains("Continue")));
-        assert!(!h.texts.iter().any(|t| t.contains("BACK TO THE WALL")), "the big poster page has only Continue, not a second back button");
+        assert!(h.texts.iter().any(|t| t == "Back"));
+        assert!(!h.texts.iter().any(|t| t.contains("Continue")), "the old Continue button is gone: {:?}", h.texts);
+        assert!(!h.texts.iter().any(|t| t.contains("BACK TO THE WALL")), "the big poster page has one Back under the boots, not a second back button");
 
         // A server copy replaces the local event in place.
         let mut server = own.clone();
@@ -1607,14 +1609,18 @@ mod tests {
         assert!(h.texts.iter().any(|t| t == "RIGHT 00:01.00"), "{:?}", h.texts);
         assert!(h.texts.iter().any(|t| t == "BIG FRONT 00:01.50"), "{:?}", h.texts);
         assert!(h.texts.iter().any(|t| t == "RACE CAM 00:02.00"), "{:?}", h.texts);
+        assert!(!h.texts.iter().any(|t| t.contains("USE THIS PHOTO")), "the chooser has no Use This Photo button: {:?}", h.texts);
         // Second tile (BIG FRONT): choosing it updates the draft camera and photo without leaving the chooser.
-        let _ = h.frame(&mut s, &net, Some([304.0, 290.0]), "", vec![]);
+        let _ = h.frame(&mut s, &net, Some([326.0, 290.0]), "", vec![]);
         assert_eq!(h.data.mudroom.draft.cam, 1);
         assert_eq!(h.data.mudroom.draft.photo_image.as_deref(), Some("data:image/png;base64,BBBB"));
         assert!(h.data.mudroom.photo_editing);
-        // USE THIS PHOTO closes the chooser.
-        let _ = h.frame(&mut s, &net, Some([567.0, 430.0]), "", vec![]);
+        // Back under the boots closes the chooser (staying in the editor); a second Back returns to the wall.
+        let _ = h.frame(&mut s, &net, Some([66.0, 452.0]), "", vec![]);
         assert!(!h.data.mudroom.photo_editing);
+        assert_eq!(h.data.mudroom.open, MudroomOpen::Make, "closing the chooser stays in the editor");
+        let _ = h.frame(&mut s, &net, Some([66.0, 452.0]), "", vec![]);
+        assert_eq!(h.data.mudroom.open, MudroomOpen::Wall);
     }
 
     #[test]
@@ -1632,7 +1638,7 @@ mod tests {
         let _ = h.frame(&mut s, &net, None, "", vec![]);
 
         // Focus the EVENT NAME box and type a second character: the poster follows while the box is still edited.
-        let _ = h.frame(&mut s, &net, Some([559.0, 140.0]), "", vec![]);
+        let _ = h.frame(&mut s, &net, Some([75.0, 137.0]), "", vec![]);
         let _ = h.frame(&mut s, &net, None, "b", vec![]);
         let _ = h.frame(&mut s, &net, None, "", vec![]);
         assert_eq!(h.data.mudroom.draft.title, "A", "not committed until the field is left");
@@ -1837,20 +1843,21 @@ mod tests {
     }
 
     #[test]
-    fn the_big_poster_page_is_full_height_with_only_continue() {
+    fn the_big_poster_page_is_full_height_with_only_back() {
         let mut h = Harness::new();
         let net = NetView::default();
         let (mut s, _) = h.with(&net, |ctx| Mudroom::new(ctx));
         let _ = h.frame(&mut s, &net, Some([200.0, 274.0]), "", vec![]);
         assert!(matches!(h.data.mudroom.open, MudroomOpen::Detail { .. }));
         let _ = h.frame(&mut s, &net, None, "", vec![]);
-        assert!(h.texts.iter().any(|t| t.contains("Continue")), "the big page has its Continue button: {:?}", h.texts);
+        assert!(h.texts.iter().any(|t| t == "Back"), "the big page has its Back button under the boots: {:?}", h.texts);
+        assert!(!h.texts.iter().any(|t| t.contains("Continue")), "Continue was renamed Back: {:?}", h.texts);
         for main in ["Driver Check-in", "Garage", "Multiplayer", "GO"] {
             assert!(!h.texts.iter().any(|t| t == main), "no main menu buttons on the big poster page: {main}: {:?}", h.texts);
         }
         assert!(h.texts.iter().any(|t| t.contains("RACE")), "{:?}", h.texts);
-        // The Continue button (lower right, above the GO action) returns to the wall.
-        let _ = h.frame(&mut s, &net, Some([567.0, 378.0]), "", vec![]);
+        // Back under the boots returns to the wall.
+        let _ = h.frame(&mut s, &net, Some([66.0, 452.0]), "", vec![]);
         assert_eq!(h.data.mudroom.open, MudroomOpen::Wall);
     }
 
@@ -1866,20 +1873,20 @@ mod tests {
             Mudroom::new(ctx)
         });
         h.data.dirty.mudroom = false;
-        let _ = h.frame(&mut s, &net, Some([567.0, 378.0]), "", vec![]);
+        let _ = h.frame(&mut s, &net, Some([66.0, 452.0]), "", vec![]);
         assert_eq!(h.data.mudroom.open, MudroomOpen::Wall);
         assert!(h.data.mudroom.request_post, "leaving the editor asks for the server post");
         assert!(h.data.dirty.mudroom, "and the local mudroom.json write must include the saved draft");
     }
 
     #[test]
-    fn the_continue_button_and_back_return_to_the_wall() {
+    fn the_back_button_returns_to_the_wall() {
         let mut h = Harness::new();
         let net = NetView::default();
         let (mut s, _) = h.with(&net, |ctx| Mudroom::new(ctx));
         let _ = h.frame(&mut s, &net, Some([200.0, 274.0]), "", vec![]);
         assert_eq!(h.data.mudroom.open, MudroomOpen::Detail { id: FIRST_EVENT_ID.into() });
-        let (_, _) = h.frame(&mut s, &net, Some([567.0, 378.0]), "", vec![]);
+        let (_, _) = h.frame(&mut s, &net, Some([66.0, 452.0]), "", vec![]);
         assert_eq!(h.data.mudroom.open, MudroomOpen::Wall);
     }
 }
