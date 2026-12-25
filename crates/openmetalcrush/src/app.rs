@@ -3737,15 +3737,16 @@ impl App {
     /// Schedules the silent screenshot jobs for the just-opened replay. The race's audio is stopped first: no screen
     /// capture editing happens under the race music, and the chooser lives on the zoomed poster menu screen.
     fn start_photo_capture(&mut self, capture: crate::photo::PhotoCapture) {
-        let Some(dur) = self.replay.as_ref().map(|v| v.photo_duration()) else { return };
+        let Some((dur, first)) = self.replay.as_ref().map(|v| (v.photo_duration(), v.photo_start_time())) else { return };
         self.photo_mode = true;
         self.photo_jobs.clear();
         self.photo_choices.clear();
         let cam = capture.cam.min(2);
         let cams: Vec<u8> = if capture.locked { vec![cam] } else { vec![0, 1, 2] };
-        for f in [0.42f64, 0.58, 0.72, 0.86] {
+        let times = crate::photo::capture_times(dur, first, capture.start_session, capture.finish_session);
+        for t in times {
             for &c in &cams {
-                self.photo_jobs.push((c, dur * f));
+                self.photo_jobs.push((c, t));
             }
         }
         self.photo_default_cam = cam;

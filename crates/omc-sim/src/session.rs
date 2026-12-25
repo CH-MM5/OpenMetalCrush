@@ -724,7 +724,10 @@ pub struct RaceView {
     pub started: bool,
     pub countdown: f64,
     pub drag: Option<DragView>,
+    /// Seconds since the start (the green light).
     pub clock: f64,
+    /// The race clock when the race started (after the countdown, or the drag tree's green light).
+    pub start_time: f64,
     pub penalties: Option<(Vec<f64>, usize)>,
     pub cpx_mode: u8,
     pub tide_ft: Option<f64>,
@@ -6855,6 +6858,7 @@ impl Session {
                 lane: self.trucks.iter().map(|t| t.lane).collect(),
             }),
             clock: max(0.0, since),
+            start_time: race.start_time,
             penalties: self.penalties.as_ref().map(|p| (p.totals.clone(), self.penalty_events.len())),
             cpx_mode: self.cpx_mode,
             tide_ft: if self.tide.is_some() { self.world.ground.terrain_ground().water_level_ft } else { None },

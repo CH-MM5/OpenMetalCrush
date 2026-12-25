@@ -2626,18 +2626,26 @@ fn menu_key(code: KeyCode, shift: bool) -> Option<Key> {
 }
 
 /// The camera settings for the post-race pre-generated screenshot selection: the draft's/presenter's camera, or
-/// locked to the presenter's camera for everyone else (so a competitor's screenshots keep that chosen angle).
+/// locked to the presenter's camera for everyone else (so a competitor's screenshots keep that chosen angle). The
+/// capture also gets the race's start and the player's finish on the session clock, so screenshots stay in the race.
 fn photo_capture_for(
     mud: &omc_rules::mudroom::MudroomData,
     pending: &omc_rules::mudroom::MudroomPendingRace,
+    view: &omc_sim::session::RaceView,
+    player_slot: Option<usize>,
 ) -> crate::photo::PhotoCapture {
-    if pending.kind == "draft" || pending.event_id.is_empty() {
-        return crate::photo::PhotoCapture { cam: mud.draft.cam.min(2), locked: false };
+    let mut capture = if pending.kind == "draft" || pending.event_id.is_empty() {
+        crate::photo::PhotoCapture { cam: mud.draft.cam.min(2), locked: false, ..Default::default() }
+    } else if let Some(ev) = mud.event(&pending.event_id) {
+        crate::photo::PhotoCapture { cam: ev.photo.cam.min(2), locked: ev.host_id != mud.player_id, ..Default::default() }
+    } else {
+        crate::photo::PhotoCapture::default()
+    };
+    if let Some(truck) = player_slot.and_then(|slot| view.trucks.get(slot)).filter(|t| t.finished && t.race_time > 0.0) {
+        capture.start_session = Some(view.start_time);
+        capture.finish_session = Some(view.start_time + truck.race_time);
     }
-    if let Some(ev) = mud.event(&pending.event_id) {
-        return crate::photo::PhotoCapture { cam: ev.photo.cam.min(2), locked: ev.host_id != mud.player_id };
-    }
-    crate::photo::PhotoCapture::default()
+    capture
 }
 
 impl ApplicationHandler for Game {
@@ -2671,9 +2679,11 @@ impl ApplicationHandler for Game {
                         if !r.app.photo_started() {
                             match r.app.last_replay() {
                                 Some(file) => {
-                                    let capture = self.data.as_ref().and_then(|d| d.mudroom.pending_race.as_ref().map(|p| {
-                                        photo_capture_for(&d.mudroom, p)
-                                    })).unwrap_or_default();
+                                    let capture = self.data.as_ref().and_then(|d| {
+                                        let view = over.as_ref()?;
+                                        let pending = d.mudroom.pending_race.as_ref()?;
+                                        Some(photo_capture_for(&d.mudroom, pending, view, r.built.player_slot))
+                                    }).unwrap_or_default();
                                     r.app.begin_photo_replay(&file, capture);
                                 }
                                 None => {

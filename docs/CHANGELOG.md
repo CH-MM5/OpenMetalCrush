@@ -233,7 +233,8 @@
   fixtures and own events when offline. `--menu mudroom` opens the screen.
 - **Poster photos from the race replay** (`photo.rs`, `replay_bar::PHOTO_CAMERAS`): after a Mudroom race finishes, the
   race replay is stepped silently through the replay (no race music or FPS overlay) and pre-generates a selection of
-  4:3 whole-view screenshots (`480 x 360`): four race moments for each of the three poster cameras `RIGHT`, `BIG
+  4:3 whole-view screenshots (`480 x 360`): four moments between the green light and the player's finish (never the
+  countdown or after the finish), for each of the three poster cameras `RIGHT`, `BIG
   FRONT` and `RACE CAM` (the `COCKPIT` and `BLIMP` views are gone; a locked competitor captures only the presenter's
   camera; `RACE CAM` crops 1.3x tighter around the centered truck so it fills the photo like the chase cameras). The presenter's camera at the middle moment is used automatically, and the big poster's photo chooser then
   lets the player click any pre-generated screenshot to update the poster instantly without replaying or re-rendering

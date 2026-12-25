@@ -518,6 +518,11 @@ impl ReplayView {
         self.playback.duration
     }
 
+    /// The session time (seconds) of the film's first frame, so a race clock can be placed on the film's timeline.
+    pub fn photo_start_time(&self) -> f64 {
+        self.playback.start_time()
+    }
+
     /// Moves the paused film to `t` seconds for a screenshot capture.
     pub fn photo_seek(&mut self, t: f64) {
         self.playing = false;
@@ -1207,7 +1212,7 @@ mod tests {
         assert_eq!(start_view(0), 1);
         assert_eq!(start_view(5), 5);
         assert_eq!(start_view(14), 2, "a view past the ten starts on Chase Far");
-        let mut v = view();
+        let v = view();
         assert_eq!(v.rig.view, 2);
         assert_eq!(v.bar_state(false).trucks, ["1. Mark, Bigfoot", "2. Ann, GRAVE"]);
     }
