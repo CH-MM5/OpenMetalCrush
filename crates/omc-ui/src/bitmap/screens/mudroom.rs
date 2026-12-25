@@ -488,9 +488,18 @@ fn draw_sheet(ui: &mut Ui, ctx: &mut MenuContext, s: &Sheet, ox: f32, oy: f32, s
     let attempts_done = s.attempts_done();
     let best_ms = s.time_ms.unwrap_or(0);
     let host_split = s.racers.first().map_or_else(|| "NO TIME".into(), |r| split_text(r.best_ms, best_ms, attempts_done));
-    let presenter = format!("Presented by {} ({}).", s.host_name, host_split);
+    let prefix = format!("Presented by {} (", s.host_name);
+    let suffix = ").";
+    let presenter = format!("{prefix}{host_split}{suffix}");
     let ppx = fit_font(ui, &presenter, 204.0 * scale, fp(8.0), 5, true);
-    text_center(ui, FontKind::ArialPx(ppx, true), lx(114.0), ly(148.0), &presenter, INK);
+    let pfont = FontKind::ArialPx(ppx, true);
+    let (wp, ws, wu) = (ui.text_width(pfont, &prefix), ui.text_width(pfont, &host_split), ui.text_width(pfont, suffix));
+    let mut x = (lx(114.0) - (wp + ws + wu) / 2.0).round();
+    ui.text_clipped(pfont, x, ly(148.0), &prefix, INK, None);
+    x += wp;
+    ui.text_clipped(pfont, x, ly(148.0), &host_split, DARK_RED, None);
+    x += ws;
+    ui.text_clipped(pfont, x, ly(148.0), suffix, INK, None);
     // Rule lines.
     ui.fill([lx(14.0), ly(160.0), 200.0 * scale, 1.0 * scale], [188, 168, 136, 255]);
     ui.text_clipped(
@@ -1460,7 +1469,9 @@ mod tests {
             Mudroom::new(ctx)
         });
         let _ = h.frame(&mut s, &net, None, "", vec![]);
-        assert!(h.texts.iter().any(|t| t == "Presented by MUD GOBLIN (+2.91)."), "{:?}", h.texts);
+        assert!(h.texts.iter().any(|t| t == "Presented by MUD GOBLIN ("), "{:?}", h.texts);
+        assert!(h.texts.iter().any(|t| t == "+2.91"), "{:?}", h.texts);
+        assert!(h.texts.iter().any(|t| t == ")."), "{:?}", h.texts);
         assert!(h.texts.iter().any(|t| t == "Time to Beat"), "{:?}", h.texts);
         assert!(h.texts.iter().any(|t| t == "Fastest, for now"), "{:?}", h.texts);
         assert!(!h.texts.iter().any(|t| t.contains("+0.00")), "fastest is named: {:?}", h.texts);
@@ -1470,7 +1481,9 @@ mod tests {
             Mudroom::new(ctx)
         });
         let _ = h.frame(&mut full, &net, None, "", vec![]);
-        assert!(h.texts.iter().any(|t| t == "Presented by PRIYA (Fastest)."), "{:?}", h.texts);
+        assert!(h.texts.iter().any(|t| t == "Presented by PRIYA ("), "{:?}", h.texts);
+        assert!(h.texts.iter().any(|t| t == "Fastest"), "{:?}", h.texts);
+        assert!(h.texts.iter().any(|t| t == ")."), "{:?}", h.texts);
         assert!(h.texts.iter().any(|t| t == "Best Time"), "{:?}", h.texts);
         assert!(!h.texts.iter().any(|t| t == "Time to Beat"), "{:?}", h.texts);
         assert!(!h.texts.iter().any(|t| t == "Fastest, for now"), "{:?}", h.texts);

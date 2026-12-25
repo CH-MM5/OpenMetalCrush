@@ -259,8 +259,8 @@
   and weather from the Races screen (no duplicate track/laps/conditions selects on the Mudroom page; the selected
   track's SIT file rides with the event as `trackFile`). Posters, the event page and the editor preview show the
   event's overall best time in red (`TIME TO BEAT` while any truck still has an attempt left, `BEST TIME` once every
-  truck has used all its attempts), the presenter's own split beside their name (`Presented by HOST (Fastest, for
-  now)`), and next to each racer only their split from that best (`Fastest, for now` while any truck still has an
+  truck has used all its attempts), the presenter's own split in red beside their name (`Presented by HOST
+  (Fastest, for now)`), and next to each racer only their split from that best (`Fastest, for now` while any truck still has an
   attempt left, `Fastest` once every truck has used all attempts, `+X.XX` slower, `NO TIME` if unset); wheels-lost
   and absolute racer times are not on posters. Posters use a
   warmer manila paper (`#EFE3C8`) instead of near-white, in both the game and the uploaded PNG. Poster lineups are now

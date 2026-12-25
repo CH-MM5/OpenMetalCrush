@@ -643,9 +643,20 @@ pub fn show_poster(ctx: &egui::Context, poster: &PhotoPoster, ui_art: &mut Photo
         .racers
         .first()
         .map_or_else(|| "NO TIME".into(), |r| omc_rules::mudroom::split_text(r.best_ms, poster.time_ms, attempts_done));
-    let presenter = format!("Presented by {} ({}).", poster.host_name, host_split);
+    let prefix = format!("Presented by {} (", poster.host_name);
+    let suffix = ").";
+    let presenter = format!("{prefix}{host_split}{suffix}");
     let ppx = fit_poster_size(&inter, &presenter, 204.0 * ps, fs(8.0), fs(5.0));
-    inter.text(egui::pos2(lx(114.0), ly(148.0)), Align2::CENTER_TOP, &presenter, poster_font(ppx), ink);
+    let pfont = poster_font(ppx);
+    let wp = inter.layout_no_wrap(prefix.clone(), pfont.clone(), Color32::WHITE).size().x;
+    let ws = inter.layout_no_wrap(host_split.clone(), pfont.clone(), Color32::WHITE).size().x;
+    let wu = inter.layout_no_wrap(suffix.to_string(), pfont.clone(), Color32::WHITE).size().x;
+    let mut x = lx(114.0) - (wp + ws + wu) / 2.0;
+    inter.text(egui::pos2(x, ly(148.0)), Align2::LEFT_TOP, &prefix, pfont.clone(), ink);
+    x += wp;
+    inter.text(egui::pos2(x, ly(148.0)), Align2::LEFT_TOP, &host_split, pfont.clone(), dark_red);
+    x += ws;
+    inter.text(egui::pos2(x, ly(148.0)), Align2::LEFT_TOP, suffix, pfont, ink);
     inter.line_segment([egui::pos2(lx(14.0), ly(160.0)), egui::pos2(lx(214.0), ly(160.0))], Stroke::new((1.0 * ps).max(1.0), rule));
     inter.text(
         egui::pos2(lx(16.0), ly(164.0)),

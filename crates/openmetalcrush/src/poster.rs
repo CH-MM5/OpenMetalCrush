@@ -317,10 +317,16 @@ fn poster_canvas(event: &MudroomEvent) -> Canvas {
     let attempts_done = event.attempts_done();
     let best = event.best_ms();
     let host_split = event.host().map_or_else(|| "NO TIME".into(), |r| split_text(r.best_ms, best, attempts_done));
-    let presenter = format!("Presented by {} ({}).", event.host_name, host_split);
+    let prefix = format!("Presented by {} (", event.host_name);
+    let suffix = ").";
+    let presenter = format!("{prefix}{host_split}{suffix}");
     let mut ps = 16.0f32;
     Canvas::fit(&mut ps, 11.0, 408.0, &presenter);
-    c.text(&presenter, 228.0, 290.0, ps, 1, INK);
+    let total = Canvas::measure(&prefix, ps) + Canvas::measure(&host_split, ps) + Canvas::measure(suffix, ps);
+    let x = 228.0 - total / 2.0;
+    let w1 = c.text(&prefix, x, 290.0, ps, 0, INK);
+    let w2 = c.text(&host_split, x + w1, 290.0, ps, 0, DARK_RED);
+    c.text(suffix, x + w1 + w2, 290.0, ps, 0, INK);
     c.fill(24.0, 310.0, 408.0, 1.0, RULE);
     c.text(if attempts_done { "BEST TIME" } else { "TIME TO BEAT" }, 26.0, 317.0, 15.0, 0, INK);
     let best_text = if best > 0 { fmt_time(best) } else { "—".into() };
