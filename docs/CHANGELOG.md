@@ -250,7 +250,10 @@
   with the photo and replay of each run for future all-attempts ghost modes), and a race ended before the finish spends
   one attempt and is logged as abandoned (`{ abandoned: true }`) without changing the best time. A player racing an
   event races all submitted ghosts except their own (the multi-ghost renderer draws a list of see-through trucks and all
-  of them appear on the course maps). There is no event creation from the Hall of Fame or the Winner's Circle for now
+  of them appear on the course maps). Finished races from the Mudroom (event attempts and draft SET A TIME / RACE
+  AGAIN runs) take the same Hall of Fame place as any other player race, with a saved replay when `saveHallReplays` is
+  on, while still returning to the Mudroom editor instead of the Winner's Circle. There is no event creation from the
+  Hall of Fame or the Winner's Circle for now
   (the Winner's Circle's **New Mudroom Event** button is gone; **NEW EVENT** lives on the Mudroom wall). The editor
   drops the no-time banner, the odd slot line and Copy Event, has full-width Back to the Wall buttons (and the Mudroom
   key returns to the wall from sub-views); the wall scrolls with horizontal wheel, arrow keys and its arrow buttons

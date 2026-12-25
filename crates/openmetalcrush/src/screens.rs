@@ -2071,9 +2071,10 @@ impl Game {
         // Mudroom editor instead of the Winner's Circle.
         let mudroom_race = self.data.as_mut().and_then(|d| d.mudroom.pending_race.take());
         let photo_result = r.photo_result.take();
-        // The race side's way out (`RaceExit`), and the whole race's replay for the Winner's Circle.
+        // The race side's way out (`RaceExit`), and the whole race's replay for the Winner's Circle or a Mudroom
+        // race's Hall of Fame entry.
         let flow = r.app.menu_flow.clone().unwrap_or_default();
-        if results.is_some() && !flow.replay_only && mudroom_race.is_none() {
+        if results.is_some() && !flow.replay_only {
             self.side.last_replay = r.app.last_replay();
         }
         let left_race = r.app.left_race();
