@@ -605,7 +605,7 @@ pub fn show_poster(ctx: &egui::Context, poster: &PhotoPoster, ui_art: &mut Photo
     let rule = Color32::from_rgb(188, 168, 136);
 
     // Hero picture.
-    let hero = egui::Rect::from_min_size(egui::pos2(lx(12.0), ly(16.0)), egui::vec2(203.0 * ps, 112.0 * ps));
+    let hero = egui::Rect::from_min_size(egui::pos2(lx(12.0), ly(22.0)), egui::vec2(203.0 * ps, 102.0 * ps));
     let hero_tex = poster.hero_image.as_deref().and_then(|u| ui_art.data_tex(ctx, u));
     if let Some(tex) = hero_tex {
         draw_cover(&inter, &tex, hero);
@@ -617,13 +617,13 @@ pub fn show_poster(ctx: &egui::Context, poster: &PhotoPoster, ui_art: &mut Photo
         }
     }
     if let Some(ghost) = ui_art.badge_tex(ctx, "ghost") {
-        let r = egui::Rect::from_min_size(egui::pos2(lx(12.0), ly(16.0)), egui::vec2(50.0 * ps, 45.0 * ps));
+        let r = egui::Rect::from_min_size(egui::pos2(lx(12.0), ly(22.0)), egui::vec2(50.0 * ps, 45.0 * ps));
         inter.image(ghost.id(), r, full_uv, Color32::WHITE);
     }
     let slots = poster.rules.slots.clamp(2, 8);
     let full = poster.racers.len() >= slots as usize;
     if let Some(tag) = ui_art.badge_tex(ctx, if full { "full" } else { "open" }) {
-        let r = egui::Rect::from_min_size(egui::pos2(lx(139.0), ly(15.0)), egui::vec2(76.0 * ps, 22.0 * ps));
+        let r = egui::Rect::from_min_size(egui::pos2(lx(139.0), ly(21.0)), egui::vec2(76.0 * ps, 22.0 * ps));
         inter.image(tag.id(), r, full_uv, Color32::WHITE);
     }
 
@@ -636,43 +636,50 @@ pub fn show_poster(ctx: &egui::Context, poster: &PhotoPoster, ui_art: &mut Photo
     };
     let title_color = if poster.title.trim().is_empty() && poster.placeholder_title { Color32::from_rgb(150, 132, 106) } else { ink };
     let tpx = fit_poster_size(&inter, &title, 204.0 * ps, fs(15.0), fs(7.0));
-    inter.text(egui::pos2(lx(114.0), ly(131.0)), Align2::CENTER_TOP, &title, poster_font(tpx), title_color);
+    inter.text(egui::pos2(lx(114.0), ly(126.0)), Align2::CENTER_TOP, &title, poster_font(tpx), title_color);
     let attempts_done = poster.attempts_done();
     let host_split = poster
         .racers
         .first()
-        .map_or_else(|| "NO TIME".into(), |r| omc_rules::mudroom::split_text(r.best_ms, poster.time_ms, attempts_done));
-    let prefix = format!("Presented by {} (", poster.host_name);
-    let suffix = ").";
-    let presenter = format!("{prefix}{host_split}{suffix}");
-    let ppx = fit_poster_size(&inter, &presenter, 204.0 * ps, fs(8.0), fs(5.0));
-    let pfont = poster_font(ppx);
-    let wp = inter.layout_no_wrap(prefix.clone(), pfont.clone(), Color32::WHITE).size().x;
-    let ws = inter.layout_no_wrap(host_split.clone(), pfont.clone(), Color32::WHITE).size().x;
-    let wu = inter.layout_no_wrap(suffix.to_string(), pfont.clone(), Color32::WHITE).size().x;
-    let mut x = lx(114.0) - (wp + ws + wu) / 2.0;
-    inter.text(egui::pos2(x, ly(148.0)), Align2::LEFT_TOP, &prefix, pfont.clone(), ink);
-    x += wp;
-    inter.text(egui::pos2(x, ly(148.0)), Align2::LEFT_TOP, &host_split, pfont.clone(), dark_red);
-    x += ws;
-    inter.text(egui::pos2(x, ly(148.0)), Align2::LEFT_TOP, suffix, pfont, ink);
-    inter.line_segment([egui::pos2(lx(14.0), ly(160.0)), egui::pos2(lx(214.0), ly(160.0))], Stroke::new((1.0 * ps).max(1.0), rule));
+        .filter(|r| r.best_ms > 0 && poster.time_ms > 0)
+        .map(|r| omc_rules::mudroom::split_text(r.best_ms, poster.time_ms, attempts_done));
+    if let Some(host_split) = host_split {
+        let prefix = format!("Presented by {} (", poster.host_name);
+        let suffix = ").";
+        let presenter = format!("{prefix}{host_split}{suffix}");
+        let ppx = fit_poster_size(&inter, &presenter, 204.0 * ps, fs(8.0), fs(5.0));
+        let pfont = poster_font(ppx);
+        let wp = inter.layout_no_wrap(prefix.clone(), pfont.clone(), Color32::WHITE).size().x;
+        let ws = inter.layout_no_wrap(host_split.clone(), pfont.clone(), Color32::WHITE).size().x;
+        let wu = inter.layout_no_wrap(suffix.to_string(), pfont.clone(), Color32::WHITE).size().x;
+        let mut x = lx(114.0) - (wp + ws + wu) / 2.0;
+        inter.text(egui::pos2(x, ly(143.0)), Align2::LEFT_TOP, &prefix, pfont.clone(), ink);
+        x += wp;
+        inter.text(egui::pos2(x, ly(143.0)), Align2::LEFT_TOP, &host_split, pfont.clone(), dark_red);
+        x += ws;
+        inter.text(egui::pos2(x, ly(143.0)), Align2::LEFT_TOP, suffix, pfont, ink);
+    } else {
+        let presenter = format!("Presented by {}.", poster.host_name);
+        let ppx = fit_poster_size(&inter, &presenter, 204.0 * ps, fs(8.0), fs(5.0));
+        inter.text(egui::pos2(lx(114.0), ly(143.0)), Align2::CENTER_TOP, &presenter, poster_font(ppx), ink);
+    }
+    inter.line_segment([egui::pos2(lx(14.0), ly(155.0)), egui::pos2(lx(214.0), ly(155.0))], Stroke::new((1.0 * ps).max(1.0), rule));
     inter.text(
-        egui::pos2(lx(16.0), ly(164.0)),
+        egui::pos2(lx(16.0), ly(158.0)),
         Align2::LEFT_TOP,
         if attempts_done { "Best Time" } else { "Time to Beat" },
         poster_font(fs(8.0)),
         ink,
     );
     let time_text = if poster.time_ms > 0 { omc_rules::mudroom::fmt_time(poster.time_ms) } else { "—".into() };
-    inter.text(egui::pos2(lx(70.0), ly(162.0)), Align2::LEFT_TOP, &time_text, poster_font(fs(12.0)), if poster.time_ms > 0 { dark_red } else { muted });
+    inter.text(egui::pos2(lx(70.0), ly(156.0)), Align2::LEFT_TOP, &time_text, poster_font(fs(12.0)), if poster.time_ms > 0 { dark_red } else { muted });
     let track = poster.rules.track.to_uppercase();
     let trpx = fit_poster_size(&inter, &track, 86.0 * ps, fs(8.0), fs(6.0));
-    inter.text(egui::pos2(lx(214.0), ly(164.0)), Align2::RIGHT_TOP, &track, poster_font(trpx), ink);
+    inter.text(egui::pos2(lx(214.0), ly(158.0)), Align2::RIGHT_TOP, &track, poster_font(trpx), ink);
     let settings = poster.rules.settings_line();
     let sepx = fit_poster_size(&inter, &settings, 200.0 * ps, fs(7.0), fs(5.0));
-    inter.text(egui::pos2(lx(114.0), ly(178.0)), Align2::CENTER_TOP, &settings, poster_font(sepx), ink);
-    inter.line_segment([egui::pos2(lx(14.0), ly(190.0)), egui::pos2(lx(214.0), ly(190.0))], Stroke::new((1.0 * ps).max(1.0), rule));
+    inter.text(egui::pos2(lx(114.0), ly(171.0)), Align2::CENTER_TOP, &settings, poster_font(sepx), ink);
+    inter.line_segment([egui::pos2(lx(14.0), ly(184.0)), egui::pos2(lx(214.0), ly(184.0))], Stroke::new((1.0 * ps).max(1.0), rule));
 
     // Picture-tile lineup: one row of 3 larger tiles, then a row of 4 smaller ones; no "THE LINEUP" heading.
     let cells = omc_rules::mudroom::lineup_cells(slots);

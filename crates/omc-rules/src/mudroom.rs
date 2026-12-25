@@ -18,12 +18,12 @@ pub const CAMS: [&str; 3] = ["RIGHT", "BIG FRONT", "RACE CAM"];
 /// The poster sheet's stage size (the flyer's own coordinates).
 pub const POSTER_W: f32 = 228.0;
 pub const POSTER_H: f32 = 310.0;
-/// The big poster page: the sheet fills the height of the 640 x 480 stage on the right (`291..632`, `8..472`), with
-/// its controls on the left between the boots, header and poster. The renderer's parity reference uses these same
-/// coordinates so the poster does not move.
-pub const BIG_POSTER_X: f32 = 291.0;
-pub const BIG_POSTER_Y: f32 = 8.0;
-pub const BIG_POSTER_SCALE: f32 = 464.0 / 310.0;
+/// The big poster page: the sheet sits on the right (`280..562`, `48..431`), clear of the header logo, the top-right
+/// window controls and the bottom watermark, with its controls on the left between the boots, header and poster. The
+/// renderer's parity reference uses these same coordinates so the poster does not move.
+pub const BIG_POSTER_X: f32 = 280.0;
+pub const BIG_POSTER_Y: f32 = 48.0;
+pub const BIG_POSTER_SCALE: f32 = 282.0 / POSTER_W;
 pub const GHOSTS: [&str; 2] = ["soft", "hard"];
 pub const SLOT_OPTS: [u8; 7] = [2, 3, 4, 5, 6, 7, 8];
 pub const LAP_OPTS: u8 = 99;
@@ -330,9 +330,9 @@ pub fn fmt_time(ms: u32) -> String {
 /// Each cell is `[x, y, w, h]`; cells fill rows greedily and partial last rows are centred. `slots` counts the
 /// presenter too, so the grid has `slots - 1` racer pictures.
 pub const LINEUP_X: f32 = 12.0;
-pub const LINEUP_Y: f32 = 196.0;
+pub const LINEUP_Y: f32 = 186.0;
 pub const LINEUP_W: f32 = 203.0;
-pub const LINEUP_H: f32 = 106.0;
+pub const LINEUP_H: f32 = 100.0;
 pub const LINEUP_GAP: f32 = 4.0;
 
 /// The lineup picture cells for an event with `slots` (2..=8) trucks, in sheet coordinates: after the big hero
@@ -686,16 +686,16 @@ impl MudroomDraft {
         self.attempts < 0 || (self.runs as i32) < self.attempts
     }
 
-    /// `SET A TIME` / `RACE AGAIN` label: the next attempt number of the limit (`Unlimited` when unlimited).
+    /// `GO RACE` / `GO AGAIN` label: the next attempt number of the limit (`Unlimited` when unlimited).
     pub fn race_again_label(&self) -> String {
         if !self.can_run() {
             "OUT OF ATTEMPTS".into()
         } else if self.time_ms.is_none() {
-            if self.attempts < 0 { "SET A TIME".into() } else { format!("SET A TIME · ATTEMPT {} OF {}", self.runs + 1, self.attempts) }
+            if self.attempts < 0 { "GO RACE".into() } else { format!("GO RACE · ATTEMPT {} OF {}", self.runs + 1, self.attempts) }
         } else if self.attempts < 0 {
-            "RACE AGAIN".into()
+            "GO AGAIN".into()
         } else {
-            format!("RACE AGAIN · ATTEMPT {} OF {}", self.runs + 1, self.attempts)
+            format!("GO AGAIN · ATTEMPT {} OF {}", self.runs + 1, self.attempts)
         }
     }
 
@@ -1531,14 +1531,14 @@ mod tests {
         let toast = data.finish_draft_run(101_200, 2);
         assert_eq!(toast, "TIME SET · 01:41.20");
         assert_eq!(data.draft.runs, 1);
-        assert_eq!(data.draft.race_again_label(), "RACE AGAIN · ATTEMPT 2 OF 2");
+        assert_eq!(data.draft.race_again_label(), "GO AGAIN · ATTEMPT 2 OF 2");
         assert_eq!(data.draft.banner_tag(), "TIME SET!");
         data.finish_draft_run(100_550, 1);
         assert!(!data.draft.can_run());
         assert_eq!(data.draft.race_again_label(), "OUT OF ATTEMPTS");
         data.draft.attempts = -1;
         assert!(data.draft.can_run());
-        assert_eq!(data.draft.race_again_label(), "RACE AGAIN");
+        assert_eq!(data.draft.race_again_label(), "GO AGAIN");
         data.finish_draft_run(99_900, 0);
         data.draft.pos = 0.86;
         data.draft.cam = 1;

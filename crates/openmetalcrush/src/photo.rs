@@ -30,15 +30,22 @@ pub struct PhotoCapture {
     pub finish_session: Option<f64>,
 }
 
-/// The four screenshot moments (seconds on the playback timeline) for a film of `duration` seconds whose first
-/// frame is at `replay_start` on the session clock. With the race window known, they spread from green to finish;
+/// `count` screenshot moments (seconds on the playback timeline) for a film of `duration` seconds whose first frame
+/// is at `replay_start` on the session clock. With the race window known, they spread from green to finish;
 /// otherwise they keep the film's fractions.
-pub fn capture_times(duration: f64, replay_start: f64, start_session: Option<f64>, finish_session: Option<f64>) -> [f64; 4] {
-    const FRACTIONS: [f64; 4] = [0.42, 0.58, 0.72, 0.86];
+pub fn capture_times(duration: f64, replay_start: f64, start_session: Option<f64>, finish_session: Option<f64>, count: usize) -> Vec<f64> {
+    let count = count.max(1);
     let duration = duration.max(0.0);
     let lo = start_session.map_or(0.0, |s| (s - replay_start).clamp(0.0, duration));
     let hi = finish_session.map_or(duration, |s| (s - replay_start).clamp(lo, duration));
-    FRACTIONS.map(|f| if hi > lo { lo + (hi - lo) * f } else { lo })
+    let fractions: Vec<f64> = if count == 4 {
+        vec![0.42, 0.58, 0.72, 0.86]
+    } else if count == 1 {
+        vec![0.62]
+    } else {
+        (0..count).map(|i| 0.22 + 0.72 * i as f64 / (count - 1) as f64).collect()
+    };
+    fractions.into_iter().map(|f| if hi > lo { lo + (hi - lo) * f } else { lo }).collect()
 }
 
 /// The centered 4:3 crop rectangle of a `w` x `h` camera view: the whole view's height (or width, when narrower than
@@ -201,17 +208,23 @@ mod tests {
     #[test]
     fn screenshot_moments_stay_between_start_and_finish() {
         // Film starts at session 0.5 s; green at 3.0 s; player finishes 20 s later (session 23.0).
-        let times = capture_times(90.0, 0.5, Some(3.0), Some(23.0));
+        let times = capture_times(90.0, 0.5, Some(3.0), Some(23.0), 4);
+        assert_eq!(times.len(), 4);
         assert_eq!(times[0], 2.5 + 0.42 * 20.0);
         assert_eq!(times[3], 2.5 + 0.86 * 20.0);
         assert!(times.iter().all(|&t| t >= 2.5 && t <= 22.5 && t < 90.0), "{times:?}");
         assert!(times.windows(2).all(|w| w[0] < w[1]), "{times:?}");
+        // A locked competitor gets 12 moments of the one presenter camera, all inside the race window too.
+        let twelve = capture_times(90.0, 0.5, Some(3.0), Some(23.0), 12);
+        assert_eq!(twelve.len(), 12);
+        assert!(twelve.iter().all(|&t| t >= 2.5 && t <= 22.5), "{twelve:?}");
+        assert!(twelve.windows(2).all(|w| w[0] < w[1]), "{twelve:?}");
         // Unknown race window keeps the film fractions (dev --replay capture).
-        let raw = capture_times(90.0, 0.5, None, None);
+        let raw = capture_times(90.0, 0.5, None, None, 4);
         assert_eq!(raw[0], 90.0 * 0.42);
         assert_eq!(raw[3], 90.0 * 0.86);
         // A missing finish still starts at green.
-        let open = capture_times(90.0, 0.0, Some(3.0), None);
+        let open = capture_times(90.0, 0.0, Some(3.0), None, 4);
         assert!(open.iter().all(|&t| t >= 3.0 && t <= 90.0), "{open:?}");
     }
 

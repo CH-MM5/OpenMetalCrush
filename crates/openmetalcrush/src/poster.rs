@@ -295,7 +295,7 @@ fn poster_canvas(event: &MudroomEvent) -> Canvas {
         c.border(6.0, 6.0, W as f32 - 12.0, H as f32 - 12.0, 2.0, [214, 198, 170, 255]);
     }
     // Hero picture.
-    let (hx, hy, hw, hh) = (24.0f32, 32.0f32, 406.0f32, 224.0f32);
+    let (hx, hy, hw, hh) = (24.0f32, 44.0f32, 406.0f32, 204.0f32);
     if let Some(img) = event.photo_image.as_deref().and_then(data_image) {
         c.cover(&img, hx, hy, hw, hh);
     } else {
@@ -303,38 +303,45 @@ fn poster_canvas(event: &MudroomEvent) -> Canvas {
     }
     c.border(hx, hy, hw, hh, 3.0, [24, 20, 18, 255]);
     if let Some(img) = badge("ghost") {
-        c.stretch(img, 24.0, 32.0, 100.0, 90.0);
+        c.stretch(img, 24.0, 44.0, 100.0, 90.0);
     }
     let full = event.racers.len() >= event.rules.slots as usize;
     if let Some(img) = badge(if full { "full" } else { "open" }) {
-        c.stretch(img, 278.0, 30.0, 152.0, 44.0);
+        c.stretch(img, 278.0, 42.0, 152.0, 44.0);
     }
     // Title, presenter, best time in red, track and settings.
     let title = event.title.trim().to_uppercase();
     let mut ts = 32.0f32;
     Canvas::fit(&mut ts, 16.0, 408.0, &title);
-    c.text(&title, 228.0, 253.0, ts, 1, INK);
+    c.text(&title, 228.0, 245.0, ts, 1, INK);
     let attempts_done = event.attempts_done();
     let best = event.best_ms();
-    let host_split = event.host().map_or_else(|| "NO TIME".into(), |r| split_text(r.best_ms, best, attempts_done));
-    let prefix = format!("Presented by {} (", event.host_name);
-    let suffix = ").";
-    let presenter = format!("{prefix}{host_split}{suffix}");
-    let mut ps = 16.0f32;
-    Canvas::fit(&mut ps, 11.0, 408.0, &presenter);
-    let total = Canvas::measure(&prefix, ps) + Canvas::measure(&host_split, ps) + Canvas::measure(suffix, ps);
-    let x = 228.0 - total / 2.0;
-    let w1 = c.text(&prefix, x, 290.0, ps, 0, INK);
-    let w2 = c.text(&host_split, x + w1, 290.0, ps, 0, DARK_RED);
-    c.text(suffix, x + w1 + w2, 290.0, ps, 0, INK);
-    c.fill(24.0, 310.0, 408.0, 1.0, RULE);
-    c.text(if attempts_done { "BEST TIME" } else { "TIME TO BEAT" }, 26.0, 317.0, 15.0, 0, INK);
+    let host_split = event.host().filter(|r| r.best_ms > 0 && best > 0).map(|r| split_text(r.best_ms, best, attempts_done));
+    if let Some(host_split) = host_split {
+        let prefix = format!("Presented by {} (", event.host_name);
+        let suffix = ").";
+        let presenter = format!("{prefix}{host_split}{suffix}");
+        let mut ps = 16.0f32;
+        Canvas::fit(&mut ps, 11.0, 408.0, &presenter);
+        let total = Canvas::measure(&prefix, ps) + Canvas::measure(&host_split, ps) + Canvas::measure(suffix, ps);
+        let x = 228.0 - total / 2.0;
+        let w1 = c.text(&prefix, x, 282.0, ps, 0, INK);
+        let w2 = c.text(&host_split, x + w1, 282.0, ps, 0, DARK_RED);
+        c.text(suffix, x + w1 + w2, 282.0, ps, 0, INK);
+    } else {
+        let presenter = format!("Presented by {}.", event.host_name);
+        let mut ps = 16.0f32;
+        Canvas::fit(&mut ps, 11.0, 408.0, &presenter);
+        c.text(&presenter, 228.0, 282.0, ps, 1, INK);
+    }
+    c.fill(24.0, 302.0, 408.0, 1.0, RULE);
+    c.text(if attempts_done { "BEST TIME" } else { "TIME TO BEAT" }, 26.0, 309.0, 15.0, 0, INK);
     let best_text = if best > 0 { fmt_time(best) } else { "—".into() };
-    c.text(&best_text, 166.0, 314.0, 21.0, 0, DARK_RED);
+    c.text(&best_text, 166.0, 306.0, 21.0, 0, DARK_RED);
     let track = event.rules.track.to_uppercase();
     let mut trs = 15.0f32;
     Canvas::fit(&mut trs, 10.0, 162.0, &track);
-    c.text(&track, 432.0, 317.0, trs, 2, INK);
+    c.text(&track, 432.0, 309.0, trs, 2, INK);
     let first = format!(
         "{} TRUCKS · {} {} · {}",
         event.rules.slots,
@@ -354,11 +361,11 @@ fn poster_canvas(event: &MudroomEvent) -> Canvas {
     );
     let mut f1 = 15.0f32;
     Canvas::fit(&mut f1, 10.0, 408.0, &first);
-    c.text(&first, 228.0, 336.0, f1, 1, INK);
+    c.text(&first, 228.0, 328.0, f1, 1, INK);
     let mut f2 = 13.0f32;
     Canvas::fit(&mut f2, 10.0, 408.0, &second);
-    c.text(&second, 228.0, 353.0, f2, 1, INK);
-    c.fill(24.0, 372.0, 408.0, 1.0, RULE);
+    c.text(&second, 228.0, 345.0, f2, 1, INK);
+    c.fill(24.0, 364.0, 408.0, 1.0, RULE);
     let slots = event.rules.slots.clamp(2, 8);
     let cells = lineup_cells(slots);
     for (i, cell) in cells.iter().enumerate() {

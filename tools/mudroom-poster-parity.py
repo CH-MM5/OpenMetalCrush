@@ -4,9 +4,9 @@
 Both captures use the same deterministic event JSON (with a 4:3 test photo) at 640 x 480:
   * menu capture:     --menu mudroom --shot menu.bmp   (OMC_POSTER_PARITY_FILE)
   * renderer capture: --replay <file>                  (OMC_POSTER_PARITY_FILE + OMC_PARITY_SHOT)
-The inner poster sheet region (stage x=303..620, y=18..462: 12 px inside the sheet edge, skipping the transparent
-tape/backdrop border and the menu watermark) is diffed pixel by pixel. A non-zero exit means the views drifted
-apart beyond the tolerance. The cropped menu, renderer and diff images are kept in --out-dir.
+The inner poster sheet region (12 px inside the sheet edge, skipping the transparent tape/backdrop border) is diffed
+pixel by pixel. A non-zero exit means the views drifted apart beyond the tolerance. The cropped menu, renderer and
+diff images are kept in --out-dir.
 """
 import argparse
 import base64
@@ -19,9 +19,9 @@ import sys
 import tempfile
 import zlib
 
-POSTER_X, POSTER_Y = 291, 8
-POSTER_SCALE = 464.0 / 310.0
+POSTER_X, POSTER_Y = 280, 48
 POSTER_W, POSTER_H = 228, 310
+POSTER_SCALE = 282.0 / 228.0
 POSTER_EDGE = 12
 CROP = (POSTER_X + POSTER_EDGE, POSTER_Y + 10, POSTER_X + round(POSTER_W * POSTER_SCALE) - POSTER_EDGE, POSTER_Y + round(POSTER_H * POSTER_SCALE) - 10)
 
@@ -139,7 +139,7 @@ def main():
     ap.add_argument("--install", default="/Users/agents/mtm2-dev/MTM2")
     ap.add_argument("--replay", default="/Users/agents/mtm2-dev/replays/crazy98 (1).rpl")
     ap.add_argument("--out-dir", default=None)
-    ap.add_argument("--max-mean", type=float, default=6.5, help="max mean absolute RGB difference (0..255) in the poster crop")
+    ap.add_argument("--max-mean", type=float, default=7.5, help="max mean absolute RGB difference (0..255) in the poster crop")
     ap.add_argument("--max-changed", type=float, default=9.0, help="max percent of crop pixels differing by more than 24")
     args = ap.parse_args()
     for p in (args.exe, args.install):

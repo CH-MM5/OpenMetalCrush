@@ -2479,8 +2479,8 @@ impl App {
         let size = run.renderer.size();
         let strings = self.shell.strings();
         let tr = |s: &str| strings.tr(s);
-        // The ghost trucks: recorded runs on the drawn session clock, else Time Attack's best lap. Their pose uses the
-        // trucks' drawn time, not the last tick's time, or they step at tick cadence.
+        // The ghost trucks: recorded runs (Hall of Fame or Mudroom events) on the drawn session clock, else Time Attack's
+        // best lap. Their pose uses the trucks' drawn time, not the last tick's time, or they step at tick cadence.
         let ghost_time = omc_rules::draw_time::drawn_time(frame.time, alpha, STEP);
         let human_driver = self.names.first().map(String::as_str).unwrap_or("");
         let mut ghost_list: Vec<(usize, omc_rules::extensions::time_attack::GhostFrame)> = Vec::new();
@@ -3743,14 +3743,18 @@ impl App {
         self.photo_choices.clear();
         let cam = capture.cam.min(2);
         let cams: Vec<u8> = if capture.locked { vec![cam] } else { vec![0, 1, 2] };
-        let times = crate::photo::capture_times(dur, first, capture.start_session, capture.finish_session);
+        // 12 choices for every player: 4 moments across the 3 cameras for the presenter, or 12 moments of the
+        // presenter's single camera for a locked competitor.
+        let moments = if capture.locked { 12 } else { 4 };
+        let times = crate::photo::capture_times(dur, first, capture.start_session, capture.finish_session, moments);
         for t in times {
             for &c in &cams {
                 self.photo_jobs.push((c, t));
             }
         }
         self.photo_default_cam = cam;
-        self.photo_default_index = 2 * cams.len() + cams.iter().position(|c| *c == cam).unwrap_or(0);
+        let default_moment = if moments == 4 { 2 } else { 8 };
+        self.photo_default_index = default_moment * cams.len() + cams.iter().position(|c| *c == cam).unwrap_or(0);
         self.audio.end();
     }
 
