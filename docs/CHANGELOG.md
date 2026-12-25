@@ -295,7 +295,8 @@
   photo chooser when open, otherwise returns to the wall (Share sits at the top of the left column on the event and
   posted pages). The primary action sits at the standard lower-right GO spot
   (`508..626`, `408..452`) as a **custom steel key**: just `GO`, or disabled `OUT OF ATTEMPTS` (every page, including
-  the event page; a small `Attempt n of m` sits under the event page's key). Classic menus use the bundled high-resolution rectangular blank `GCLASBTN` (not the stock oval GO sheet or
+  the event page; a small `Attempt n of m` sits under the event page's key, or `EVENT FULL` under its disabled `GO`
+  when the player cannot join a full event). Classic menus use the bundled high-resolution rectangular blank `GCLASBTN` (not the stock oval GO sheet or
   the flat yellow primary button) and the modern skin draws a steel fallback key. The photo chooser offers 12
   pre-generated shots to every player (4 moments across 3 cameras for the presenter; 12 moments of the presenter's
   camera for a locked competitor) in a 2-column column beside the poster (never over it) while the hero photo and

@@ -980,7 +980,9 @@ impl Mudroom {
                 text_center(ui, FontKind::ArialPx(8, true), GO_RECT[0] + GO_RECT[2] / 2.0, GO_RECT[1] + GO_RECT[3] + 3.0, &attempt, [214, 208, 196, 255]);
             }
         } else if !ev.is_mine(&pid) {
-            draw_wrapped(ui, FontKind::ArialPx(10, true), info_x, info_y, pw - 8.0, "EVENT FULL", [244, 112, 78, 255], 12.0);
+            // A full event keeps the standard GO key in its disabled state; EVENT FULL sits under it.
+            let _ = action_button(ui, ctx, "mudroom.race", GO_RECT, "GO", false, "GOOFF");
+            text_center(ui, FontKind::ArialPx(8, true), GO_RECT[0] + GO_RECT[2] / 2.0, GO_RECT[1] + GO_RECT[3] + 3.0, "EVENT FULL", [244, 112, 78, 255]);
         }
         if ui.button("mudroom.share", SHARE_RECT, "↗ SHARE", ButtonStyle::Normal, true) {
             self.share(ctx, &ev.slug);
@@ -2000,6 +2002,23 @@ mod tests {
         // Back under the boots returns to the wall.
         let _ = h.frame(&mut s, &net, Some([66.0, 452.0]), "", vec![]);
         assert_eq!(h.data.mudroom.open, MudroomOpen::Wall);
+    }
+
+    #[test]
+    fn a_full_event_shows_a_disabled_go_with_event_full_under_it() {
+        let mut h = Harness::new();
+        let net = NetView::default();
+        let (mut s, _) = h.with(&net, |ctx| {
+            ctx.data.mudroom.open = MudroomOpen::Detail { id: "heights".into() };
+            Mudroom::new(ctx)
+        });
+        // A stranger (not in the full lineup, not the host) sees the full event state.
+        h.data.mudroom.player_id = "stranger".into();
+        let _ = h.frame(&mut s, &net, None, "", vec![]);
+        assert!(h.texts.iter().any(|t| t == "GO"), "the standard GO key is drawn disabled: {:?}", h.texts);
+        assert!(h.texts.iter().any(|t| t == "EVENT FULL"), "EVENT FULL sits under the key: {:?}", h.texts);
+        let (_, actions) = h.frame(&mut s, &net, Some([567.0, 430.0]), "", vec![]);
+        assert!(!actions.iter().any(|a| matches!(a, MenuAction::StartRace(_))), "the disabled GO starts nothing");
     }
 
     #[test]
