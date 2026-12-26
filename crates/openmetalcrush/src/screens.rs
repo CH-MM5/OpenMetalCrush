@@ -1247,8 +1247,10 @@ impl Game {
                     mud.online = Some(true);
                     data.dirty.mudroom = true;
                 }
-                MudroomDone::Cancelled { event_id } => {
-                    let _ = event_id;
+                MudroomDone::Cancelled { event } => {
+                    mud.put_event(event);
+                    mud.online = Some(true);
+                    mud.toast = Some("Event cancelled.".into());
                     data.dirty.mudroom = true;
                 }
                 MudroomDone::Failed { what, message } => {

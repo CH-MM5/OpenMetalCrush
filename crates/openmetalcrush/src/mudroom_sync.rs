@@ -27,7 +27,7 @@ pub enum MudroomDone {
     Wall(Vec<MudroomEvent>),
     Posted { temp_id: String, event: MudroomEvent },
     Attempt { event: MudroomEvent },
-    Cancelled { event_id: String },
+    Cancelled { event: MudroomEvent },
     Failed { what: &'static str, message: String },
 }
 
@@ -147,7 +147,10 @@ fn run_job(agent: &ureq::Agent, job: MudroomJob) -> MudroomDone {
             let headers = [("x-mudroom-player", player), ("x-mudroom-token", token)];
             let encoded: String = url::form_urlencoded::byte_serialize(event_id.as_bytes()).collect();
             match call_json(agent, "DELETE", &format!("{base}/api/mudroom/events/{encoded}"), None, &headers) {
-                Ok(_) => MudroomDone::Cancelled { event_id },
+                Ok(v) => match event_of(&v) {
+                    Ok(event) => MudroomDone::Cancelled { event },
+                    Err(message) => MudroomDone::Failed { what: "cancel", message },
+                },
                 Err(message) => MudroomDone::Failed { what: "cancel", message },
             }
         }
@@ -220,6 +223,7 @@ mod tests {
     }
 
     const EVENT: &str = r#"{"event":{"id":"e1","slug":"s","title":"POSTED","hostId":"me","hostName":"Sam","rules":{"slots":4,"attempts":1,"laps":1,"track":"THE EXCAVATION","ghost":"soft","condition":"CLEAR"},"photo":{"pos":0.6,"cam":0,"condition":"CLEAR"},"racers":[{"id":"me","name":"Sam","bestMs":99000,"wheelsLost":0,"shot":{"pos":0.6,"cam":0,"condition":"CLEAR"},"attempts":1,"attemptLog":[{"timeMs":99000,"wheelsLost":0,"abandoned":false,"atMs":1}],"mine":false}],"createdMs":1}}"#;
+    const CANCELLED: &str = r#"{"ok":true,"event":{"id":"e1","slug":"s","title":"POSTED","hostId":"me","hostName":"Sam","rules":{"slots":4,"attempts":1,"laps":1,"track":"THE EXCAVATION","ghost":"soft","condition":"CLEAR"},"photo":{"pos":0.6,"cam":0,"condition":"CLEAR"},"racers":[{"id":"me","name":"Sam","bestMs":99000,"wheelsLost":0,"shot":{"pos":0.6,"cam":0,"condition":"CLEAR"},"attempts":1,"attemptLog":[{"timeMs":99000,"wheelsLost":0,"abandoned":false,"atMs":1}],"mine":false}],"createdMs":1,"cancelled":true}}"#;
 
     #[test]
     fn a_post_job_sends_the_poster_and_returns_the_posted_event() {
@@ -256,5 +260,35 @@ mod tests {
         assert!(request.starts_with("POST /api/mudroom/events HTTP/1.1"), "{request}");
         assert!(request.to_ascii_lowercase().contains("x-mudroom-token: tok"), "{request}");
         assert!(request.contains("\"posterImage\":\"data:image/png;base64,iVBORw0KGgo=\""), "{request}");
+    }
+
+    #[test]
+    fn a_cancel_job_deletes_nothing_and_returns_the_event_marked_cancelled() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let (tx, rx) = std::sync::mpsc::channel();
+        serve_one(listener, CANCELLED, tx);
+        let sync = MudroomSync::start();
+        sync.send(MudroomJob::Cancel {
+            base: format!("http://127.0.0.1:{port}"), player: "me".into(), token: "tok".into(), event_id: "e1".into(),
+        });
+        let mut done = None;
+        for _ in 0..200 {
+            if let Some(d) = sync.try_recv() {
+                done = Some(d);
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(25));
+        }
+        let request = rx.recv_timeout(std::time::Duration::from_secs(2)).expect("server got the cancel");
+        match done.expect("cancel answer") {
+            MudroomDone::Cancelled { event } => {
+                assert_eq!(event.id, "e1");
+                assert!(event.cancelled);
+            }
+            other => panic!("unexpected {other:?}"),
+        }
+        assert!(request.starts_with("DELETE /api/mudroom/events/e1 HTTP/1.1"), "{request}");
+        assert!(request.to_ascii_lowercase().contains("x-mudroom-token: tok"), "{request}");
     }
 }

@@ -255,6 +255,9 @@ pub struct MudroomEvent {
     /// Not synced to the server yet (the server's answer replaces it).
     #[serde(default)]
     pub local: bool,
+    /// The host cancelled the event: the server keeps the record marked cancelled and refuses new attempts.
+    #[serde(default)]
+    pub cancelled: bool,
     /// The presenter's poster photo, chosen from their race replay (a PNG data URL).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub photo_image: Option<String>,
@@ -504,6 +507,7 @@ pub fn fixtures(player_name: &str, player_id: &str) -> Vec<MudroomEvent> {
         created_ms,
         updated_ms: created_ms,
         local: false,
+        cancelled: false,
         photo_image: None,
         poster_image: None,
         ghost_replay: None,
@@ -1121,6 +1125,7 @@ impl MudroomData {
                     created_ms: old.created_ms,
                     updated_ms: now_ms.max(old.created_ms),
                     local: true,
+                    cancelled: old.cancelled,
                     photo_image: self.draft.photo_image.clone(),
                     poster_image: None,
                     ghost_replay: self.draft.ghost_replay.clone(),
@@ -1152,6 +1157,7 @@ impl MudroomData {
             created_ms: now_ms,
             updated_ms: now_ms,
             local: true,
+            cancelled: false,
             photo_image: self.draft.photo_image.clone(),
             poster_image: None,
             ghost_replay: self.draft.ghost_replay.clone(),
@@ -2220,5 +2226,19 @@ mod tests {
         assert!(data.event("scrapyard").is_none());
         assert!(!data.known.iter().any(|k| k == "scrapyard" || k == "scrapyard-showdown"));
         assert_eq!(data.open, MudroomOpen::Wall);
+    }
+
+    #[test]
+    fn a_cancelled_server_event_keeps_its_mark_on_the_wall() {
+        let mut data = MudroomData::default();
+        data.player_id = "me".into();
+        data.ensure_seeded("Sam");
+        data.remember_event("scrapyard", "scrapyard-showdown");
+        let mut events = data.events.clone();
+        events[0].cancelled = true;
+        data.merge_wall(events);
+        let ev = data.event("scrapyard").unwrap();
+        assert!(ev.cancelled);
+        assert!(ev.host().is_some());
     }
 }

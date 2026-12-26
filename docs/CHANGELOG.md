@@ -245,9 +245,12 @@
   Multiplayer has a **Default server** field under Mudroom Events for the server used for posting events and the
   wall; it starts at the local `http://127.0.0.1:47653` (`mudroomd`), empty falls back to that default, and event
   links still open the server named in the link. On an event's page
-  the presenter gets **Cancel Event** (removes it locally and sends the host-authenticated `DELETE` to the server),
-  while a server event presented by someone else gets **Discard Poster** (removes it only from this client's wall and
-  known list). `--mudroom <event URL or slug>` opens an event directly. The server's event page has an **Open in OpenMetalCrush**
+  the presenter gets **Cancel Event** and another presenter's server event gets **Discard Poster**: both are small
+  keys in the upper-right corner (away from Share/GO) and both ask for confirmation first. Cancelling a synced event
+  sends the host-authenticated `DELETE` to the server, which marks it `cancelled` (keeping its record and page marked
+  CANCELLED and refusing new attempts); the poster stays on the wall with a CANCELLED stamp and a disabled GO. An
+  unsynced own event is removed locally; discarding a server poster removes it only from this client's wall and known
+  list. `--mudroom <event URL or slug>` opens an event directly. The server's event page has an **Open in OpenMetalCrush**
   button that calls OMC's loopback handoff listener at `http://127.0.0.1:47654/open?event=<event URL>` (port 47654,
   distinct from the Mudroom server's 47653), so it works on every platform without URL-scheme registration while OMC
   is running; the old `openmetalcrush://mudroom?event=...` link is still handled on macOS as an Apple Event

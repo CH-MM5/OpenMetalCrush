@@ -6,7 +6,7 @@
 
 use super::Screen;
 use crate::bitmap::context::{GhostRaceParams, GhostRaceRun, MenuAction, MenuContext, RaceRequest};
-use crate::bitmap::menus::Nav;
+use crate::bitmap::menus::{modal_box, Nav};
 use crate::bitmap::nav::{Dir, Rect};
 use crate::bitmap::stage::{frame, Bar, BarAction, FrameSpec};
 use crate::bitmap::ui::{Align, ButtonStyle, FontKind, Key, Skin, Ui, PRESS_SOUND};
@@ -44,8 +44,9 @@ const GO_RECT: Rect = [508.0, 410.0, 115.0, 40.0];
 const BACK_RECT: Rect = [9.0, 410.0, 115.0, 40.0];
 /// Share sits just above GO on the event page (and at the bottom-right action spot on the posted page).
 const SHARE_RECT: Rect = [508.0, 342.0, 115.0, 40.0];
-/// Above Share: Cancel Event for the presenter's own poster, or Discard Poster for a server event.
-const EVENT_ACTION_RECT: Rect = [508.0, 294.0, 115.0, 40.0];
+/// Small upper-right action key (far from Share/GO): Cancel Event for the presenter's own poster, or Discard
+/// Poster for a server event.
+const EVENT_ACTION_RECT: Rect = [520.0, 68.0, 112.0, 26.0];
 
 #[derive(Debug, Clone, PartialEq)]
 enum View {
@@ -55,15 +56,24 @@ enum View {
     Posted(String),
 }
 
+/// An event-page action waiting for confirmation: cancelling the presenter's own event, or discarding a server
+/// poster from this client only.
+#[derive(Debug, Clone, PartialEq)]
+enum EventAction {
+    Cancel { id: String, synced: bool },
+    Discard { id: String },
+}
+
 pub struct Mudroom {
     view: View,
     wall_scroll: f32,
     toast: Option<(String, f64)>,
+    confirm: Option<EventAction>,
 }
 
 impl Default for Mudroom {
     fn default() -> Mudroom {
-        Mudroom { view: View::Wall, wall_scroll: 0.0, toast: None }
+        Mudroom { view: View::Wall, wall_scroll: 0.0, toast: None, confirm: None }
     }
 }
 
@@ -522,6 +532,8 @@ struct Sheet {
     time_ms: Option<u32>,
     /// The presenter's replay photo (data URL), shown instead of the drawn track picture when present.
     photo_image: Option<String>,
+    /// The host cancelled the event: draw the CANCELLED stamp over the poster.
+    cancelled: bool,
     /// Everyone in event order (host first).
     racers: Vec<SheetRacer>,
 }
@@ -536,6 +548,7 @@ impl Sheet {
             has_photo: true,
             time_ms: Some(e.best_ms()),
             photo_image: e.photo_image.clone(),
+            cancelled: e.cancelled,
             racers: e
                 .racers
                 .iter()
@@ -702,6 +715,13 @@ fn draw_sheet(ui: &mut Ui, ctx: &mut MenuContext, s: &Sheet, ox: f32, oy: f32, s
         if racer.is_none() {
             tile_border(ui, tile, [150, 132, 106, 255], (1.2 * scale).max(1.0));
         }
+    }
+    if s.cancelled {
+        let band = [lx(18.0), ly(68.0), 192.0 * scale, 30.0 * scale];
+        let pad = 2.0 * scale;
+        ui.fill([band[0] - pad, band[1] - pad, band[2] + pad * 2.0, band[3] + pad * 2.0], [246, 228, 200, 255]);
+        ui.fill(band, [154, 28, 20, 248]);
+        ui.text_in(FontKind::ArialPx(fp(19.0), true), band, "CANCELLED", [255, 246, 232, 255], Align::Centre);
     }
     rect
 }
@@ -1024,7 +1044,10 @@ impl Mudroom {
         let me = ev.racer(&pid);
         let joined = me.is_some();
         let can_race = joined || !ev.full();
-        if can_race {
+        if ev.cancelled {
+            // Cancelled by its host: the poster stays on the wall marked CANCELLED, but no one can race it.
+            let _ = action_button(ui, ctx, "mudroom.race", GO_RECT, "CANCELLED", false, "GOOFF");
+        } else if can_race {
             let attempts = me.map_or(0, |r| r.attempts);
             let limit = ev.rules.attempts;
             let left = limit < 0 || (attempts as i32) < limit;
@@ -1043,18 +1066,16 @@ impl Mudroom {
         }
         self.share_button(ui, ctx, "mudroom.share", SHARE_RECT, Some(&ev.slug), !ev.local);
         let mine = ev.host_id == pid;
-        if mine || !ev.local {
-            let (key, label) = if mine { ("mudroom.cancel", "Cancel Event") } else { ("mudroom.discard", "Discard Poster") };
+        let show_cancel = mine && !ev.cancelled;
+        let show_discard = !mine && !ev.local;
+        if show_cancel || show_discard {
+            let (key, label) = if show_cancel { ("mudroom.cancel", "Cancel Event") } else { ("mudroom.discard", "Discard Poster") };
             if silver_button(ui, ctx, key, EVENT_ACTION_RECT, label, true, "STARTOFF") {
-                let synced = !ev.local;
-                ctx.data.mudroom.forget_event(&ev.id);
-                if mine && synced {
-                    ctx.data.mudroom.request_cancel = Some(ev.id.clone());
-                }
-                ctx.data.dirty.mudroom = true;
-                self.toast(if mine { "Event cancelled." } else { "Poster discarded." }, ctx.now_ms);
-                self.set_view(ctx, View::Wall);
-                return Nav::Stay;
+                self.confirm = Some(if show_cancel {
+                    EventAction::Cancel { id: ev.id.clone(), synced: !ev.local }
+                } else {
+                    EventAction::Discard { id: ev.id.clone() }
+                });
             }
         }
         if let Some(m) = toast_msg {
@@ -1062,6 +1083,31 @@ impl Mudroom {
         }
         self.back_button(ui, ctx);
         Nav::Stay
+    }
+
+    /// Applies a confirmed event-page action. A synced cancel asks the server to mark the event cancelled (it stays
+    /// on the server and wall); a discard or an unsynced cancel removes only this client's copy.
+    fn confirm_event_action(&mut self, ctx: &mut MenuContext, action: EventAction) {
+        match action {
+            EventAction::Cancel { id, synced } => {
+                if synced {
+                    ctx.data.mudroom.request_cancel = Some(id);
+                    ctx.data.dirty.mudroom = true;
+                    self.toast("Cancelling event…", ctx.now_ms);
+                } else {
+                    ctx.data.mudroom.forget_event(&id);
+                    ctx.data.dirty.mudroom = true;
+                    self.toast("Event cancelled.", ctx.now_ms);
+                }
+                self.set_view(ctx, View::Wall);
+            }
+            EventAction::Discard { id } => {
+                ctx.data.mudroom.forget_event(&id);
+                ctx.data.dirty.mudroom = true;
+                self.toast("Poster discarded.", ctx.now_ms);
+                self.set_view(ctx, View::Wall);
+            }
+        }
     }
 
     /// Starts a Mudroom race on an event, or the draft's `GO`.
@@ -1241,6 +1287,7 @@ impl Mudroom {
             has_photo: draft.has_time(),
             time_ms: preview_best,
             photo_image: draft.photo_image.clone(),
+            cancelled: false,
             racers,
         };
         draw_sheet(ui, ctx, &preview, BIG_X, BIG_Y, BIG_SCALE, false, true);
@@ -1490,6 +1537,11 @@ impl Screen for Mudroom {
         if want != self.view {
             self.view = want;
         }
+        if let Some(t) = ctx.data.mudroom.toast.take() {
+            self.toast(t, ctx.now_ms);
+        }
+        let modal = self.confirm.is_some();
+        ui.blocked = modal;
         let nav = match self.view.clone() {
             View::Wall => self.wall(ui, ctx),
             View::Detail(id) => self.detail(ui, ctx, &id),
@@ -1500,10 +1552,29 @@ impl Screen for Mudroom {
             // (the screen owns its toast; the data field is left for the app's sync messages)
         }
         self.draw_toast(ui, ctx.now_ms);
+        ui.blocked = false;
+        if let Some(action) = self.confirm.clone() {
+            let message = match &action {
+                EventAction::Cancel { synced: true, .. } => "Cancel this event?\nIt stays on the server, marked cancelled.",
+                EventAction::Cancel { synced: false, .. } => "Cancel this event?\nIt is removed from your wall.",
+                EventAction::Discard { .. } => "Discard this poster?\nIt is removed from your wall only.",
+            };
+            match modal_box(ui, ctx.strings, &ctx.tr(message), &["Cancel", "OK"]) {
+                Some(1) => {
+                    self.confirm = None;
+                    self.confirm_event_action(ctx, action);
+                }
+                Some(_) => self.confirm = None,
+                None => {}
+            }
+        }
         nav
     }
 
     fn back(&mut self, ctx: &mut MenuContext) -> bool {
+        if self.confirm.take().is_some() {
+            return true;
+        }
         if self.view != View::Wall {
             let v = View::Wall;
             self.set_view(ctx, v);
@@ -2265,8 +2336,11 @@ mod tests {
     }
 
     #[test]
-    fn own_events_cancel_and_server_posters_discard() {
+    fn own_events_cancel_and_server_posters_discard_after_confirmation() {
         let net = NetView::default();
+        let action = [576.0, 81.0];
+        let modal_cancel = [361.0, 303.0];
+        let modal_ok = [459.0, 303.0];
         let mut h = Harness::new();
         let (mut s, _) = h.with(&net, |ctx| {
             let m = Mudroom::new(ctx);
@@ -2280,12 +2354,43 @@ mod tests {
         });
         let _ = h.frame(&mut s, &net, None, "", vec![]);
         assert!(h.texts.iter().any(|t| t == "Cancel Event"), "{:?}", h.texts);
-        let _ = h.frame(&mut s, &net, Some([565.0, 314.0]), "", vec![]);
+        // The small upper-right key asks first and changes nothing yet.
+        let _ = h.frame(&mut s, &net, Some(action), "", vec![]);
+        assert_eq!(h.data.mudroom.open, MudroomOpen::Detail { id: "scrapyard".into() });
+        assert!(h.data.mudroom.request_cancel.is_none());
+        assert!(h.data.mudroom.event("scrapyard").is_some());
+        // Cancel in the dialog backs out.
+        let _ = h.frame(&mut s, &net, Some(modal_cancel), "", vec![]);
+        assert_eq!(h.data.mudroom.open, MudroomOpen::Detail { id: "scrapyard".into() });
+        assert!(h.data.mudroom.request_cancel.is_none());
+        // Confirming asks the server to mark it cancelled, but keeps it on this client's wall and known list.
+        let _ = h.frame(&mut s, &net, Some(action), "", vec![]);
+        let _ = h.frame(&mut s, &net, Some(modal_ok), "", vec![]);
         assert_eq!(h.data.mudroom.open, MudroomOpen::Wall);
         assert_eq!(h.data.mudroom.request_cancel.as_deref(), Some("scrapyard"), "server-synced own event asks the server to cancel");
-        assert!(h.data.mudroom.events.iter().all(|e| e.id != "scrapyard"));
-        assert!(!h.data.mudroom.known.iter().any(|k| k == "scrapyard" || k == "scrapyard-showdown"));
+        assert!(h.data.mudroom.event("scrapyard").is_some(), "cancelling marks it, it does not delete it");
+        assert!(h.data.mudroom.known.iter().any(|k| k == "scrapyard" || k == "scrapyard-showdown"));
+        assert!(!h.data.mudroom.event("scrapyard").unwrap().cancelled, "the server's answer marks it cancelled");
 
+        // An unsynced own draft is cancelled locally after confirming.
+        let mut hl = Harness::new();
+        let (mut sl, _) = hl.with(&net, |ctx| {
+            let m = Mudroom::new(ctx);
+            let pid = ctx.data.mudroom.player_id.clone();
+            let ev = ctx.data.mudroom.events.first_mut().unwrap();
+            ev.host_id = pid;
+            ev.local = true;
+            let id = ev.id.clone();
+            ctx.data.mudroom.open = MudroomOpen::Detail { id };
+            m
+        });
+        let _ = hl.frame(&mut sl, &net, Some(action), "", vec![]);
+        let _ = hl.frame(&mut sl, &net, Some(modal_ok), "", vec![]);
+        assert_eq!(hl.data.mudroom.open, MudroomOpen::Wall);
+        assert!(hl.data.mudroom.event("scrapyard").is_none());
+        assert!(hl.data.mudroom.request_cancel.is_none());
+
+        // Discarding another presenter's server poster also confirms first, then removes only this client's copy.
         let mut h2 = Harness::new();
         let (mut s2, _) = h2.with(&net, |ctx| {
             let m = Mudroom::new(ctx);
@@ -2294,10 +2399,34 @@ mod tests {
         });
         let _ = h2.frame(&mut s2, &net, None, "", vec![]);
         assert!(h2.texts.iter().any(|t| t == "Discard Poster"), "{:?}", h2.texts);
-        let _ = h2.frame(&mut s2, &net, Some([565.0, 314.0]), "", vec![]);
+        let _ = h2.frame(&mut s2, &net, Some(action), "", vec![]);
+        assert_eq!(h2.data.mudroom.open, MudroomOpen::Detail { id: "heights".into() });
+        assert!(h2.data.mudroom.event("heights").is_some());
+        let _ = h2.frame(&mut s2, &net, Some(modal_ok), "", vec![]);
         assert_eq!(h2.data.mudroom.open, MudroomOpen::Wall);
         assert!(h2.data.mudroom.request_cancel.is_none(), "discarding a server poster does not delete it for everyone");
         assert!(h2.data.mudroom.events.iter().all(|e| e.id != "heights"));
+        assert!(!h2.data.mudroom.known.iter().any(|k| k == "heights" || k == "heights-havoc"));
+    }
+
+    #[test]
+    fn a_cancelled_event_keeps_its_poster_but_go_is_disabled() {
+        let mut h = Harness::new();
+        let net = NetView::default();
+        let (mut s, _) = h.with(&net, |ctx| {
+            let m = Mudroom::new(ctx);
+            ctx.data.mudroom.event_mut("heights").unwrap().cancelled = true;
+            ctx.data.mudroom.open = MudroomOpen::Detail { id: "heights".into() };
+            m
+        });
+        let _ = h.frame(&mut s, &net, None, "", vec![]);
+        assert!(h.texts.iter().any(|t| t == "CANCELLED"), "the disabled GO says the event is cancelled: {:?}", h.texts);
+        assert!(h.texts.iter().any(|t| t == "Discard Poster"), "a cancelled server poster can still be discarded locally");
+        assert!(!h.texts.iter().any(|t| t == "Cancel Event"), "an event already cancelled cannot be cancelled again");
+        let (_, actions) = h.frame(&mut s, &net, Some([565.0, 430.0]), "", vec![]);
+        assert!(!actions.iter().any(|a| matches!(a, MenuAction::StartRace(_))), "GO does not start a cancelled event");
+        assert_eq!(h.data.mudroom.open, MudroomOpen::Detail { id: "heights".into() });
+        assert!(h.data.mudroom.event("heights").is_some(), "the cancelled poster stays on the wall");
     }
 
     #[test]
