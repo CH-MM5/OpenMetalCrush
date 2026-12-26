@@ -1210,29 +1210,30 @@ impl Mudroom {
             text_center(ui, FontKind::ArialPx(8, true), GO_RECT[0] + GO_RECT[2] / 2.0, GO_RECT[1] + GO_RECT[3] + 3.0, "EVENT FULL", [244, 112, 78, 255]);
         }
         self.share_button(ui, ctx, "mudroom.share", SHARE_RECT, Some(&ev.slug), !ev.local);
-        let mine = ev.host_id == pid;
-        let show_cancel = mine && !ev.cancelled;
-        let show_discard = !mine && !ev.local;
-        if show_cancel || show_discard {
-            // The presenter's Cancel Event keeps the silver key; Discard Poster is a plain rectangular button.
-            let pressed = if show_cancel {
-                silver_button(ui, ctx, "mudroom.cancel", EVENT_ACTION_RECT, "Cancel Event", true, "STARTOFF")
-            } else {
-                ui.button_sound("mudroom.discard", EVENT_ACTION_RECT, "Discard Poster", ButtonStyle::Normal, true, "STARTOFF")
-            };
-            if pressed {
-                self.confirm = Some(if show_cancel {
-                    EventAction::Cancel { id: ev.id.clone(), synced: !ev.local }
-                } else {
-                    EventAction::Discard { id: ev.id.clone() }
-                });
-            }
-        }
+        self.event_action_controls(ui, ctx, &ev, &pid);
         if let Some(m) = toast_msg {
             self.toast(m, ctx.now_ms);
         }
         self.back_button(ui, ctx);
         Nav::Stay
+    }
+
+    /// The event page's upper-right cancel/remove key: Cancel Event for the presenter's own uncancelled event,
+    /// otherwise Discard Poster, so every event (including local/cancelled ones) can be removed from this wall.
+    fn event_action_controls(&mut self, ui: &mut Ui, ctx: &mut MenuContext, ev: &MudroomEvent, pid: &str) {
+        let can_cancel = ev.host_id == pid && !ev.cancelled;
+        let pressed = if can_cancel {
+            silver_button(ui, ctx, "mudroom.cancel", EVENT_ACTION_RECT, "Cancel Event", true, "STARTOFF")
+        } else {
+            ui.button_sound("mudroom.discard", EVENT_ACTION_RECT, "Discard Poster", ButtonStyle::Normal, true, "STARTOFF")
+        };
+        if pressed {
+            self.confirm = Some(if can_cancel {
+                EventAction::Cancel { id: ev.id.clone(), synced: !ev.local }
+            } else {
+                EventAction::Discard { id: ev.id.clone() }
+            });
+        }
     }
 
     /// Applies a confirmed event-page action. A synced cancel asks the server to mark the event cancelled (it stays
@@ -1585,6 +1586,7 @@ impl Mudroom {
         ui.text_in(FontKind::ArialPx(9, true), flag, "MINE", INK, Align::Centre);
         // Controls only: Share at the usual bottom-right action spot and Back under the boots; the poster carries the event.
         self.share_button(ui, ctx, "mudroom.posted.share", GO_RECT, Some(&ev.slug), !ev.local);
+        self.event_action_controls(ui, ctx, &ev, &pid);
         self.back_button(ui, ctx);
         Nav::Stay
     }
@@ -2708,6 +2710,21 @@ mod tests {
         assert!(!actions.iter().any(|a| matches!(a, MenuAction::StartRace(_))), "GO does not start a cancelled event");
         assert_eq!(h.data.mudroom.open, MudroomOpen::Detail { id: "heights".into() });
         assert!(h.data.mudroom.event("heights").is_some(), "the cancelled poster stays on the wall");
+
+        // The presenter's own cancelled event has no Cancel Event key, but still gets Discard Poster to remove it.
+        let mut h2 = Harness::new();
+        let (mut s2, _) = h2.with(&net, |ctx| {
+            let m = Mudroom::new(ctx);
+            let pid = ctx.data.mudroom.player_id.clone();
+            let ev = ctx.data.mudroom.event_mut("heights").unwrap();
+            ev.host_id = pid;
+            ev.cancelled = true;
+            ctx.data.mudroom.open = MudroomOpen::Detail { id: "heights".into() };
+            m
+        });
+        let _ = h2.frame(&mut s2, &net, None, "", vec![]);
+        assert!(h2.texts.iter().any(|t| t == "Discard Poster"), "an own cancelled event can still be removed: {:?}", h2.texts);
+        assert!(!h2.texts.iter().any(|t| t == "Cancel Event"));
     }
 
     #[test]
