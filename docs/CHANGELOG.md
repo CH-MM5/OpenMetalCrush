@@ -257,7 +257,8 @@
   `{ ok: true }` with CORS headers so the event page can try to close its tab after handoff (the direct loopback
   reply page also tries to close itself). The old `openmetalcrush://mudroom?event=...` link is still handled on macOS
   as an Apple Event (`kAEGetURL`), at launch or while running. Share copies the event page URL with a fresh `?v=<milliseconds>`
-  cache-busting query so Discord does not reuse an old preview.
+  cache-busting query so Discord does not reuse an old preview, and its **Link copied** toast appears right above the
+  Share button instead of at the bottom centre of the screen.
 - **Poster photos from the race replay** (`photo.rs`, `replay_bar::PHOTO_CAMERAS`): after a Mudroom race finishes, the
   race replay is stepped silently through the replay (no race music or FPS overlay) and pre-generates a selection of
   full render-area screenshots at the old central 4:3 crop's detail (`640 x 360` for a 16:9 view, `480 x 360` for

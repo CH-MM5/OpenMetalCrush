@@ -82,6 +82,9 @@ pub struct Mudroom {
     view: View,
     wall_scroll: f32,
     toast: Option<(String, f64)>,
+    /// When set, the toast sits right above this button instead of at its usual bottom-centre spot (the Share
+    /// button's Link copied message).
+    toast_above: Option<Rect>,
     confirm: Option<EventAction>,
     /// Photo-chooser zoom (1.0 = fitted cover; wheel up on the poster photo or picker raises it to 4x).
     photo_zoom: f32,
@@ -89,7 +92,7 @@ pub struct Mudroom {
 
 impl Default for Mudroom {
     fn default() -> Mudroom {
-        Mudroom { view: View::Wall, wall_scroll: 0.0, toast: None, confirm: None, photo_zoom: 1.0 }
+        Mudroom { view: View::Wall, wall_scroll: 0.0, toast: None, toast_above: None, confirm: None, photo_zoom: 1.0 }
     }
 }
 
@@ -188,6 +191,13 @@ impl Mudroom {
 
     fn toast(&mut self, text: impl Into<String>, now: f64) {
         self.toast = Some((text.into(), now));
+        self.toast_above = None;
+    }
+
+    /// A toast anchored directly above a button (the Share key's copied-link notice).
+    fn toast_above(&mut self, text: impl Into<String>, now: f64, button: Rect) {
+        self.toast = Some((text.into(), now));
+        self.toast_above = Some(button);
     }
 
     fn draw_toast(&self, ui: &mut Ui, now: f64) {
@@ -197,7 +207,11 @@ impl Mudroom {
         }
         let font = FontKind::ArialPx(11, true);
         let w = (ui.text_width(font, text) + 24.0).min(600.0);
-        let r = [(640.0 - w) / 2.0, 446.0, w, 22.0];
+        let r = match self.toast_above {
+            // Right-aligned with Share (kept inside the screen), its bottom 4 px above the button's top edge.
+            Some(btn) => [(btn[0] + btn[2] - w).clamp(4.0, 636.0 - w), (btn[1] - 26.0).max(4.0), w, 22.0],
+            None => [(640.0 - w) / 2.0, 446.0, w, 22.0],
+        };
         ui.round_box(r, 5.0, 1.0, [10, 14, 18, 240], [10, 14, 18, 240], GOLD, None);
         ui.text_in(font, r, text, [255, 255, 255, 255], Align::Centre);
     }
@@ -252,7 +266,7 @@ impl Mudroom {
         let enabled = connected && slug.is_some() && synced;
         if silver_button(ui, ctx, key, rect, "Share", enabled, "STARTOFF") {
             if let Some(slug) = slug {
-                self.share(ctx, slug);
+                self.share(ctx, slug, rect);
             }
         }
         if !connected {
@@ -270,12 +284,12 @@ impl Mudroom {
         }
     }
 
-    fn share(&mut self, ctx: &mut MenuContext, slug: &str) {
+    fn share(&mut self, ctx: &mut MenuContext, slug: &str, button: Rect) {
         let base = server_base(&ctx.data.mudroom.server);
         // A fresh query value on every click keeps Discord and browser link previews from reusing a cached embed.
         let url = format!("{base}/e/{slug}?v={}", now_unix_ms());
         ctx.actions.push(MenuAction::CopyText(url));
-        self.toast("Link copied — paste it on the forum or in any chat.", ctx.now_ms);
+        self.toast_above("Link copied — paste it on the forum or in any chat.", ctx.now_ms, button);
     }
 }
 
@@ -2484,6 +2498,7 @@ mod tests {
             .expect("connected Share copies the event link");
         assert!(copied.starts_with("http://example.com/e/"), "{copied}");
         assert!(copied.contains("?v="), "Share appends a fresh cache-busting timestamp: {copied}");
+        assert_eq!(s2.toast_above, Some(SHARE_RECT), "the Link copied toast is anchored directly above Share");
     }
 
     #[test]
