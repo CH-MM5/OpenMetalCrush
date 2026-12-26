@@ -346,6 +346,8 @@ pub struct Game {
     preview: crate::menu_preview::MenuPreview,
     rng: u64,
     frames: u64,
+    /// Frames left to keep bringing the window to the foreground after a browser handoff link woke the app.
+    raise_window_frames: u8,
     /// The message table the screen on show was made with (`Shell::strings_generation`).
     strings_seen: u64,
     first: Route,
@@ -508,6 +510,7 @@ impl Game {
             preview: Default::default(),
             rng: seed,
             frames: 0,
+            raise_window_frames: 0,
             strings_seen: 0,
             first,
             mudroom_target,
@@ -839,8 +842,20 @@ impl Game {
         input
     }
 
-    /// Opens Mudroom event links handed to the running app by the OS (`openmetalcrush://...`), switching to the
-    /// Mudroom screen and making the event its target once the wall arrives.
+    /// Brings the game window to the foreground after a browser handoff link: restore it if minimized, then focus
+    /// and activate it. Called again for a few frames because deminiaturizing can take a moment on macOS.
+    fn bring_window_to_front(&mut self) {
+        if let Some(w) = &self.window {
+            w.set_minimized(false);
+            w.set_visible(true);
+            w.focus_window();
+            w.request_redraw();
+        }
+    }
+
+    /// Opens Mudroom event links handed to the running app by the OS (`openmetalcrush://...` or the browser's local
+    /// handoff), bringing the window forward, switching to the Mudroom screen and making the event its target once
+    /// the wall arrives.
     fn open_mudroom_links(&mut self) {
         if self.data.is_none() || self.menus.is_none() {
             return;
@@ -850,6 +865,8 @@ impl Game {
                 eprintln!("OMC_URL_DEBUG: opening link {link}");
             }
             let Some((server, slug)) = crate::cli::mudroom_link_of(&link) else { continue };
+            self.bring_window_to_front();
+            self.raise_window_frames = 6;
             self.mudroom_target = Some((server.clone(), slug.clone()));
             if let Some(d) = self.data.as_mut() {
                 d.mudroom.server = server;
@@ -872,6 +889,10 @@ impl Game {
     /// One frame of the menus, or of the loading board. In the headset both hang on a pane (`vr_pane`).
     fn menus_frame(&mut self, event_loop: &ActiveEventLoop) {
         self.open_mudroom_links();
+        if self.raise_window_frames > 0 {
+            self.raise_window_frames -= 1;
+            self.bring_window_to_front();
+        }
         // Automatic full screen: the first frame that actually shows the menus after a race returns to a window. A
         // race restarting straight into the loading board, or the next demo, stays full screen.
         if matches!(self.phase, Phase::Menus) {
@@ -3077,7 +3098,10 @@ mod apple_url {
 
     /// Port of OMC's local handoff listener (the Mudroom server uses 47653).
     pub const HANDOFF_PORT: u16 = 47654;
-    const REPLY_PAGE: &str = "<!doctype html><meta charset=\"utf-8\"><title>OpenMetalCrush</title><body style=\"background:#12261a;color:#f3efe2;font:18px system-ui;padding:32px\"><p>Opened in OpenMetalCrush. You can close this tab.</p></body>";
+    const REPLY_PAGE: &str = r#"<!doctype html><meta charset="utf-8"><title>OpenMetalCrush</title><body style="background:#12261a;color:#f3efe2;font:18px system-ui;padding:32px"><p id="note">Opened in OpenMetalCrush. Closing this tab…</p><script>window.close();setTimeout(function(){var n=document.getElementById("note");if(n)n.textContent="Opened in OpenMetalCrush. You can close this tab.";},200);</script></body>"#;
+    const BAD_PAGE: &str = r#"<!doctype html><meta charset="utf-8"><title>OpenMetalCrush</title><body style="background:#12261a;color:#f3efe2;font:18px system-ui;padding:32px"><p>OpenMetalCrush: missing or invalid event link.</p></body>"#;
+    const OK_JSON: &str = r#"{"ok":true,"opened":true,"message":"Opened in OpenMetalCrush."}"#;
+    const BAD_JSON: &str = r#"{"ok":false,"error":"missing or invalid event link"}"#;
 
     static URLS: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
@@ -3107,22 +3131,39 @@ mod apple_url {
         Some(event)
     }
 
+    /// The HTTP status, content type, body and accepted event for one handoff request. Browsers fetching from the
+    /// event page ask for JSON and get `{ ok: true }` once the link is queued; a directly opened tab gets a page that
+    /// tries to close itself after reporting success.
+    fn reply_for(request: &str) -> (&'static str, &'static str, String, Option<String>) {
+        if request.lines().next().is_some_and(|l| l.starts_with("OPTIONS ")) {
+            return ("204 No Content", "text/plain; charset=utf-8", String::new(), None);
+        }
+        let json = request
+            .lines()
+            .skip(1)
+            .filter_map(|l| l.split_once(':'))
+            .any(|(k, v)| k.trim().eq_ignore_ascii_case("accept") && v.to_ascii_lowercase().contains("application/json"));
+        let line = request.lines().next().unwrap_or("");
+        match open_target(line) {
+            Some(event) if json => ("200 OK", "application/json; charset=utf-8", OK_JSON.into(), Some(event)),
+            Some(event) => ("200 OK", "text/html; charset=utf-8", REPLY_PAGE.into(), Some(event)),
+            None if json => ("400 Bad Request", "application/json; charset=utf-8", BAD_JSON.into(), None),
+            None => ("400 Bad Request", "text/html; charset=utf-8", BAD_PAGE.into(), None),
+        }
+    }
+
     fn serve(mut stream: TcpStream) {
         let _ = stream.set_read_timeout(Some(Duration::from_millis(500)));
         let _ = stream.set_write_timeout(Some(Duration::from_millis(500)));
         let mut buf = [0u8; 8192];
         let n = stream.read(&mut buf).unwrap_or(0);
         let request = String::from_utf8_lossy(&buf[..n]);
-        let line = request.lines().next().unwrap_or("");
-        let (status, body, event) = match open_target(line) {
-            Some(event) => ("200 OK", REPLY_PAGE, Some(event)),
-            None => ("400 Bad Request", "<!doctype html><meta charset=\"utf-8\"><p>OpenMetalCrush: missing or invalid event link.", None),
-        };
+        let (status, ctype, body, event) = reply_for(&request);
         if let Some(event) = event {
             push_url(event);
         }
         let response = format!(
-            "HTTP/1.1 {status}\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nCache-Control: no-store\r\nConnection: close\r\nAccess-Control-Allow-Origin: *\r\n\r\n{body}",
+            "HTTP/1.1 {status}\r\nContent-Type: {ctype}\r\nContent-Length: {}\r\nCache-Control: no-store\r\nVary: Accept\r\nConnection: close\r\nAccess-Control-Allow-Origin: *\r\nAccess-Control-Allow-Methods: GET, OPTIONS\r\nAccess-Control-Allow-Headers: Accept, Content-Type\r\nAccess-Control-Max-Age: 600\r\n\r\n{body}",
             body.len()
         );
         let _ = stream.write_all(response.as_bytes());
@@ -3219,6 +3260,29 @@ mod apple_url {
             assert_eq!(open_target("GET /open?event=not%20an%20event HTTP/1.1"), None);
             assert_eq!(open_target("GET /other?event=http%3A%2F%2Fx%2Fe%2Fa HTTP/1.1"), None);
             assert_eq!(HANDOFF_PORT, 47654, "distinct from the Mudroom server's port");
+        }
+
+        #[test]
+        fn the_local_handoff_reports_success_and_a_self_closing_page() {
+            let local = "/open?event=http%3A%2F%2F127.0.0.1%3A47653%2Fe%2Fmudroom-event-15";
+            let json = format!("GET {local} HTTP/1.1\r\nAccept: application/json\r\n\r\n");
+            let (status, ctype, body, event) = reply_for(&json);
+            assert_eq!(status, "200 OK");
+            assert_eq!(ctype, "application/json; charset=utf-8");
+            assert!(body.contains("\"ok\":true"), "{body}");
+            assert_eq!(event.as_deref(), Some("http://127.0.0.1:47653/e/mudroom-event-15"));
+            let html = format!("GET {local} HTTP/1.1\r\nAccept: text/html\r\n\r\n");
+            let (status, ctype, body, event) = reply_for(&html);
+            assert_eq!((status, ctype), ("200 OK", "text/html; charset=utf-8"));
+            assert!(body.contains("Opened in OpenMetalCrush") && body.contains("window.close()"), "{body}");
+            assert!(event.is_some());
+            let bad = "GET /open?event=not%20an%20event HTTP/1.1\r\nAccept: application/json\r\n\r\n";
+            let (status, _, body, event) = reply_for(bad);
+            assert_eq!(status, "400 Bad Request");
+            assert!(body.contains("\"ok\":false"), "{body}");
+            assert!(event.is_none());
+            let (status, _, body, event) = reply_for("OPTIONS /open HTTP/1.1\r\nAccept: */*\r\n\r\n");
+            assert_eq!((status, body.as_str(), event), ("204 No Content", "", None));
         }
     }
 }
