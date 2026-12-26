@@ -49,11 +49,12 @@ const SHARE_RECT: Rect = [508.0, 342.0, 115.0, 40.0];
 const EVENT_ACTION_RECT: Rect = [520.0, 68.0, 112.0, 26.0];
 /// Under the toggle on the presenter's own cancelled poster: remove it from this client's wall.
 const EVENT_DISCARD_RECT: Rect = [520.0, 100.0, 112.0, 26.0];
-/// The photo chooser's side panel beside the big poster (above the lower-right Continue key).
-const PICKER_X: f32 = 506.0;
+/// The photo chooser's side panel centred between the big poster's visible right edge (493) and the menu art's
+/// right edge (640), above the lower-right Continue key.
+const PICKER_X: f32 = 501.5;
 const PICKER_TOP: f32 = 80.0;
 const PICKER_W: f32 = 130.0;
-const PICKER_GRID_X: f32 = 510.0;
+const PICKER_GRID_X: f32 = PICKER_X + 4.0;
 const PICKER_GRID_W: f32 = 122.0;
 const PICKER_GRID_Y: f32 = 108.0;
 const PICKER_COLS: usize = 2;
