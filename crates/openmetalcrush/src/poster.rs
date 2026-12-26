@@ -294,10 +294,12 @@ fn draw_helmet(c: &mut Canvas, x: f32, y: f32, w: f32, h: f32, name: &str) {
 
 fn poster_canvas(event: &MudroomEvent) -> Canvas {
     let mut c = Canvas::new(W, H);
-    c.fill(0.0, 0.0, W as f32, H as f32, PAPER_FALLBACK);
     if let Some(paper) = paper_image() {
+        // The bundled sheet carries the paper and tape with transparent margins: keep them transparent so the tape
+        // shape shows against the green wall on the server or any page embedding the PNG.
         c.stretch(paper, 0.0, 0.0, W as f32, H as f32);
     } else {
+        c.fill(6.0, 6.0, W as f32 - 12.0, H as f32 - 12.0, PAPER_FALLBACK);
         c.border(6.0, 6.0, W as f32 - 12.0, H as f32 - 12.0, 2.0, [214, 198, 170, 255]);
     }
     // Hero picture.
@@ -444,6 +446,11 @@ mod tests {
         assert_eq!(&png[..8], &[0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
         assert_eq!(png_size(&png), (W, H));
         assert!(png.len() > 8_000);
+        let img = omc_assets::image::decode_png_rgba(&png).expect("decoded poster");
+        let alpha = |x: u32, y: u32| img.rgba[((y * W + x) * 4 + 3) as usize];
+        assert_eq!(alpha(0, 0), 0, "the tape/paper margin is transparent, not a filled rectangle");
+        assert_eq!(alpha(W - 1, H - 1), 0, "the opposite corner is transparent too");
+        assert_eq!(alpha(228, 420), 255, "the paper itself stays opaque");
         let url = poster_png_data_url(&ev).unwrap();
         assert!(url.starts_with("data:image/png;base64,"));
     }

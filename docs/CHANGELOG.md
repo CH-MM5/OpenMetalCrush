@@ -250,7 +250,8 @@
   lets the player click any pre-generated screenshot to update the poster instantly without replaying or re-rendering
   the race (`USE THIS PHOTO` closes the chooser). The flyer's main picture and lineup cells draw the chosen replay
   photos; the game also renders the complete 456 x 620 poster PNG (with those photos) and uploads it as
-  `posterImage`. The server stores and serves those bytes blindly, with a static placeholder fallback, and never draws
+  `posterImage`. The poster PNG keeps its sheet/tape margin transparent so the tape shows on the server's green
+  wall or any page embedding it (the server's poster shadow follows the alpha shape). The server stores and serves those bytes blindly, with a static placeholder fallback, and never draws
   posters from metadata (`photoImage`/`shotImage` remain on events/racers).
 - **Event rule snapshots** (`RaceConditions`, `host_rules`): creating/editing a new Mudroom event captures the host's
   shared physics and race rules into an opaque flat `conditions` map on the draft and event (every key
