@@ -45,8 +45,8 @@ pub struct Built {
     pub mode: Option<(&'static omc_rules::extensions::Manifest, Option<serde_json::Value>)>,
     /// The imported mutators it runs, by name.
     pub mutators: Vec<String>,
-    /// A Hall of Fame ghost race's recorded truck model, built with the race for the ghost to draw.
-    pub ghost_model: Option<usize>,
+    /// The models of the recorded trucks the ghosts are drawn with, in ghost order: `(truck file, model)`.
+    pub ghost_models: Vec<(String, usize)>,
 }
 
 /// The imported mutators the player has on, for a single race alone (race.js `mutators`).
@@ -133,10 +133,12 @@ pub fn build_with(
     let fallback = "BIGFOOT.TRK".to_string();
     let mut truck_files = vec![fallback.clone()];
     truck_files.extend(drivers.iter().map(|d| d.file.clone()));
-    // A Hall of Fame ghost race builds the recorded truck's model too, for the ghost.
+    // A ghost race builds each recorded truck's model too, for the ghosts.
     if let Some(g) = &req.ghost {
-        if !truck_files.iter().any(|f| f.eq_ignore_ascii_case(&g.truck)) {
-            truck_files.push(g.truck.clone());
+        for truck in std::iter::once(&g.truck).chain(g.extra.iter().map(|x| &x.truck)) {
+            if !truck_files.iter().any(|f| f.eq_ignore_ascii_case(truck)) {
+                truck_files.push(truck.clone());
+            }
         }
     }
     let sit = track.path.clone();
@@ -330,7 +332,6 @@ pub fn build_with(
     init.truck_scale = Some(truck_scale);
     let render_index = |file: &str| build.render.trucks.iter().position(|t| t.file.eq_ignore_ascii_case(&omc_assets::truck::truck_key(file)));
     let fallback_index = render_index(&fallback).unwrap_or(0);
-    let ghost_model = req.ghost.as_ref().map(|g| render_index(&g.truck).unwrap_or(fallback_index));
     let slot_models: Vec<usize> = by_slot.iter().take(init.trucks.len()).map(|e| render_index(&e.file).unwrap_or(fallback_index)).collect();
     let straights: Vec<Straight> = init.course.as_ref().map(|c| c.iter().map(|s| Straight { start_ft: s.start_ft, end_ft: s.end_ft }).collect()).unwrap_or_default();
     let line_straights = crate::track_scene::line_straights(init.course.as_deref());
@@ -475,7 +476,22 @@ pub fn build_with(
     let sit_text = home.read(&sit).ok().flatten().map(|b| openphotex::text::decode_latin1(&b));
     let tile_overlap = build.render.tile_overlap;
     let mode = extension.map(|e| (e, ext_race.map(|x| x.dress)));
-    Ok((race, times, Built { entrants: by_slot, player_slot, sit_text, laps: req.laps, tile_overlap, grid, net: net_seated, mode, mutators, ghost_model }))
+    // The recorded trucks of the ghosts (Hall of Fame recordings and other recorded runs) and the model each is drawn with.
+    let ghost_models: Vec<(String, usize)> = req
+        .ghost
+        .as_ref()
+        .map(|g| {
+            let mut out: Vec<(String, usize)> = Vec::new();
+            for truck in std::iter::once(&g.truck).chain(g.extra.iter().map(|x| &x.truck)) {
+                if out.iter().any(|(t, _)| t.eq_ignore_ascii_case(truck)) {
+                    continue;
+                }
+                out.push((truck.clone(), render_index(truck).unwrap_or(fallback_index)));
+            }
+            out
+        })
+        .unwrap_or_default();
+    Ok((race, times, Built { entrants: by_slot, player_slot, sit_text, laps: req.laps, tile_overlap, grid, net: net_seated, mode, mutators, ghost_models }))
 }
 
 #[cfg(test)]

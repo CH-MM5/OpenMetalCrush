@@ -121,13 +121,26 @@ pub struct HallReplayInfo {
     pub difficulty: Option<u32>,
 }
 
-/// A saved Hall of Fame recording to race against as a see-through ghost: its replay key, the recorded truck's
-/// file (built with the race so the ghost has a model), and the race conditions the recording carries.
+/// Another recorded run raced against live as a see-through ghost (OMC only).
+#[derive(Debug, Clone, PartialEq)]
+pub struct GhostRaceRun {
+    /// The recorded truck's file (built with the race so the ghost has a model).
+    pub truck: String,
+    /// The replay's text.
+    pub replay_text: String,
+}
+
+/// A saved Hall of Fame recording (or another recorded run) to race against as a see-through ghost: its replay key,
+/// the recorded truck's file (built with the race so the ghost has a model), and the race conditions it carries.
 #[derive(Debug, Clone, PartialEq)]
 pub struct GhostRaceParams {
     pub replay_id: String,
     pub truck: String,
     pub conditions: Option<RaceConditions>,
+    /// The replay's text when it does not live in the player's Hall of Fame files (OMC only).
+    pub replay_text: Option<String>,
+    /// More ghosts raced alongside the first (OMC only).
+    pub extra: Vec<GhostRaceRun>,
 }
 
 /// What the Races screen chose (`setRaceConfig`): the bar's GO starts it from any screen.
