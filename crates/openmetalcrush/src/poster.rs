@@ -465,7 +465,7 @@ mod tests {
         assert!(!ev.attempts_done(), "four racers of eight, attempts remain");
         assert_eq!(ev.split_text(99_950), "Fastest, for now");
         assert_eq!(ev.split_text(105_550), "+5.60");
-        assert_eq!(ev.split_text(0), "NO TIME");
+        assert_eq!(ev.split_text(0), "DNF");
         let full = fixtures("Sam", "sam").remove(1);
         assert!(full.attempts_done(), "HEIGHTS HAVOC: everyone used their 2 attempts");
         assert_eq!(full.split_text(101_800), "Fastest");

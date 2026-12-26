@@ -275,7 +275,7 @@ impl MudroomRacer {
     }
 
     pub fn time_text(&self) -> String {
-        if self.has_time() { fmt_time(self.best_ms) } else { "NO TIME".into() }
+        if self.has_time() { fmt_time(self.best_ms) } else { "DNF".into() }
     }
 }
 
@@ -358,7 +358,7 @@ impl MudroomEvent {
     }
 
     /// A racer's split from the event's best time (`Fastest` once every truck is out of attempts, else
-    /// `Fastest, for now`, `+1.25` slower, `NO TIME` unset).
+    /// `Fastest, for now`, `+1.25` slower, `DNF` unset).
     pub fn split_text(&self, racer_best_ms: u32) -> String {
         split_text(racer_best_ms, self.best_ms(), self.attempts_done())
     }
@@ -437,10 +437,10 @@ pub fn lineup_picture(cell: [f32; 4]) -> [f32; 4] {
 }
 
 /// A racer's split from the best time: `Fastest` for the fastest once every truck has used all its attempts (else
-/// `Fastest, for now`), `+1.25` slower, `NO TIME` for no finish.
+/// `Fastest, for now`), `+1.25` slower, `DNF` for no finish.
 pub fn split_text(racer_best_ms: u32, best_ms: u32, attempts_done: bool) -> String {
     if racer_best_ms == 0 || best_ms == 0 {
-        "NO TIME".into()
+        "DNF".into()
     } else if racer_best_ms == best_ms {
         if attempts_done { "Fastest".into() } else { "Fastest, for now".into() }
     } else {
@@ -2302,7 +2302,7 @@ mod tests {
         assert_eq!(me.attempt_log.len(), 2);
         assert!(me.attempt_log[1].abandoned);
 
-        // A new racer who bails on their first try still has one attempt spent and shows NO TIME.
+        // A new racer who bails on their first try still has one attempt spent and shows DNF.
         let mut fresh = MudroomData::default();
         fresh.player_id = "me".into();
         fresh.ensure_seeded("Newbie");
@@ -2312,7 +2312,7 @@ mod tests {
         assert_eq!(row.attempts, 1);
         assert_eq!(row.best_ms, 0);
         assert!(!row.has_time());
-        assert_eq!(row.time_text(), "NO TIME");
+        assert_eq!(row.time_text(), "DNF");
         assert!(row.attempt_log[0].abandoned);
 
         // Several finished attempts are all kept; only the best time is the racer's summary.

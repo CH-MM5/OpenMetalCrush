@@ -695,7 +695,7 @@ fn draw_sheet(
     let title_color = if s.title.trim().is_empty() && placeholder_title { [150, 132, 106, 255] } else { INK };
     let tpx = fit_font(ui, &title, 204.0 * scale, fp(15.0), fp(7.0), true);
     text_center(ui, FontKind::ArialPx(tpx, true), lx(114.0), ly(126.0), &title, title_color);
-    // Presenter line: the host's split in red when they have a time; no "(NO TIME)" on a fresh poster.
+    // Presenter line: the host's split in red when they have a time; no "(DNF)" on a fresh poster.
     let attempts_done = s.attempts_done();
     let best_ms = s.time_ms.unwrap_or(0);
     let host_split = s.racers.first().filter(|r| r.best_ms > 0 && best_ms > 0).map(|r| split_text(r.best_ms, best_ms, attempts_done));
