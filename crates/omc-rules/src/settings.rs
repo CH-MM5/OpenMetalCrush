@@ -509,6 +509,8 @@ pub struct Settings {
     pub game_mode: String,
     /// The shipped extensions' settings, by extension id (`extension_settings`).
     pub extensions: Map<String, Value>,
+    /// The extensions switched off in the Extension Manager, built in or imported, by id.
+    pub disabled_extensions: Vec<String>,
     pub team_picks: Map<String, Value>,
     /// A `.LOC` from the install that rewords the game's text, "" for the standard wording.
     pub wording: String,
@@ -821,6 +823,7 @@ impl Default for Settings {
             opponent_trucks: Vec::new(),
             game_mode: "default".into(),
             extensions: extension_setting_defaults(),
+            disabled_extensions: Vec::new(),
             team_picks: Map::new(),
             wording: String::new(),
             skin: Skin::Auto,
@@ -1216,7 +1219,7 @@ pub fn migrate_map(stored: &mut Map<String, Value>) {
             lighting.entry("roofBeamLength").or_insert_with(|| Value::from(range.clamp(100, 3000)));
         }
     }
-    // Every shipped extension's settings, completed with its defaults; unknown extensions are not kept.
+    // Every shipped extension's settings, completed with its defaults.
     let mut extensions = extension_setting_defaults();
     let old = stored.get("extensions").and_then(Value::as_object).cloned().unwrap_or_default();
     for (id, defaults) in extensions.iter_mut() {
@@ -1226,7 +1229,21 @@ pub fn migrate_map(stored: &mut Map<String, Value>) {
             }
         }
     }
+    // An imported extension's are kept as they are, its POD mounted or not: its manifest checks them where they are
+    // used (extensions/format.rs `chosen_settings`).
+    for (id, values) in old {
+        if !extensions.contains_key(&id) && values.is_object() && crate::extensions::format::is_id(&id) {
+            extensions.insert(id, values);
+        }
+    }
     stored.insert("extensions".into(), Value::Object(extensions));
+    let mut off: Vec<Value> = Vec::new();
+    for id in stored.get("disabledExtensions").and_then(Value::as_array).into_iter().flatten() {
+        if id.is_string() && !off.contains(id) {
+            off.push(id.clone());
+        }
+    }
+    stored.insert("disabledExtensions".into(), Value::Array(off));
 }
 
 /// JavaScript's `!!value`.
@@ -2049,6 +2066,15 @@ mod tests {
         let mut s = Settings::default();
         apply_open_mtm2(&mut s);
         assert_eq!(weather_level(&s), 2);
+    }
+
+    #[test]
+    fn an_imported_extensions_settings_and_switch_are_kept() {
+        let s = load(json!({ "version": 11, "extensions": { "mtm-drivetrain": { "handbrake": false }, "Bad Id": {}, "x": 3 }, "disabledExtensions": ["tag", "tag", 4, "mtm-drivetrain"] }));
+        let s = Settings::from_json(&s.to_json());
+        assert_eq!(s.extensions["mtm-drivetrain"], json!({ "handbrake": false }));
+        assert!(!s.extensions.contains_key("Bad Id") && !s.extensions.contains_key("x") && s.extensions.contains_key("tag"));
+        assert_eq!(s.disabled_extensions, ["tag", "mtm-drivetrain"]);
     }
 
     #[test]

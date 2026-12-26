@@ -54,7 +54,7 @@ fn modes(ctx: &MenuContext) -> Vec<(String, String)> {
     let mut out: Vec<(String, String)> = GAME_MODES.iter().map(|(id, name)| (id.to_string(), name.to_string())).collect();
     if !ctx.net.game.as_ref().is_some_and(|g| g.cp4) {
         let tracks: Vec<CatalogTrack> = ctx.tracks_shown().into_iter().cloned().collect();
-        out.extend(ext::available_extensions(&tracks).into_iter().map(|e| (e.id.to_string(), e.name.to_string())));
+        out.extend(ext::available_extensions(&tracks, &ctx.data.settings).into_iter().map(|e| (e.id.to_string(), e.name.to_string())));
     }
     out
 }
@@ -289,6 +289,10 @@ impl Screen for Races {
     }
 
     fn ui(&mut self, ui: &mut Ui, ctx: &mut MenuContext) -> Nav {
+        // Its extension was switched off in Options meanwhile.
+        if self.extension().is_some_and(|e| !ext::mutators::extension_enabled(&ctx.data.settings, e.id)) {
+            self.choose_mode(ctx, "default".into());
+        }
         let Some(track) = self.track(ctx).cloned() else {
             let out = frame(ui, ctx, &FrameSpec { title: "Races", backdrop: Some("RACES"), current: Some(BarAction::Races), ..Default::default() });
             if let Some(a) = out.action {
@@ -491,9 +495,9 @@ impl Screen for Races {
             let next = list[mi].0.clone();
             self.choose_mode(ctx, next);
         }
-        // Beside Mode while an extension with settings is chosen: its settings (Options, Extensions, that one alone).
+        // Beside Mode while an extension with settings of its own is chosen: its page of Options, Extensions.
         // `.race-mode-options`: 22 px high, 3 px right of the list, centred on it.
-        if let Some(e) = self.extension().filter(|e| !e.settings().settings.is_empty()) {
+        if let Some(e) = self.extension().filter(|e| ext::options_of(e).next().is_some()) {
             let label = ctx.tr("Settings");
             let w = ui.text_width(FontKind::Body, &label) + 16.0;
             let br = [mode_r[0] + mode_r[2] + 3.0, mode_r[1] + (mode_r[3] - 22.0) / 2.0, w, 22.0];

@@ -1,4 +1,4 @@
-//! The egui panels: Options (`options`), the POD manager (`pod_manager`), Setup's install folder (`install`), the
+//! The egui panels: Options (`options`, its Extension Manager `extension_manager`), the POD manager (`pod_manager`), Setup's install folder (`install`), the
 //! console (`console`), the jukebox (`jukebox`), the error dialog (`error_dialog`) and the FPS counter (`fps_counter`). Ported from OpenMTM2
 //! `src/ui/` (each module names its file); the game menus are the bitmap UI's. Kpodman lite (`kpodman_lite`) is OMC's
 //! own, a port of KPodman 1.1.1.
@@ -9,6 +9,7 @@
 
 pub mod console;
 pub mod error_dialog;
+pub mod extension_manager;
 pub mod fps_counter;
 pub mod install;
 pub mod jukebox;
@@ -18,6 +19,7 @@ pub mod mtm2_browser;
 pub mod pod_manager;
 pub mod widgets;
 
+use omc_rules::extensions::format::InstalledExtension;
 use omc_rules::graphics::Hardware;
 use omc_rules::mounts::Mounts;
 use omc_rules::settings::Settings;
@@ -108,6 +110,18 @@ pub trait PanelHost {
     fn file_game(&mut self, path: &Path) -> Option<String>;
     /// The archives `mounts` mounts, in mount order.
     fn pod_rows(&mut self, mounts: &Mounts) -> Vec<PodRow>;
+    /// The extensions the archives of `mounts` hold.
+    fn extensions(&mut self, _mounts: &Mounts) -> Vec<InstalledExtension> {
+        Vec::new()
+    }
+    /// The extensions of an archive on disk, before it is added.
+    fn inspect_extension_file(&mut self, _path: &Path) -> Result<Vec<InstalledExtension>, String> {
+        Ok(Vec::new())
+    }
+    /// Write an installed extension alone to a POD at `to`, with `settings` as its defaults when given.
+    fn export_extension(&mut self, _mounts: &Mounts, _extension: &InstalledExtension, _settings: Option<&serde_json::Value>, _to: &Path) -> Result<(), String> {
+        Ok(())
+    }
     /// Kpodman lite's disk (`kpodman_lite::KpodmanHost`), where there is one.
     fn kpodman(&mut self) -> Option<&mut dyn kpodman_lite::KpodmanHost> {
         None

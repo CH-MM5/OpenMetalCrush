@@ -1382,6 +1382,9 @@ pub struct Session {
     path_runs: Vec<PathRun>,
     script: Option<Script>,
     script_messages: Vec<String>,
+    /// The imported mutators' wheel hooks, and the handbrake key as the player holds it this step, for them.
+    imported: Option<crate::imported_mutators::ImportedMutators>,
+    player_handbrake: bool,
     fallen: Vec<TreeHit>,
     first_finish_at: Option<f64>,
     penalty_events: Vec<(f64, usize, f64)>,
@@ -1752,6 +1755,12 @@ impl Session {
         };
         // An extension may change the model's handling (Freestyle's Trick physics, `extensionSimRules`).
         let base_rules = crate::extensions::extension_sim_rules(extension_payload.as_ref(), base_rules);
+        // An imported mutator's numbers over them (extensions/format.rs `RULE_RANGES`).
+        let imported = crate::imported_mutators::ImportedMutators::start(&init.mutators, init.mutator_seed);
+        let base_rules = match &imported {
+            Some(m) => m.over(base_rules),
+            None => base_rules,
+        };
         // A track made for CP4 under the OpenMTM2 physics: MTM2's step with CP4's triangle collision for its placed
         // models and its reading of a tire's surface where the tire touches, and none of CP4's other rules.
         let track_triangles = init.rules.as_deref() == Some("omtm2") && init.cp4_track_triangles && init.collision_soups.is_some();
@@ -2467,6 +2476,8 @@ impl Session {
             path_runs,
             script,
             script_messages: Vec::new(),
+            imported,
+            player_handbrake: false,
             fallen: Vec::new(),
             first_finish_at: None,
             penalty_events: Vec::new(),
@@ -3496,6 +3507,7 @@ impl Session {
             input.helicopter = false;
         }
         let joystick = input.joystick;
+        self.player_handbrake = false;
         let mut sc = DriverScratch::default();
         std::mem::swap(&mut sc.obstacles.candidates, &mut self.scratch_near);
 
@@ -4084,8 +4096,10 @@ impl Session {
         }
         // An Evolution truck's handbrake: under its own physics the game's (rear brakes locked, rear grip a tenth);
         // under MTM physics the rear brakes locked.
+        let handbrake = self.keys.handbrake || joystick_handbrake;
+        // For the imported mutators; the MTM trucks have none of their own.
+        self.player_handbrake = handbrake;
         if t.evo_vehicle {
-            let handbrake = self.keys.handbrake || joystick_handbrake;
             match &mut t.model {
                 TruckModel::Evo(p) => p.state.handbrake = handbrake,
                 _ if handbrake => t.state.controls.brake_rear = 1.0,
@@ -4739,7 +4753,19 @@ impl Session {
             }
             None => base,
         };
+        // The imported mutators' say in its wheels. The MTM models' step asks for it; 4x4 Evolution's and CPR's cars
+        // have none.
+        let hook = self.imported.as_ref().filter(|_| !t.remote).and_then(|m| {
+            m.hook(crate::imported_mutators::HookTruck {
+                player: i == 0 && !t.autopilot,
+                tire_radius_ft: t.params.tire_radius_ft,
+                transfer_ratio: t.params.transfer_ratio,
+                auto_shift: t.params.auto_shift,
+                handbrake: i == 0 && self.player_handbrake,
+            })
+        });
         let ctx = StepContext {
+            wheel_hook: hook.as_ref().map(|h| h as &dyn openphotex_sim::mtm2::WheelHook),
             ground,
             human: t.human,
             difficulty: w.difficulty,
@@ -7054,6 +7080,11 @@ impl Session {
     /// The track script's Message() lines since the last look (4x4 Evolution 2).
     pub fn take_script_messages(&mut self) -> Vec<String> {
         std::mem::take(&mut self.script_messages)
+    }
+
+    /// What became of an imported mutator since the last look: one that could not start or was turned off.
+    pub fn take_extension_messages(&mut self) -> Vec<omc_rules::strings::Notice> {
+        self.imported.as_ref().map(|m| m.take_messages()).unwrap_or_default()
     }
 
     /// 4x4 Evolution trees touched since the last look, one a tree, the fastest touch (`fallen`).

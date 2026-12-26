@@ -190,6 +190,8 @@ pub struct RaceResults {
     pub note: Option<String>,
     /// The Hall of Fame board and row it took, when it took one (`take_results`).
     pub hall: Option<HallFocus>,
+    /// The imported mutators it was driven with, by name: no Hall of Fame place then.
+    pub mutators: Vec<String>,
 }
 
 /// What a screen asks the app to do.

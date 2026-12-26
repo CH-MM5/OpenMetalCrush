@@ -1376,13 +1376,16 @@ impl Game {
         let (race, skill) = race_and_skill(track.as_ref().map(|t| t.name.as_str()).unwrap_or(""), req.difficulty as i32, &|tag, args| strings.t(tag, args));
         // race.js `showRaceInfo`: each value worded with `t`, and the labels.
         let tr = |tag: &str| strings.tr(tag);
+        let physics = omc_rules::settings::resolve_physics(panels.settings.physics, Some(&req.truck), track.as_ref().map(|t| t.game.as_str())).as_str();
+        // "Default + MTM Drivetrain": the imported mutators it runs.
+        let mode = std::iter::once(tr(if req.free_roam { "Free Roam" } else { "Default" })).chain(self.vfs.as_ref().map(|v| menu_race::mutators_of(v, &panels.settings, &req, physics)).unwrap_or_default().into_iter().map(|m| m.name)).collect::<Vec<_>>().join(" + ");
         let info = race_info_lines(
             &RaceInfo {
                 track: track.as_ref().map(|t| t.name.clone()).unwrap_or_default(),
                 track_type: track.as_ref().map(|t| t.type_label.clone().unwrap_or_else(|| tr(race_type_name(&t.race_type)))).unwrap_or_default(),
                 truck: truck_name,
-                mode: tr(if req.free_roam { "Free Roam" } else { "Default" }),
-                physics: tr(omc_rules::settings::physics_model(omc_rules::settings::resolve_physics(panels.settings.physics, Some(&req.truck), track.as_ref().map(|t| t.game.as_str())).as_str()).label),
+                mode,
+                physics: tr(omc_rules::settings::physics_model(physics).label),
                 ai: tr(panels.settings.ai_behaviour.label()),
                 cameras: panels.settings.camera_system_id().to_uppercase(),
             },
@@ -1672,7 +1675,7 @@ impl Game {
                 for row in rows.iter_mut().filter(|row| row.player) {
                     row.left = left_race;
                 }
-                let mut res = RaceResults { request: r.request.clone(), rows, replay: self.side.last_replay.is_some(), note: None, hall: None };
+                let mut res = RaceResults { request: r.request.clone(), rows, replay: self.side.last_replay.is_some(), note: None, hall: None, mutators: r.built.mutators.clone() };
                 if let Some(data) = self.data.as_mut() {
                     let today = crate::storage::iso_now()[..10].to_string();
                     let taken = take_results(data, &self.catalog, &res, &today);
@@ -1892,7 +1895,7 @@ impl Game {
                     net: None,
                     game_mode: String::new(),
                 };
-                let built = Built { entrants: Vec::new(), player_slot: None, sit_text: None, laps: 1, tile_overlap: overlap.unwrap_or(true), grid: Vec::new(), net: Vec::new(), mode: None };
+                let built = Built { entrants: Vec::new(), player_slot: None, sit_text: None, laps: 1, tile_overlap: overlap.unwrap_or(true), grid: Vec::new(), net: Vec::new(), mode: None, mutators: Vec::new() };
                 self.start_race_now(race, times, built, request);
             }
             Err(e) => self.alert(&e),
@@ -1934,7 +1937,7 @@ impl Game {
                     net: None,
                     game_mode: String::new(),
                 });
-                let built = Built { entrants: Vec::new(), player_slot: None, sit_text: None, laps: 1, tile_overlap: true, grid: Vec::new(), net: Vec::new(), mode: None };
+                let built = Built { entrants: Vec::new(), player_slot: None, sit_text: None, laps: 1, tile_overlap: true, grid: Vec::new(), net: Vec::new(), mode: None, mutators: Vec::new() };
                 self.start_race_now(race, times, built, request);
             }
             Err(e) => self.alert(&e),

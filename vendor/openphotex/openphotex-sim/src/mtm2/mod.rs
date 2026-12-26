@@ -74,6 +74,7 @@ pub use truck::recovery::*;
 pub use truck::state::*;
 pub use truck::traffic::*;
 pub use truck::trick::*;
+pub use truck::wheel_hook::{WheelDrive, WheelForce, WheelHook};
 pub use truck::water_drag::{fluid_areas, hull_face_water_area, wheel_water_areas, FluidAreas, SPLASH_SPEED};
 
 pub use collide::box_box::collide_boxes;

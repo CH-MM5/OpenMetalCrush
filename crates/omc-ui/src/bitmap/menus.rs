@@ -394,6 +394,7 @@ mod tests {
             replay: false,
             note: None,
             hall: Some(HallFocus { track: "TPARK.SIT".into(), selected: 4 }),
+            mutators: Vec::new(),
         });
         let net = NetView::default();
         let mut menus = h.with(&net, |ctx| Menus::new(Route::Results, ctx)).0;

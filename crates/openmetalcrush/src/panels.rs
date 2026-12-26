@@ -13,6 +13,8 @@ use crate::product;
 use crate::storage::Storage;
 use omc_assets::addons::{file_game, inspect_game_folder, inspect_install, mount_all};
 use omc_render::{Hud, Renderer};
+use omc_assets::extension_store;
+use omc_rules::extensions::format::{manifest_with_defaults, ExtensionPod, InstalledExtension};
 use omc_rules::graphics::Hardware;
 use omc_rules::mounts::Mounts;
 use omc_rules::settings::Settings;
@@ -188,6 +190,24 @@ impl PanelHost for DesktopHost<'_> {
                 missing: i.missing,
             })
             .collect()
+    }
+    fn extensions(&mut self, mounts: &Mounts) -> Vec<InstalledExtension> {
+        let mounted = mount_all(&crate::game_folder::effective_mounts(mounts));
+        extension_store::installed_extensions(mounted.pods.all_mounts().zip(&mounted.infos).map(|(m, i)| {
+            // One of the install's is the POD manager's to unmount.
+            (m, ExtensionPod { key: i.key.clone(), name: i.name.clone(), removable: i.removable && !i.install })
+        }))
+    }
+    fn inspect_extension_file(&mut self, path: &Path) -> Result<Vec<InstalledExtension>, String> {
+        extension_store::inspect_extension_file(path)
+    }
+    fn export_extension(&mut self, mounts: &Mounts, extension: &InstalledExtension, settings: Option<&serde_json::Value>, to: &Path) -> Result<(), String> {
+        let mounted = mount_all(&crate::game_folder::effective_mounts(mounts));
+        let from = mounted.pods.all_mounts().zip(&mounted.infos).find(|(_, i)| i.key == extension.pod.key).map(|(m, _)| m);
+        let (Some(from), Some(manifest)) = (from, &extension.manifest) else { return Err(format!("{} is not mounted.", extension.pod.name)) };
+        let with = |source: &str| settings.and_then(|s| manifest_with_defaults(source, &manifest.settings, Some(s)));
+        let bytes = extension_store::export_extension(from, &extension.folder, manifest, with)?;
+        std::fs::write(to, bytes).map_err(|e| format!("{}: {e}", to.display()))
     }
     fn kpodman(&mut self) -> Option<&mut dyn KpodmanHost> {
         Some(self)
@@ -371,6 +391,7 @@ impl UiPanels {
                 self.kpodman.open(&mounts, self.info.exe_version.clone(), &self.strings, &mut host);
                 self.kpodman.open_view(view, &mut host);
             }
+            "extensions" => self.options.open(settings, &mut host, Some("Extensions"), Some(view).filter(|v| !v.is_empty())),
             _ => eprintln!("--panel: no panel {name}"),
         }
     }

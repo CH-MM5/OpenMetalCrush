@@ -1,5 +1,22 @@
 # Changelog
 
+## Unreleased
+
+- **Extension Manager** (Options, Extensions), as in OpenMTM2: every extension in one list by name,
+  and beside it the chosen one's category, version, author and the game versions it works in, its settings, and a button
+  to disable or enable it. The ten built-in modes can be switched
+  off, which takes them out of the Races screen's Mode list (`omc-ui` `extension_manager.rs`).
+- **A mode's laps, minutes or goals are set on the Races screen alone**, no longer in Options too.
+- **"Names over the trucks" is no longer an option of Combat and Deathmatch.** Both start with the drivers' names on, as
+  the other modes do, and the Names key (N) changes it in the race.
+- **Extensions can be imported from a POD**, exported, switched off and removed. The same file works in OpenMTM2; the
+  format is on the OpenMTM2 Project site (`proposals/extension-format.md`). This version runs mutators that change how
+  wheels drive and brake, in single races only. Imported modes and online rooms are still to come. Races with a mutator
+  on give no Hall of Fame entry, Time Attack record or ghost.
+- **MTM Drivetrain**, PR #45 by och-dx as an extension, is the first: a handbrake and seven wheelspin choices.
+- OpenPhotex: an optional wheel hook in the MTM truck step (`wheel_hook.rs`).
+- Awaiting the user's test.
+
 ## v0.8.2_b2
 
 ### Saved races

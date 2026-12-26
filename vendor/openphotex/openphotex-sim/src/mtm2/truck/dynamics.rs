@@ -18,6 +18,7 @@ use crate::mtm2::truck::recovery::{helicopter_step, update_stuck, RecoveryContex
 use crate::mtm2::truck::state::{set_contact_vel, set_support_vel, Mtm2TruckState, TireState};
 use crate::mtm2::truck::trick::{trick_damping, trick_pitch_moment};
 use crate::mtm2::truck::water_drag::fluid_areas;
+use crate::mtm2::truck::wheel_hook::{WheelDrive, WheelForce, WheelHook};
 use crate::mtm2::world::ground::{ground_weather_grip, Mtm2Ground};
 use crate::mtm2::world::surface::{cut_factor, surface_mu, surface_sink_ft, surface_type};
 use std::f64::consts::PI;
@@ -43,6 +44,8 @@ pub struct StepContext<'a> {
     /// Not the game's (a host choice, OpenMTM2's): a tire held up by an object never stands on water or deep water
     /// from the terrain under it (truck/object_support.rs). Off, every tire reads the terrain as the game does.
     pub dry_on_objects: bool,
+    /// Not the game's (a host choice, OpenMTM2's extensions): a say in each wheel's drive (truck/wheel_hook.rs).
+    pub wheel_hook: Option<&'a dyn WheelHook>,
 }
 
 impl<'a> StepContext<'a> {
@@ -59,6 +62,7 @@ impl<'a> StepContext<'a> {
             online: false,
             v6_world: false,
             dry_on_objects: false,
+            wheel_hook: None,
         }
     }
 }
@@ -235,8 +239,16 @@ pub fn step_truck(s: &mut Mtm2TruckState, p: &Mtm2TruckParams, ctx: &StepContext
 
     for i in 0..4 {
         let front = i < 2;
-        let brake = if front { c.brake_front } else { c.brake_rear };
+        let mut brake = if front { c.brake_front } else { c.brake_rear };
+        let mut wd = WheelDrive {
+            wheel: i, on_ground: s.tires[i].on_ground, dt, speed, forward_speed: s.bvel[2], road_speed: 0.0, gear_ratio: ratio,
+            throttle: c.throttle, rpm: s.rpm, previous_spin: s.tires[i].spin, brake, torque_rpm: s.rpm, torque_scale: 1.0,
+        };
         if !s.tires[i].on_ground {
+            if let Some(h) = ctx.wheel_hook {
+                h.before_drive(&mut wd);
+                brake = wd.brake;
+            }
             // In the air the engine winds towards the wheel's spin or the throttle (§5.2).
             let t = &mut s.tires[i];
             let mut target = ratio * t.spin * p.transfer_ratio * 60.0 / TWO_PI;
@@ -259,10 +271,6 @@ pub fn step_truck(s: &mut Mtm2TruckState, p: &Mtm2TruckParams, ctx: &StepContext
         let f = tire_frame(&m, &mut s.tires[i], steer);
         frames[i] = Some(f);
         let grip = s.tires[i].grip;
-        let mut dd = (brake * 0.8 + 0.02) * grip;
-        if f.v_fwd > 0.0 {
-            dd = -dd;
-        }
         // Engine and drive (four-wheel drive, §5.2).
         let mut target = if ratio == 0.0 {
             c.throttle * ENGINE.max_rpm
@@ -276,7 +284,20 @@ pub fn step_truck(s: &mut Mtm2TruckState, p: &Mtm2TruckParams, ctx: &StepContext
         if s.rpm > ENGINE.max_rpm {
             s.rpm = ENGINE.max_rpm;
         }
-        let torque = delivered_torque(s.rpm, c.throttle, &driver);
+        let mut torque_rpm = s.rpm;
+        let mut torque_scale = 1.0;
+        if let Some(h) = ctx.wheel_hook {
+            wd.road_speed = f.v_fwd;
+            wd.rpm = s.rpm;
+            wd.torque_rpm = s.rpm;
+            h.before_drive(&mut wd);
+            (brake, torque_rpm, torque_scale) = (wd.brake, wd.torque_rpm, wd.torque_scale);
+        }
+        let mut dd = (brake * 0.8 + 0.02) * grip;
+        if f.v_fwd > 0.0 {
+            dd = -dd;
+        }
+        let torque = delivered_torque(torque_rpm, c.throttle, &driver) * torque_scale;
         let split = if front { TRUCK.torque_split_front } else { TRUCK.torque_split_rear };
         let mut drive = p.transfer_ratio * ratio * (torque / r) * split * 0.5;
         // Static hold below 10 mph (§14.4).
@@ -288,19 +309,27 @@ pub fn step_truck(s: &mut Mtm2TruckState, p: &Mtm2TruckParams, ctx: &StepContext
             dd = hold_rule(dd, slope, hold);
         }
         let lim = 0.8 * grip;
+        let (asked, held) = (drive, dd);
         if drive + dd > lim {
             drive -= drive + dd - lim;
         }
         if drive + dd < -lim {
             drive -= drive + dd + lim;
         }
-        let ff = drive + dd;
+        let mut wf = WheelForce { drive: asked, drag: held, limit: lim, force: drive + dd, spin: f.v_fwd / r, grip_scale: 1.0 };
+        if let Some(h) = ctx.wheel_hook {
+            h.after_drive(&wd, &mut wf);
+        }
+        let ff = wf.force;
         ground_f[i] = [f.sd * ff, 0.0, f.cd * ff];
         let t = &mut s.tires[i];
-        t.spin = f.v_fwd / r;
+        t.spin = wf.spin;
         t.angle = wrap_pi(t.angle + t.spin * dt);
         if ctx.difficulty != difficulty::ROOKIE {
             t.grip = max(0.0, t.grip * t.grip - ff * ff).sqrt();
+        }
+        if wf.grip_scale != 1.0 {
+            t.grip *= wf.grip_scale;
         }
     }
 

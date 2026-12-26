@@ -67,7 +67,7 @@ pub const USAGE: &str = "Usage: openmetalcrush [--menu <screen>] [options]      
                          tournament, drag-event, net-connect, rooms (with --shot: a hidden run that saves the screen's
                          picture)
   --panel <name>         with --menu, a panel opened over the screen (a dev check; with --shot, its hidden picture):
-                         pod-manager, kpodman-lite, kpodman-lite:lists, kpodman-lite:prefs, kpodman-lite:about
+                         pod-manager, kpodman-lite, kpodman-lite:lists, kpodman-lite:prefs, kpodman-lite:about, extensions[:<id>]
   --invite <link>        an online room's invite link (...?room=CODE&server=address): the room joined at once
   --vr                   start in VR headset mode through OpenXR (PCVR via Vulkan)
   --vr-mock              start in simulated stereo VR mode on the desktop window (for testing without a headset)
@@ -108,7 +108,8 @@ pub struct Args {
     pub menu: Option<String>,
     /// An online room's invite link (`--invite`, OpenMTM2's `?room=CODE&server=address`).
     pub invite: Option<String>,
-    /// A panel opened over the menus (`--panel`, a dev check): pod-manager, kpodman-lite[:lists|:prefs|:about].
+    /// A panel opened over the menus (`--panel`, a dev check): pod-manager, kpodman-lite[:lists|:prefs|:about],
+    /// extensions[:<id>] (Options' Extension Manager, on that extension's settings).
     pub panel: Option<String>,
     /// This run's graphics preset, anti-aliasing and picture size over the stored settings (`--graphics`, `--aa`,
     /// `--scale`), for the harness.

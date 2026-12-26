@@ -42,6 +42,16 @@ pub struct Built {
     pub net: Vec<omc_ui::bitmap::context::NetEntrant>,
     /// The extension mode the race plays and what it draws (`extension`, `extensionDress`), none for the track's race.
     pub mode: Option<(&'static omc_rules::extensions::Manifest, Option<serde_json::Value>)>,
+    /// The imported mutators it runs, by name.
+    pub mutators: Vec<String>,
+}
+
+/// The imported mutators the player has on, for a single race alone (race.js `mutators`).
+pub fn mutators_of(vfs: &PodSet, settings: &Settings, req: &RaceRequest, physics: &str) -> Vec<omc_rules::extensions::mutators::RaceMutator> {
+    if req.net.is_some() || req.demo || req.tournament || req.drag.is_some() {
+        return Vec::new();
+    }
+    omc_assets::extension_store::race_mutators(vfs, settings, crate::product::VERSION, physics)
 }
 
 fn lap(times: &mut LoadTimes, stage: &'static str, since: &mut Instant) {
@@ -239,6 +249,10 @@ pub fn build_with(
         None => omc_rules::extensions::loose_wheels_for(settings, extension, physics.as_str(), false),
     };
     init.loose_wheels = omc_sim::init::LooseWheels(loose.map(|repair_s| serde_json::json!({ "mode": "loose-wheels", "repairS": repair_s })));
+    // The imported mutators the player has on (Options, Extensions).
+    init.mutators = mutators_of(vfs, settings, req, physics.as_str());
+    init.mutator_seed = (random() * u32::MAX as f64) as u32;
+    let mutators: Vec<String> = init.mutators.iter().map(|m| m.name.clone()).collect();
     // The settings the session takes (Options: driving, steering, Full Autopilot; `race_settings`).
     crate::race_settings::apply_to_init(&mut init, settings, req.demo, player_slot);
     // A mode's trucks at another size (Tiny trucks; race.js `truckScale`).
@@ -380,7 +394,7 @@ pub fn build_with(
     let sit_text = home.read(&sit).ok().flatten().map(|b| openphotex::text::decode_latin1(&b));
     let tile_overlap = build.render.tile_overlap;
     let mode = extension.map(|e| (e, ext_race.map(|x| x.dress)));
-    Ok((race, times, Built { entrants: by_slot, player_slot, sit_text, laps: req.laps, tile_overlap, grid, net: net_seated, mode }))
+    Ok((race, times, Built { entrants: by_slot, player_slot, sit_text, laps: req.laps, tile_overlap, grid, net: net_seated, mode, mutators }))
 }
 
 #[cfg(test)]

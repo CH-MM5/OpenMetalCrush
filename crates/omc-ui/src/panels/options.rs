@@ -7,13 +7,13 @@
 //! videos" (the videos are read from the install in place) and "Clear browser game data". The enhanced graphics' parts
 //! are shown and kept as OpenMTM2 shows them; the renderer honours them from Phase 5.
 
+use super::extension_manager::ExtensionManager;
 use super::widgets::{aligned_slider_u32, button, choose, heading, muted, option_columns, percent, row, slider, slider_u32, toggle, toggle_enabled, toggle_number, Tr};
 use super::{FileFilter, PanelAction, PanelHost, Screen};
 use egui::{Align2, Context, Id, Ui};
 use omc_rules::aa::{AaChoice, AA_HINT};
 use omc_rules::about::{build_kind, resolve_skin};
 use omc_rules::cameras::{camera_display_name, short_view_choices, short_views, shortcut_views, CameraMode, CAMERA_SYSTEMS};
-use omc_rules::extension_settings::{clamp_number, extension_by_id, json_number, set_extension_setting, settings_for_extension, ExtKind, EXTENSIONS};
 use omc_rules::graphics::{apply_graphics, detect_graphics, GraphicsChoice, Hardware, GRAPHICS_HINT, GRAPHICS_PRESETS, RENDER_SCALES};
 use omc_rules::input::bindings::{code_label, conflict_for, edit_binding, is_fov_action, merge_bindings, ActionGroup, Bindings, ACTIONS};
 use omc_rules::input::wheel::{axis_number, WheelCapture, WheelPart};
@@ -26,7 +26,6 @@ use omc_rules::strings::{loc_name, Strings};
 use omc_rules::visuals::VISUAL_OPTIONS;
 use omc_rules::vr::seat::{SEAT_LIMIT_FT, SEAT_STEP_FT};
 use omc_rules::vr::settings::{CabStyle, ViewDistance, VrSteering, VrView, CAB_STYLES, FOVEATION_CHOICES, RENDER_SCALE_CHOICES, VIEW_DISTANCES, VR_VIEWS};
-use serde_json::Value;
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
@@ -119,7 +118,9 @@ pub struct OptionsPanel {
     tab: usize,
     height_drag: Option<HeightDrag>,
     sub: HashMap<&'static str, usize>,
-    only_extension: Option<String>,
+    extensions: ExtensionManager,
+    /// A preset was chosen: every imported mutator goes off.
+    mutators_off: bool,
     listening: Option<BindingTarget>,
     note: String,
     escape_at: Option<Instant>,
@@ -158,7 +159,8 @@ impl Default for OptionsPanel {
             tab: 0,
             height_drag: None,
             sub: HashMap::new(),
-            only_extension: None,
+            extensions: ExtensionManager::default(),
+            mutators_off: false,
             listening: None,
             note: String::new(),
             escape_at: None,
@@ -214,7 +216,7 @@ impl OptionsPanel {
         self.open
     }
 
-    /// Open on the live settings (`openOptionsModal`): `tab` by its English name, `extension` to show only that
+    /// Open on the live settings (`openOptionsModal`): `tab` by its English name, `extension` to show that
     /// extension's settings on the Extensions tab (the Races screen's button beside Mode).
     pub fn open(&mut self, live: &Settings, host: &mut dyn PanelHost, tab: Option<&str>, extension: Option<&str>) {
         if self.open {
@@ -227,7 +229,7 @@ impl OptionsPanel {
         if let Some(i) = tab.and_then(|n| TABS.iter().position(|t| *t == n)) {
             self.tab = i;
         }
-        self.only_extension = extension.map(String::from);
+        self.extensions.open(extension);
         self.listening = None;
         self.pad = None;
         self.wheel = None;
@@ -356,7 +358,7 @@ impl OptionsPanel {
         self.poll_pad(host);
         self.poll_wheel(host);
         let recently_cancelled = self.escape_at.is_some_and(|at| at.elapsed() < Duration::from_millis(200));
-        let modal_up = self.confirm.is_some() || self.alert.is_some() || self.names.is_some() || self.views.is_some();
+        let modal_up = self.confirm.is_some() || self.alert.is_some() || self.names.is_some() || self.views.is_some() || self.extensions.asking();
         if !modal_up && !self.capturing_keys() && !recently_cancelled && ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
             self.request_close(None);
         }
@@ -393,6 +395,11 @@ impl OptionsPanel {
                 let footer_h = 34.0 + OPTIONS_GRIP_HEIGHT + ui.spacing().item_spacing.y;
                 let body_h = (ui.available_height() - footer_h).max(80.0);
                 ui.allocate_ui(egui::vec2(ui.available_width(), body_h), |ui| {
+                    // The Extension Manager's list and panel each scroll by themselves.
+                    if TABS.get(self.tab).copied() == Some("Extensions") {
+                        self.extensions.show(ui, &t, &mut self.draft, host, self.in_race, &mut self.out);
+                        return;
+                    }
                     egui::ScrollArea::vertical().auto_shrink([false, false]).id_salt(("omc-options-page", self.tab)).show(ui, |ui| {
                         // Two columns of rows where the page is wide enough (`.opt-page`).
                         option_columns(ui, TABS.get(self.tab).copied() == Some("Keys"), |ui| match self.tab {
@@ -402,7 +409,6 @@ impl OptionsPanel {
                             3 => self.sound(ui, &t),
                             4 => self.keys(ui, &t, host),
                             5 => self.multiplayer(ui, &t),
-                            6 => self.extensions(ui, &t),
                             7 => self.advanced(ui, &t),
                             _ => self.data(ui, &t, host),
                         });
@@ -413,7 +419,16 @@ impl OptionsPanel {
                 ui.add_space((ui.available_height() - OPTIONS_GRIP_HEIGHT).max(0.0));
                 self.height_grip(ui, size.y, min_height, max_height, modal_up);
             });
+        // The game's own play: no imported mutator.
+        if std::mem::take(&mut self.mutators_off) {
+            self.extensions.mutators_off(&mut self.draft, host);
+        }
+        self.extensions.dialogs(ctx, &t, &mut self.draft, host, &mut self.out);
         self.dialogs(ctx, &t);
+        // An import or a removal acts at once, apart from the draft.
+        if self.stored.mounts != self.draft.mounts {
+            self.stored.mounts = self.draft.mounts.clone();
+        }
         std::mem::take(&mut self.out)
     }
 
@@ -1327,56 +1342,6 @@ impl OptionsPanel {
         muted(ui, &t.s("In a race: Enter (Chat) types a line, and Tab in the box changes who it goes to: everyone, your team, or a reply. Page Up and Page Down scroll back, /help lists the commands. With a gamepad, hold View and point the right stick for a quick message."));
     }
 
-    fn extensions(&mut self, ui: &mut Ui, t: &Tr) {
-        let shown: Vec<&'static omc_rules::extension_settings::Extension> = match &self.only_extension {
-            Some(id) => extension_by_id(id).into_iter().collect(),
-            None => EXTENSIONS.iter().collect(),
-        };
-        let names: Vec<&str> = shown.iter().map(|e| e.name).collect();
-        let at = self.subtabs(ui, t, "Extensions", &names);
-        let Some(ext) = shown.get(at) else { return };
-        ui.strong(t.s(ext.name));
-        if self.in_race {
-            muted(ui, &t.s("Changes here apply from the next race."));
-        }
-        muted(ui, &t.s(ext.description));
-        let now = settings_for_extension(&self.draft.extensions, ext.id);
-        for spec in ext.settings {
-            let current = now.get(spec.key).cloned().unwrap_or_else(|| spec.default_value());
-            let label = t.s(spec.label);
-            match spec.kind {
-                ExtKind::Number { min, max, step, .. } => {
-                    let mut v = current.as_f64().unwrap_or(min);
-                    // A row's control is laid right to left: the suffix first, so it reads after the figure.
-                    let changed = row(ui, &label, None, |ui| {
-                        if let Some(suffix) = spec.suffix {
-                            ui.label(t.s(suffix));
-                        }
-                        ui.add(egui::DragValue::new(&mut v).range(min..=max).speed(step.unwrap_or(1.0)).fixed_decimals(if step.is_some_and(|s| s.fract() != 0.0) { 2 } else { 0 })).changed()
-                    });
-                    if changed {
-                        let value = clamp_number(spec, Some(v));
-                        set_extension_setting(&mut self.draft.extensions, ext.id, spec.key, json_number(value));
-                    }
-                }
-                ExtKind::Boolean { enabled_by, .. } => {
-                    let on = enabled_by.is_none_or(|k| now.get(k).and_then(Value::as_bool).unwrap_or(false));
-                    let mut v = current.as_bool().unwrap_or(false);
-                    if toggle_enabled(ui, &label, &mut v, on, None) {
-                        set_extension_setting(&mut self.draft.extensions, ext.id, spec.key, Value::Bool(v));
-                    }
-                }
-                ExtKind::Select { options, .. } => {
-                    let mut v = options.iter().position(|(o, _)| Some(*o) == current.as_str()).unwrap_or(0);
-                    let list: Vec<(usize, String)> = options.iter().enumerate().map(|(i, (_, l))| (i, t.s(l))).collect();
-                    if choose(ui, &format!("opt-ext-{}-{}", ext.id, spec.key), &label, &mut v, &list, None) {
-                        set_extension_setting(&mut self.draft.extensions, ext.id, spec.key, Value::String(options[v].0.into()));
-                    }
-                }
-            }
-        }
-    }
-
     fn advanced(&mut self, ui: &mut Ui, t: &Tr) {
         let page = self.subtabs(ui, t, "Advanced", &["MTM1", "MTM2", "CP3", "CP4", "OMTM2", "Computer trucks", "CPR", "EVO", "Cameras", "Localization"]);
         let ir = self.in_race;
@@ -1531,6 +1496,7 @@ impl OptionsPanel {
                 if button(ui, &next_race(t, label, ir), Some(&t.s(hint))).clicked() {
                     apply(&mut self.draft);
                     apply_graphics(&mut self.draft, &self.hardware);
+                    self.mutators_off = true;
                 }
             }
         });
@@ -1751,6 +1717,7 @@ impl OptionsPanel {
 
     /// The mount list changed elsewhere (the POD manager opened from here): the draft follows.
     pub fn mounts_changed(&mut self, mounts: &omc_rules::mounts::Mounts) {
+        self.extensions.reload();
         self.stored.mounts = mounts.clone();
         self.draft.mounts = mounts.clone();
     }
@@ -2039,7 +2006,7 @@ fn pad_action_label(id: &str) -> &'static str {
 }
 
 /// Cancel and OK; `Some(true)` for OK.
-fn ok_cancel(ui: &mut Ui, t: &Tr) -> Option<bool> {
+pub(super) fn ok_cancel(ui: &mut Ui, t: &Tr) -> Option<bool> {
     ui.horizontal(|ui| {
         if ui.button(t.s("Cancel")).clicked() {
             return Some(false);
@@ -2353,7 +2320,7 @@ mod tests {
         let mut panel = OptionsPanel::new();
         panel.open(&Settings::default(), &mut host, Some("Display"), None);
         let strings = Strings::default();
-        let subs = [("Display", DISPLAY_TABS.len()), ("Keys", KEY_TABS.len()), ("Extensions", EXTENSIONS.len()), ("Advanced", 10), ("Data", 4)];
+        let subs = [("Display", DISPLAY_TABS.len()), ("Keys", KEY_TABS.len()), ("Advanced", 10), ("Data", 4)];
         for (tab, name) in TABS.iter().enumerate() {
             let n = subs.iter().find(|(page, _)| page == name).map(|(_, n)| *n).unwrap_or(1);
             for sub in 0..n {

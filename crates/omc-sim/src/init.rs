@@ -527,6 +527,12 @@ pub struct SessionInit {
     pub opponent_fps: Option<f64>,
     #[serde(default)]
     pub loose_wheels: LooseWheels,
+    /// The imported mutators the player has on, with their code, and what starts their `Math.random` (sim-worker.js
+    /// `init`'s `mutators`).
+    #[serde(skip)]
+    pub mutators: Vec<omc_rules::extensions::mutators::RaceMutator>,
+    #[serde(skip)]
+    pub mutator_seed: u32,
     /// A mode's trucks at another size (Tiny trucks; crate::truck_scale): 1 unless told. Their figures stay full size.
     #[serde(default)]
     pub truck_scale: Option<f64>,

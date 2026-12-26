@@ -18,6 +18,7 @@ pub mod effects_art;
 pub mod falls;
 pub mod evo_models;
 pub mod evo_track;
+pub mod extension_store;
 pub mod foreign_truck;
 pub mod ground;
 pub mod ground_box_mesh;

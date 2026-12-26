@@ -319,6 +319,8 @@ pub struct App {
     mode_action: Option<String>,
     /// Wheels damage's news for the player (race.js `looseWheelsFrame`).
     wheels_news: crate::race_mode::WheelsNews,
+    /// How many of the imported mutators' messages the player was told (`SimFrame::extension_messages`).
+    extension_messages_seen: usize,
     prompt: Option<String>,
     shot: Option<String>,
     overlay: Vec<String>,
@@ -489,6 +491,7 @@ impl App {
             watched_over: false,
             mode_action: None,
             wheels_news: Default::default(),
+            extension_messages_seen: 0,
             prompt: None,
             shot: None,
             overlay: Vec::new(),
@@ -546,13 +549,18 @@ impl App {
                 ghost.as_deref(),
             )
         });
-        self.names_mode = self.mode.as_ref().filter(|m| crate::race_mode::RaceMode::names_on(m.manifest, &self.shell.settings.extensions)).map(|_| omc_rules::names::NAMES_DRIVERS as u32);
+        self.names_mode = self.mode.as_ref().filter(|m| m.manifest.names).map(|_| omc_rules::names::NAMES_DRIVERS as u32);
         self.menu_race = Some(MenuRace { catalog, built });
     }
 
     /// The race plays an extension mode that does not keep the track's race (race.js `gameMode && !keepsRace`).
     fn own_race_mode(&self) -> bool {
         self.mode.as_ref().is_some_and(|m| !m.manifest.keeps_race)
+    }
+
+    /// The race runs an imported mutator: it takes no record.
+    fn mutated(&self) -> bool {
+        self.menu_race.as_ref().is_some_and(|m| !m.built.mutators.is_empty())
     }
 
     /// The player left the race to the autopilot (Leave and watch): its row is shown, not counted.
@@ -1350,6 +1358,7 @@ impl App {
         self.loose_parts = Default::default();
         self.truck_flags = Default::default();
         self.wheels_news = Default::default();
+        self.extension_messages_seen = 0;
         self.lamps = vec![omc_rules::truck_lights::lamps_at_start(omc_rules::truck_lights::weather_lamps(self.weather)); self.truck_count];
         let sim = sim_thread::spawn(race.session);
         // A mode that owns the Crash Damage key (Combat) has damage always on (race.js `createCrashDamage`'s `enabled`).
@@ -1891,6 +1900,7 @@ impl App {
                 }
             }
             // The extension's HUD, messages and sounds, and Time Attack's laps (race.js `showExtension`, `timeAttackFrame`).
+            let mutated = self.menu_race.as_ref().is_some_and(|m| !m.built.mutators.is_empty());
             if let (Some(m), Some(r)) = (self.mode.as_mut(), frame.race.as_ref()) {
                 let strings = self.shell.strings();
                 let t = |tag: &str, args: &[&str]| strings.t(tag, args);
@@ -1924,10 +1934,16 @@ impl App {
                 }
                 // A beaten lap's ghost kept with the player's data (`saveUserData`; its key is refused there, as in
                 // OpenMTM2: docs/OPENMTM2_BUGS.md).
-                if let Some((key, text)) = news.save_ghost {
+                // Not one driven with an imported mutator on.
+                if let Some((key, text)) = news.save_ghost.filter(|_| !mutated) {
                     let _ = crate::user_data::UserData::new(&crate::storage::config_dir()).write(&key, &serde_json::Value::String(text));
                 }
             }
+            // What became of an imported mutator (race.js `r.messages`).
+            for message in frame.extension_messages.iter().skip(self.extension_messages_seen) {
+                race_message(&mut self.chat, &mut self.caption, &self.shell.settings, message.say(&self.shell.strings()), 4.0);
+            }
+            self.extension_messages_seen = self.extension_messages_seen.max(frame.extension_messages.len());
             // Wheels damage's news (`looseWheelsFrame`), as the caption's.
             if let Some(w) = &frame.wheels {
                 let strings = self.shell.strings();
@@ -3969,8 +3985,10 @@ impl App {
     fn exit(&mut self, e: RaceExit) {
         self.set_paused(false);
         // Time Attack: leaving banks the best lap driven to the Hall of Fame (race.js `leave`, `bankTimeAttack`).
+        let mutated = self.mutated();
         if let (RaceExit::Leave, Some(m)) = (&e, self.mode.as_mut()) {
-            self.banked = m.bank(&crate::storage::iso_now()[..10]);
+            // A lap driven with an imported mutator on is no record.
+            self.banked = m.bank(&crate::storage::iso_now()[..10]).filter(|_| !mutated);
         }
         // Leaving a network race (race.js `leave`): our truck goes to the autopilot everywhere, then the lobby.
         if let (RaceExit::Leave, Some(n)) = (&e, self.net.as_mut()) {
