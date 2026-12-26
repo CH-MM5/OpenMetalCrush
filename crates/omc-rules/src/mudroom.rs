@@ -831,6 +831,14 @@ pub struct MudroomPendingRace {
     pub event_id: String,
 }
 
+/// A request to toggle an own event's cancelled state on the server.
+#[derive(Debug, Clone, PartialEq)]
+pub struct MudroomCancelRequest {
+    pub event_id: String,
+    /// `true` cancels the event (server keeps its record); `false` restores it.
+    pub cancelled: bool,
+}
+
 /// A finished or abandoned attempt waiting to be sent to the server.
 #[derive(Debug, Clone, PartialEq)]
 pub struct MudroomAttemptRequest {
@@ -904,9 +912,9 @@ pub struct MudroomData {
     /// The player wants to send their finished/abandoned attempt to the server.
     #[serde(skip)]
     pub request_attempt: Option<MudroomAttemptRequest>,
-    /// The player cancelled their own server-synced event: the app deletes it on the server (runtime).
+    /// The player toggled cancellation on their own server-synced event: the app updates it on the server (runtime).
     #[serde(skip)]
-    pub request_cancel: Option<String>,
+    pub request_cancel: Option<MudroomCancelRequest>,
     /// A player-identification request is already in flight (runtime).
     #[serde(skip)]
     pub connecting: bool,
@@ -1057,6 +1065,15 @@ impl MudroomData {
             }
             MudroomOpen::Wall => {}
         }
+    }
+
+    /// Toggles/sets the cancelled mark on a local (unsynced) own event; a synced one waits for the server answer.
+    pub fn set_event_cancelled(&mut self, event_id: &str, cancelled: bool) {
+        if let Some(ev) = self.event_mut(event_id) {
+            ev.cancelled = cancelled;
+            ev.updated_ms = ev.modified_ms().max(now_unix_ms());
+        }
+        self.sort_wall();
     }
 
     /// Marks an event as modified now and re-sorts the wall by latest modification.

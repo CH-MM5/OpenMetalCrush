@@ -1269,9 +1269,10 @@ impl Game {
                     data.dirty.mudroom = true;
                 }
                 MudroomDone::Cancelled { event } => {
+                    let cancelled = event.cancelled;
                     mud.put_event(event);
                     mud.online = Some(true);
-                    mud.toast = Some("Event cancelled.".into());
+                    mud.toast = Some(if cancelled { "Event cancelled." } else { "Event restored." }.into());
                     data.dirty.mudroom = true;
                 }
                 MudroomDone::Failed { what, message } => {
@@ -1287,7 +1288,7 @@ impl Game {
                     } else if what == "attempt" {
                         mud.request_attempt = None;
                     } else if what == "cancel" {
-                        mud.toast = Some(format!("Couldn't cancel the event on the server — {message}"));
+                        mud.toast = Some(format!("Couldn't update the event on the server — {message}"));
                     }
                 }
             }
@@ -1327,13 +1328,14 @@ impl Game {
                 sync.send(MudroomJob::Wall { base: base.clone(), refs: mud.known.clone() });
             }
         }
-        if let Some(event_id) = mud.request_cancel.take() {
+        if let Some(req) = mud.request_cancel.take() {
             if !base.is_empty() {
                 sync.send(MudroomJob::Cancel {
                     base: base.clone(),
                     player: mud.player_id.clone(),
                     token: mud.player_token.clone(),
-                    event_id,
+                    event_id: req.event_id,
+                    cancelled: req.cancelled,
                 });
             }
         }

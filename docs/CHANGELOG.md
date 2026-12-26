@@ -245,14 +245,15 @@
   Multiplayer has a **Default server** field under Mudroom Events for the server used for posting events and the
   wall; it starts at the local `http://127.0.0.1:47653` (`mudroomd`), empty falls back to that default, and event
   links still open the server named in the link. On an event's page
-  the presenter's own uncancelled event gets **Cancel Event**, while every other event (another presenter's, a local
-  poster, or an already cancelled event) gets **Discard Poster** so every poster can be removed: both are small keys
-  in the upper-right corner (away from Share/GO and the latter a plain rectangular button) and both ask for
-  confirmation first; the posted page has the same key. Cancelling a synced event
-  sends the host-authenticated `DELETE` to the server, which marks it `cancelled` (keeping its record and page marked
-  CANCELLED and refusing new attempts); the poster stays on the wall with a CANCELLED stamp and a disabled GO. An
-  unsynced own event is removed locally; discarding a server poster removes it only from this client's wall and known
-  list. `--mudroom <event URL or slug>` opens an event directly. The server's event page has an **Open in OpenMetalCrush**
+  the presenter's own poster gets a small rectangular upper-right **Cancel Event / Uncancel Event** toggle (away
+  from Share/GO) with no confirmation dialog: synced events send the host-authenticated
+  `POST /api/mudroom/events/:id/cancel` with `{ cancelled: true|false }` so the server marks/restores `cancelled`
+  (keeping the record and page, refusing new attempts while cancelled, clearing `cancelledMs` on restore), and an
+  unsynced event toggles locally. The poster stays on the wall with a CANCELLED stamp and disabled GO while cancelled;
+  the same button becomes **Uncancel Event** and a rectangular **Discard Poster** appears under it (with a confirmation)
+  to remove the poster from this client's wall and known list. Every other event (another presenter's or a local
+  poster) gets **Discard Poster** in that upper-right spot, with confirmation, removing only this client's copy; the
+  posted page has the same controls. `--mudroom <event URL or slug>` opens an event directly. The server's event page has an **Open in OpenMetalCrush**
   button that calls OMC's loopback handoff listener at `http://127.0.0.1:47654/open?event=<event URL>` (port 47654,
   distinct from the Mudroom server's 47653), so it works on every platform without URL-scheme registration while OMC
   is running; the listener brings OMC's window to the foreground (restoring it if minimized) and reports JSON

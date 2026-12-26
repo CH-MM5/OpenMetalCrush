@@ -16,8 +16,8 @@ pub enum MudroomJob {
     Wall { base: String, refs: Vec<String> },
     Post { base: String, player: String, token: String, temp_id: String, body: Value },
     Attempt { base: String, player: String, token: String, event_id: String, body: Value },
-    /// Cancel an own server event (host only): DELETE /api/mudroom/events/:id.
-    Cancel { base: String, player: String, token: String, event_id: String },
+    /// Toggle an own server event's cancelled mark (host only): POST /api/mudroom/events/:id/cancel.
+    Cancel { base: String, player: String, token: String, event_id: String, cancelled: bool },
 }
 
 /// What came back, applied on the main thread.
@@ -143,10 +143,11 @@ fn run_job(agent: &ureq::Agent, job: MudroomJob) -> MudroomDone {
                 Err(message) => MudroomDone::Failed { what: "attempt", message },
             }
         }
-        MudroomJob::Cancel { base, player, token, event_id } => {
+        MudroomJob::Cancel { base, player, token, event_id, cancelled } => {
             let headers = [("x-mudroom-player", player), ("x-mudroom-token", token)];
             let encoded: String = url::form_urlencoded::byte_serialize(event_id.as_bytes()).collect();
-            match call_json(agent, "DELETE", &format!("{base}/api/mudroom/events/{encoded}"), None, &headers) {
+            let body = json!({ "cancelled": cancelled });
+            match call_json(agent, "POST", &format!("{base}/api/mudroom/events/{encoded}/cancel"), Some(&body), &headers) {
                 Ok(v) => match event_of(&v) {
                     Ok(event) => MudroomDone::Cancelled { event },
                     Err(message) => MudroomDone::Failed { what: "cancel", message },
@@ -270,7 +271,7 @@ mod tests {
         serve_one(listener, CANCELLED, tx);
         let sync = MudroomSync::start();
         sync.send(MudroomJob::Cancel {
-            base: format!("http://127.0.0.1:{port}"), player: "me".into(), token: "tok".into(), event_id: "e1".into(),
+            base: format!("http://127.0.0.1:{port}"), player: "me".into(), token: "tok".into(), event_id: "e1".into(), cancelled: true,
         });
         let mut done = None;
         for _ in 0..200 {
@@ -288,7 +289,8 @@ mod tests {
             }
             other => panic!("unexpected {other:?}"),
         }
-        assert!(request.starts_with("DELETE /api/mudroom/events/e1 HTTP/1.1"), "{request}");
+        assert!(request.starts_with("POST /api/mudroom/events/e1/cancel HTTP/1.1"), "{request}");
         assert!(request.to_ascii_lowercase().contains("x-mudroom-token: tok"), "{request}");
+        assert!(request.contains("\"cancelled\":true"), "{request}");
     }
 }
