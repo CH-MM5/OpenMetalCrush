@@ -260,16 +260,18 @@
   cache-busting query so Discord does not reuse an old preview.
 - **Poster photos from the race replay** (`photo.rs`, `replay_bar::PHOTO_CAMERAS`): after a Mudroom race finishes, the
   race replay is stepped silently through the replay (no race music or FPS overlay) and pre-generates a selection of
-  4:3 whole-view screenshots (`480 x 360`): four moments between the green light and the player's finish (never the
-  countdown or after the finish), for each of the three poster cameras `RIGHT`, `BIG
-  FRONT` and `RACE CAM` (the `COCKPIT` and `BLIMP` views are gone; a locked competitor captures only the presenter's
-  camera; `RACE CAM` crops 1.3x tighter around the centered truck so it fills the photo like the chase cameras). The presenter's camera at the middle moment is used automatically, and the big poster's photo chooser then
-  lets the player click any pre-generated screenshot to update the poster instantly without replaying or re-rendering
-  the race (`USE THIS PHOTO` closes the chooser). Scrolling up over the right poster photo or the picker zooms the
-  candidate photos in (up to 4x), and scrolling down zooms back out below fit (down to 0.5x, showing the whole photo
-  on a dark mat) so a shot can be inspected before choosing; a non-presenter truck zooms its own lineup photo on the
-  poster instead of the presenter's top photo, a tiny `scroll to zoom` note sits beside the chooser, and the picker
-  header shows the zoom factor. The flyer's main picture and lineup cells draw the chosen replay
+  full render-area screenshots at the old central 4:3 crop's detail (`640 x 360` for a 16:9 view, `480 x 360` for
+  4:3): four moments between the green light and the player's finish (never the countdown or after the finish), for
+  each of the three poster cameras `RIGHT`, `BIG FRONT` and `RACE CAM` (the `COCKPIT` and `BLIMP` views are gone; a
+  locked competitor captures only the presenter's camera). The presenter's camera at the middle moment is used
+  automatically. Poster views and the 456 x 620 poster PNG default-zoom each capture to the old centered 4:3 crop
+  (`RACE CAM` 1.3x tighter around the truck), so zooming out reveals the rest of the render area without dark
+  matting. The big poster's photo chooser lets the player click any pre-generated screenshot to update the poster
+  instantly without replaying or re-rendering the race (`USE THIS PHOTO` closes the chooser). Scrolling up over the
+  right poster photo or the picker zooms the candidate photos in (up to 4x), and scrolling down zooms out toward the
+  whole render area (stopping when it covers the photo frame, never leaving black bars) so a shot can be inspected
+  before choosing; a non-presenter truck zooms its own lineup photo on the poster instead of the presenter's top
+  photo, a tiny `scroll to zoom` note sits beside the chooser, and the picker header shows the zoom factor. The flyer's main picture and lineup cells draw the chosen replay
   photos; the game also renders the complete 456 x 620 poster PNG (with those photos) and uploads it as
   `posterImage`. The poster PNG keeps its sheet/tape margin transparent so the tape shows on the server's green
   wall or any page embedding it (the server's poster shadow follows the alpha shape). The server stores and serves those bytes blindly, with a static placeholder fallback, and never draws

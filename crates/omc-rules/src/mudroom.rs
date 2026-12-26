@@ -34,6 +34,27 @@ pub const RUN_TIMES_MS: [u32; 3] = [101_200, 100_550, 99_900];
 pub const DRAFT_LOST: [u8; 3] = [2, 1, 0];
 /// Where the Mudroom server listens when the player has not set another address.
 pub const DEFAULT_SERVER: &str = "http://127.0.0.1:47653";
+/// The Mudroom camera index of RaceCam (`PHOTO_CAMERAS`) and how much tighter its default crop is around the truck.
+pub const RACE_CAM_INDEX: u8 = 2;
+pub const RACE_CAM_ZOOM: f32 = 1.3;
+/// The 4:3 crop every poster photo showed before screenshots stored the whole render area.
+pub const PHOTO_CROP_ASPECT: f32 = 4.0 / 3.0;
+
+/// The default source rectangle `[x, y, w, h]` in a captured photo for a destination of `target_aspect`: the
+/// centered 4:3 crop the old screenshots stored (and RaceCam's 1.3x tighter crop), then cover-cropped to the target
+/// aspect. Images already at 4:3 or narrower are legacy screenshots and use their whole frame. Centered in the source.
+pub fn default_photo_crop(img_w: f32, img_h: f32, target_aspect: f32, camera: u8) -> [f32; 4] {
+    let (iw, ih) = (img_w.max(1.0), img_h.max(1.0));
+    let target = target_aspect.max(0.001);
+    let full_render = iw / ih > PHOTO_CROP_ASPECT + 0.001;
+    let (cw, ch) = if full_render { (ih * PHOTO_CROP_ASPECT, ih) } else { (iw, ih) };
+    let cam = if full_render && camera.min(RACE_CAM_INDEX) == RACE_CAM_INDEX { RACE_CAM_ZOOM } else { 1.0 };
+    let (cw, ch) = (cw / cam, ch / cam);
+    let (vw, vh) = if cw / ch > target { (ch * target, ch) } else { (cw, cw / target) };
+    let (vw, vh) = (vw.min(iw), vh.min(ih));
+    let (ox, oy) = ((iw - cw) / 2.0, (ih - ch) / 2.0);
+    [ox + (cw - vw) / 2.0, oy + (ch - vh) / 2.0, vw, vh]
+}
 
 /// The event's rule chips: `SLOTS`, `ATTEMPTS`, `LAPS`, `GHOST`, condition, track.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -2007,6 +2028,23 @@ mod tests {
         // Picking a new screenshot explicitly still updates it.
         ev.choose_photo(2, "data:image/png;base64,BBBB".into());
         assert_eq!(ev.event(FIRST_EVENT_ID).unwrap().racer("me").unwrap().shot_image, png2);
+    }
+
+    #[test]
+    fn full_render_photos_default_to_the_old_4x3_crop_and_racecam_tightens_it() {
+        // A 16:9 full-render capture: the old screenshot was its central 4:3 area (480 of 640 wide, full height).
+        let c = default_photo_crop(640.0, 360.0, 4.0 / 3.0, 0);
+        assert!((c[0] - 80.0).abs() < 0.01 && c[1].abs() < 0.01 && (c[2] - 480.0).abs() < 0.01 && (c[3] - 360.0).abs() < 0.01, "{c:?}");
+        // The 2:1 poster hero covered that 4:3 area: full width, central 240 rows.
+        let h = default_photo_crop(640.0, 360.0, 2.0, 0);
+        assert!((h[0] - 80.0).abs() < 0.01 && (h[1] - 60.0).abs() < 0.01 && (h[2] - 480.0).abs() < 0.01 && (h[3] - 240.0).abs() < 0.01, "{h:?}");
+        // RaceCam is 1.3x tighter around the center.
+        let r = default_photo_crop(640.0, 360.0, 4.0 / 3.0, RACE_CAM_INDEX);
+        assert!((r[2] - 480.0 / RACE_CAM_ZOOM).abs() < 0.01 && (r[3] - 360.0 / RACE_CAM_ZOOM).abs() < 0.01, "{r:?}");
+        assert!((r[0] + r[2] / 2.0 - 320.0).abs() < 0.01 && (r[1] + r[3] / 2.0 - 180.0).abs() < 0.01);
+        // A legacy 4:3 screenshot already carries its crop: only the target-aspect cover crop happens (no cam zoom).
+        let legacy = default_photo_crop(480.0, 360.0, 2.0, RACE_CAM_INDEX);
+        assert!((legacy[0]).abs() < 0.01 && (legacy[1] - 60.0).abs() < 0.01 && (legacy[2] - 480.0).abs() < 0.01 && (legacy[3] - 240.0).abs() < 0.01, "{legacy:?}");
     }
 
     #[test]

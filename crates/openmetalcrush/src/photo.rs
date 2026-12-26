@@ -1,19 +1,18 @@
-//! Turning a frame of the race replay into a Mudroom poster photo (OMC only): the whole camera view is scaled into
-//! a 4:3 picture (`480 x 360`), centered and aspect-preserved, and encoded as a PNG data URL. Every poster view and
-//! the 456 x 620 poster PNG draw it aspect-preserved (cover), so it is never stretched or squashed.
+//! Turning a frame of the race replay into a Mudroom poster photo (OMC only): the whole render area is scaled
+//! aspect-preserved to the same detail as the old central 4:3 poster crop (e.g. `640 x 360` for a 16:9 view, `480 x
+//! 360` for 4:3) and encoded as a PNG data URL. Poster views and the 456 x 620 poster PNG default-zoom that full
+//! capture to the old centered 4:3 crop (and RaceCam's tighter crop), so zooming out reveals the whole render area
+//! without stretching or black matting.
 
 use base64::Engine;
 use omc_rules::mudroom::MudroomPhotoChoice;
+#[cfg(test)]
+pub use omc_rules::mudroom::RACE_CAM_ZOOM;
 
-/// Every poster screenshot is 4:3 (`480 x 360`), whatever the window's shape.
+/// The old 4:3 poster screenshot size (`480 x 360`), still the default central crop's detail in a full capture.
 pub const PHOTO_W: usize = 480;
 pub const PHOTO_H: usize = 360;
 pub const PHOTO_ASPECT: f32 = 4.0 / 3.0;
-/// RaceCam stands back down the straight, so its poster screenshot crops in around the centered truck to make it
-/// fill the picture like the chase-camera shots.
-pub const RACE_CAM_ZOOM: f32 = 1.3;
-/// The Mudroom camera index of RaceCam (`PHOTO_CAMERAS`).
-pub const RACE_CAM_INDEX: u8 = 2;
 
 /// The warm manila paper the posters use (matches the server's `PAPER`).
 pub const PAPER_RGB: [u8; 3] = [239, 227, 200];
@@ -66,6 +65,7 @@ pub fn crop_4x3_rect(w: usize, h: usize) -> (usize, usize, usize, usize) {
 }
 
 /// The centered 4:3 crop of a frame zoomed by `zoom` (> 1 crops tighter around the frame's centre).
+#[cfg(test)]
 pub fn crop_4x3_zoom_rect(w: usize, h: usize, zoom: f32) -> (usize, usize, usize, usize) {
     let (_, _, cw, ch) = crop_4x3_rect(w, h);
     if cw == 0 || ch == 0 {
@@ -78,6 +78,20 @@ pub fn crop_4x3_zoom_rect(w: usize, h: usize, zoom: f32) -> (usize, usize, usize
     ((w - nw) / 2, (h - nh) / 2, nw, nh)
 }
 
+/// The PNG size of a full render-area capture of `w` x `h`: the whole frame at the detail the old central 4:3
+/// crop had (`480 x 360` for 4:3, `640 x 360` for 16:9), never stretching.
+pub fn full_photo_size(w: usize, h: usize) -> (usize, usize) {
+    if w == 0 || h == 0 {
+        return (0, 0);
+    }
+    let (_, _, cw, ch) = crop_4x3_rect(w, h);
+    if cw == 0 || ch == 0 {
+        return (0, 0);
+    }
+    let scale = (PHOTO_W as f32 / cw as f32).min(PHOTO_H as f32 / ch as f32);
+    (((w as f32 * scale).round() as usize).max(1), ((h as f32 * scale).round() as usize).max(1))
+}
+
 /// Crops the frame to 4:3 and resamples it to `PHOTO_W` x `PHOTO_H` RGBA (bilinear).
 #[cfg(test)]
 pub fn crop_and_resize(w: usize, h: usize, rgba: &[u8]) -> Vec<u8> {
@@ -86,8 +100,19 @@ pub fn crop_and_resize(w: usize, h: usize, rgba: &[u8]) -> Vec<u8> {
 }
 
 /// Crops `rgba` to `(cx, cy, cw, ch)` and resamples it to `PHOTO_W` x `PHOTO_H` RGBA (bilinear).
-pub fn crop_and_resize_rect(w: usize, h: usize, rgba: &[u8], (cx, cy, cw, ch): (usize, usize, usize, usize)) -> Vec<u8> {
-    let mut out = vec![0u8; PHOTO_W * PHOTO_H * 4];
+#[cfg(test)]
+pub fn crop_and_resize_rect(w: usize, h: usize, rgba: &[u8], rect: (usize, usize, usize, usize)) -> Vec<u8> {
+    resize_rect(w, h, rgba, rect, (PHOTO_W, PHOTO_H))
+}
+
+/// Resamples the source rectangle `(cx, cy, cw, ch)` of `rgba` to `(ow, oh)` RGBA with bilinear filtering.
+pub fn resize_rect(
+    w: usize, h: usize, rgba: &[u8], (cx, cy, cw, ch): (usize, usize, usize, usize), (ow, oh): (usize, usize),
+) -> Vec<u8> {
+    if ow == 0 || oh == 0 {
+        return Vec::new();
+    }
+    let mut out = vec![0u8; ow * oh * 4];
     if w == 0 || h == 0 || cw == 0 || ch == 0 || rgba.len() < w * h * 4 {
         return out;
     }
@@ -100,18 +125,18 @@ pub fn crop_and_resize_rect(w: usize, h: usize, rgba: &[u8], (cx, cy, cw, ch): (
         let y = y.min(h - 1);
         rgba[(y * w + x) * 4 + c] as f32
     };
-    for oy in 0..PHOTO_H {
-        for ox in 0..PHOTO_W {
+    for oy in 0..oh {
+        for ox in 0..ow {
             // Center of the destination pixel in source crop coordinates.
-            let sx = cx as f32 + ((ox as f32 + 0.5) * cw as f32 / PHOTO_W as f32) - 0.5;
-            let sy = cy as f32 + ((oy as f32 + 0.5) * ch as f32 / PHOTO_H as f32) - 0.5;
+            let sx = cx as f32 + ((ox as f32 + 0.5) * cw as f32 / ow as f32) - 0.5;
+            let sy = cy as f32 + ((oy as f32 + 0.5) * ch as f32 / oh as f32) - 0.5;
             let x0 = sx.floor().max(0.0) as usize;
             let y0 = sy.floor().max(0.0) as usize;
             let tx = (sx - x0 as f32).clamp(0.0, 1.0);
             let ty = (sy - y0 as f32).clamp(0.0, 1.0);
             let x1 = (x0 + 1).min(cx + cw - 1).min(w - 1);
             let y1 = (y0 + 1).min(cy + ch - 1).min(h - 1);
-            let o = (oy * PHOTO_W + ox) * 4;
+            let o = (oy * ow + ox) * 4;
             for c in 0..3 {
                 let a = sample(x0, y0, c);
                 let b = sample(x1, y0, c);
@@ -156,9 +181,9 @@ pub fn data_url(png: &[u8]) -> String {
     format!("data:image/png;base64,{}", base64::engine::general_purpose::STANDARD.encode(png))
 }
 
-/// What the automatic post-race screenshot capture hands back: the default chosen photo, every captured 4:3
-/// screenshot candidate (for the big poster's photo editor), the race replay as text for soft ghosts and the truck
-/// file the replay was recorded with.
+/// What the automatic post-race screenshot capture hands back: the default chosen photo, every captured full
+/// render-area screenshot candidate (for the big poster's photo editor), the race replay as text for soft ghosts and
+/// the truck file the replay was recorded with.
 #[derive(Clone, Debug, Default)]
 pub struct PhotoResult {
     pub data_url: Option<String>,
@@ -169,20 +194,19 @@ pub struct PhotoResult {
     pub cam: u8,
 }
 
-/// A frame's pixels scaled into a 4:3 poster screenshot data URL for Mudroom poster camera `cam` (None when the
-/// frame is empty or encoding fails): RaceCam crops tighter around its centered truck; the chase cameras keep the
-/// whole 4:3 view.
-pub fn photo_from_frame_for_cam(w: usize, h: usize, rgba: &[u8], cam: u8) -> Option<String> {
+/// A frame's whole render area scaled into a poster screenshot data URL (None when the frame is empty or encoding
+/// fails). The entire frame is kept at the old central 4:3 crop's detail; poster views and the poster PNG apply the
+/// old 4:3 (and RaceCam) crop as their default zoom from the camera metadata, so zooming out reveals the rest.
+pub fn photo_from_frame_for_cam(w: usize, h: usize, rgba: &[u8], _cam: u8) -> Option<String> {
     if w == 0 || h == 0 || rgba.len() < w * h * 4 {
         return None;
     }
-    let rect = if cam.min(RACE_CAM_INDEX) == RACE_CAM_INDEX {
-        crop_4x3_zoom_rect(w, h, RACE_CAM_ZOOM)
-    } else {
-        crop_4x3_rect(w, h)
-    };
-    let scaled = crop_and_resize_rect(w, h, rgba, rect);
-    let png = encode_png(PHOTO_W, PHOTO_H, &scaled).ok()?;
+    let (ow, oh) = full_photo_size(w, h);
+    if ow == 0 || oh == 0 {
+        return None;
+    }
+    let scaled = resize_rect(w, h, rgba, (0, 0, w, h), (ow, oh));
+    let png = encode_png(ow, oh, &scaled).ok()?;
     Some(data_url(&png))
 }
 
@@ -194,6 +218,10 @@ mod tests {
     fn screenshots_are_4_by_3_and_preserve_the_whole_view() {
         assert_eq!((PHOTO_W, PHOTO_H), (480, 360));
         assert!((PHOTO_W as f32 / PHOTO_H as f32 - PHOTO_ASPECT).abs() < 1e-6);
+        assert_eq!(full_photo_size(960, 540), (640, 360), "a 16:9 render keeps its whole width at the old 4:3 detail");
+        assert_eq!(full_photo_size(640, 480), (480, 360), "a 4:3 render is 480 x 360");
+        assert_eq!(full_photo_size(1280, 720), (640, 360));
+        assert_eq!(full_photo_size(0, 0), (0, 0));
         // A 16:9 camera view keeps its full height and is scaled to 4:3 (no squashing, truck fully in frame).
         let (x, y, w, h) = crop_4x3_rect(960, 540);
         assert_eq!((x, y, w, h), (120, 0, 720, 540));
@@ -295,7 +323,9 @@ mod tests {
         let url = photo_from_frame_for_cam(w, h, &rgba, 0).unwrap();
         let png = base64::engine::general_purpose::STANDARD.decode(url.strip_prefix("data:image/png;base64,").unwrap()).unwrap();
         assert_eq!(&png[..8], &[0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
-        assert_eq!(u32::from_be_bytes([png[16], png[17], png[18], png[19]]), PHOTO_W as u32);
-        assert_eq!(u32::from_be_bytes([png[20], png[21], png[22], png[23]]), PHOTO_H as u32);
+        let (ow, oh) = full_photo_size(w, h);
+        assert_eq!((ow, oh), (640, 360), "the wide capture keeps the whole render area");
+        assert_eq!(u32::from_be_bytes([png[16], png[17], png[18], png[19]]), ow as u32);
+        assert_eq!(u32::from_be_bytes([png[20], png[21], png[22], png[23]]), oh as u32);
     }
 }

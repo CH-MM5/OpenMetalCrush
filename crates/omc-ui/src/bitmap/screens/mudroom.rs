@@ -58,6 +58,9 @@ const PICKER_COLS: usize = 2;
 const PICKER_GAP: f32 = 4.0;
 const PHOTO_ZOOM_MIN: f32 = 0.5;
 const PHOTO_ZOOM_MAX: f32 = 4.0;
+/// Effective zoom (relative to covering the frame with the whole image) is clamped to this range: below 1 would
+/// show dark matting, so zooming out stops at the whole render area filling the frame.
+const PHOTO_EFFECTIVE_MAX: f32 = 8.0;
 
 #[derive(Debug, Clone, PartialEq)]
 enum View {
@@ -418,9 +421,9 @@ fn draw_photo(ui: &mut Ui, ctx: &mut MenuContext, r: Rect, shot: &MudroomShot, r
     let mut real = false;
     if let Some(img) = img {
         real = true;
-        // Cover the frame, zooming around the centre (below 1x the whole photo shows against a dark mat).
-        ui.fill(r, [18, 16, 14, 255]);
-        let dst = zoom_destination(img.width as f32, img.height.max(1) as f32, r, zoom);
+        // Cover the frame, defaulting to the old 4:3 (and RaceCam) crop and zooming only at/above full frame cover.
+        let z = photo_effective_zoom(img.width as f32, img.height.max(1) as f32, r, shot.cam, zoom);
+        let dst = zoom_destination(img.width as f32, img.height.max(1) as f32, r, z);
         ui.image(&img, [0.0, 0.0, img.width as f32, img.height as f32], dst, smooth);
     } else {
         draw_landscape(ui, r, &shot.condition, (rules.track.len() + shot.cam as usize) % 7);
@@ -508,19 +511,31 @@ fn draw_helmet(ui: &mut Ui, r: Rect, name: &str, shot: Option<&MudroomShot>, dar
     ui.fill([cx - rad * 0.10, cy - rad * 0.95, rad * 0.20, rad * 0.70], [250, 250, 250, 220]);
 }
 
-/// Where a whole image of `img_w` x `img_h` lands to cover `r` at `zoom` (1 = fitted cover, below 1 = zoomed out
-/// onto a dark mat, above 1 = zoomed into the centre), clipped to `r` when drawn.
+/// Where a whole image of `img_w` x `img_h` lands to cover `r` at `zoom` (>= 1 = cover, above 1 = zoomed into
+/// the centre), clipped to `r` when drawn.
 fn zoom_destination(img_w: f32, img_h: f32, r: Rect, zoom: f32) -> Rect {
-    let zoom = zoom.clamp(PHOTO_ZOOM_MIN, PHOTO_ZOOM_MAX);
+    let zoom = zoom.clamp(1.0, PHOTO_EFFECTIVE_MAX);
     let scale = (r[2] / img_w.max(1.0)).max(r[3] / img_h.max(1.0)) * zoom;
     let (w, h) = (img_w * scale, img_h * scale);
     [r[0] + (r[2] - w) / 2.0, r[1] + (r[3] - h) / 2.0, w, h]
 }
 
-fn draw_image_zoom(ui: &mut Ui, img: &crate::bitmap::draw::Image, r: Rect, smooth: bool, zoom: f32) {
+/// The photo chooser's user zoom (1 = the old centered 4:3 default) as an effective whole-image cover zoom for
+/// this target: full render-area photos zoom down to the whole frame covering the rect (never dark matting), while
+/// legacy 4:3 screenshots use their whole frame already.
+fn photo_effective_zoom(img_w: f32, img_h: f32, r: Rect, camera: u8, user_zoom: f32) -> f32 {
+    let target = r[2] / r[3].max(1.0);
+    let crop = default_photo_crop(img_w, img_h, target, camera);
+    let crop_scale = (r[2] / crop[2].max(1.0)).max(r[3] / crop[3].max(1.0));
+    let cover_scale = (r[2] / img_w.max(1.0)).max(r[3] / img_h.max(1.0));
+    let baseline = crop_scale / cover_scale.max(0.0001);
+    (baseline * user_zoom).clamp(1.0, PHOTO_EFFECTIVE_MAX)
+}
+
+fn draw_image_zoom(ui: &mut Ui, img: &crate::bitmap::draw::Image, r: Rect, smooth: bool, user_zoom: f32, camera: u8) {
     let old = ui.clip_push(r);
-    ui.fill(r, [18, 16, 14, 255]);
-    let dst = zoom_destination(img.width as f32, img.height.max(1) as f32, r, zoom);
+    let z = photo_effective_zoom(img.width as f32, img.height.max(1) as f32, r, camera, user_zoom);
+    let dst = zoom_destination(img.width as f32, img.height.max(1) as f32, r, z);
     ui.image(img, [0.0, 0.0, img.width as f32, img.height as f32], dst, smooth);
     ui.clip_pop(old);
 }
@@ -638,7 +653,7 @@ fn draw_sheet(
     if s.has_photo {
         let replay_photo = s.photo_image.as_deref().and_then(|data| ctx.art.decode_photo(data));
         if let Some(img) = replay_photo.as_ref() {
-            draw_image_zoom(ui, img, hero, scale > 1.1, hero_zoom);
+            draw_image_zoom(ui, img, hero, scale > 1.1, hero_zoom, s.photo.cam);
         } else {
             draw_photo(ui, ctx, hero, &s.photo, &s.rules, scale > 1.1, hero_zoom);
         }
@@ -728,7 +743,7 @@ fn draw_sheet(
         if let Some(r) = racer {
             let tile_zoom = if zoom_racer.is_some_and(|id| id == r.id) { photo_zoom } else { 1.0 };
             match r.shot_image.as_deref().and_then(|data| ctx.art.decode_photo(data)) {
-                Some(img) => draw_image_zoom(ui, &img, image, scale > 1.1, tile_zoom),
+                Some(img) => draw_image_zoom(ui, &img, image, scale > 1.1, tile_zoom, r.shot.as_ref().map_or(0, |s| s.cam)),
                 None => draw_helmet(ui, image, &r.name, r.shot.as_ref(), false),
             }
             ui.fill(footer, [246, 237, 216, 255]);
@@ -978,7 +993,7 @@ impl Mudroom {
         }
     }
 
-    /// The big poster's pre-captured photo chooser: the race's 4:3 screenshots sit in a gold-framed column beside
+    /// The big poster's pre-captured photo chooser: the race's full render-area screenshots sit in a gold-framed column beside
     /// the poster (never over it), leaving the hero photo and whole flyer visible. The stored photo is one of the
     /// choices and is selected by default; clicking any shot applies it immediately.
     fn photo_picker(&mut self, ui: &mut Ui, ctx: &mut MenuContext) {
@@ -1036,7 +1051,7 @@ impl Mudroom {
             let ry = grid_y + row as f32 * (th + gap);
             let rect = [rx, ry, tw, th];
             if let Some(img) = ctx.art.decode_photo(&c.image) {
-                draw_image_zoom(ui, &img, rect, true, self.photo_zoom);
+                draw_image_zoom(ui, &img, rect, true, self.photo_zoom, c.camera);
             } else {
                 ui.fill(rect, [30, 30, 34, 255]);
             }
@@ -1416,7 +1431,7 @@ impl Mudroom {
             mud.draft.title = draft_title(&mud.draft.title);
             draft_changed = true;
         }
-        // Photo row: a full-width gold PHOTO button (hard to miss) opens the race's 4:3 screenshots.
+        // Photo row: a full-width gold PHOTO button (hard to miss) opens the race's render-area screenshots.
         if has_time {
             if !mud.photo_choices.is_empty() {
                 if ui.button("mudroom.photo_pick", [field_x, py + 42.0, field_w, 22.0], "PHOTO", ButtonStyle::Primary, true) {
@@ -1869,17 +1884,24 @@ mod tests {
     }
 
     #[test]
-    fn zoom_destination_covers_and_zooms_out_below_fit() {
-        let r = [0.0, 0.0, 400.0, 200.0];
-        let fit = zoom_destination(480.0, 360.0, r, 1.0);
-        assert!((fit[0] - 0.0).abs() < 0.01 && (fit[1] + 50.0).abs() < 0.01 && (fit[2] - 400.0).abs() < 0.01 && (fit[3] - 300.0).abs() < 0.01);
-        let zin = zoom_destination(480.0, 360.0, r, 2.0);
-        assert!((zin[0] + 200.0).abs() < 0.01 && (zin[1] + 200.0).abs() < 0.01 && (zin[2] - 800.0).abs() < 0.01 && (zin[3] - 600.0).abs() < 0.01);
-        // Zooming out below fit shows the whole photo against a dark mat, clamped at 0.5x.
-        let zout = zoom_destination(480.0, 360.0, r, 0.5);
-        assert!((zout[0] - 100.0).abs() < 0.01 && (zout[1] - 25.0).abs() < 0.01 && (zout[2] - 200.0).abs() < 0.01 && (zout[3] - 150.0).abs() < 0.01);
-        let clamped = zoom_destination(480.0, 360.0, r, 0.01);
-        assert!((clamped[0] - 100.0).abs() < 0.01 && (clamped[2] - 200.0).abs() < 0.01);
+    fn default_zoom_reproduces_the_old_4x3_crop_and_never_leaves_a_dark_mat() {
+        let hero = [0.0, 0.0, 400.0, 200.0]; // 2:1 poster hero
+        let tile = [0.0, 0.0, 400.0, 300.0]; // 4:3 picker tile
+        // A 16:9 full-render capture: the hero defaults 4/3x in (old 4:3 cover), a 4:3 tile 1x (old 4:3 crop).
+        assert!((photo_effective_zoom(640.0, 360.0, hero, 0, 1.0) - 4.0 / 3.0).abs() < 0.01);
+        assert!((photo_effective_zoom(640.0, 360.0, tile, 0, 1.0) - 1.0).abs() < 0.01);
+        // RaceCam is 1.3x tighter, and zooming out stops at whole-frame cover (effective 1x) with no dark area.
+        assert!((photo_effective_zoom(640.0, 360.0, hero, 2, 1.0) - 4.0 / 3.0 * 1.3).abs() < 0.01);
+        assert_eq!(photo_effective_zoom(640.0, 360.0, hero, 0, 0.5), 1.0);
+        assert_eq!(photo_effective_zoom(640.0, 360.0, tile, 0, 0.5), 1.0);
+        let fit = zoom_destination(640.0, 360.0, hero, 1.0);
+        assert!(fit[0] <= 0.01 && fit[1] <= 0.01 && fit[0] + fit[2] >= 399.99 && fit[1] + fit[3] >= 199.99, "whole capture covers the hero: {fit:?}");
+        let zin = zoom_destination(640.0, 360.0, hero, 2.0);
+        assert!((zin[0] + 200.0).abs() < 0.01 && (zin[1] + 125.0).abs() < 0.01 && (zin[2] - 800.0).abs() < 0.01 && (zin[3] - 450.0).abs() < 0.01);
+        // A legacy 4:3 screenshot keeps its 1x default and also never shrinks inside the frame.
+        assert_eq!(photo_effective_zoom(480.0, 360.0, hero, 0, 1.0), 1.0);
+        assert_eq!(photo_effective_zoom(480.0, 360.0, tile, 2, 1.0), 1.0);
+        assert_eq!(photo_effective_zoom(480.0, 360.0, hero, 0, 0.5), 1.0);
     }
 
     #[test]

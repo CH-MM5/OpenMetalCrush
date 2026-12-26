@@ -450,19 +450,15 @@ impl PhotoUi {
     }
 }
 
-fn draw_cover(painter: &egui::Painter, tex: &egui::TextureHandle, dest: egui::Rect) {
+fn draw_cover(painter: &egui::Painter, tex: &egui::TextureHandle, dest: egui::Rect, camera: u8) {
     let size = tex.size();
     let (iw, ih) = (size[0].max(1) as f32, size[1].max(1) as f32);
     let target = dest.width() / dest.height().max(1.0);
-    let src = iw / ih;
-    let (u0, v0, u1, v1) = if src > target {
-        let w = target / src;
-        ((1.0 - w) / 2.0, 0.0, 1.0 - (1.0 - w) / 2.0, 1.0)
-    } else {
-        let h = src / target;
-        (0.0, (1.0 - h) / 2.0, 1.0, 1.0 - (1.0 - h) / 2.0)
-    };
-    let uv = egui::Rect::from_min_max(egui::pos2(u0, v0), egui::pos2(u1, v1));
+    let crop = omc_rules::mudroom::default_photo_crop(iw, ih, target, camera);
+    let uv = egui::Rect::from_min_max(
+        egui::pos2(crop[0] / iw, crop[1] / ih),
+        egui::pos2((crop[0] + crop[2]) / iw, (crop[1] + crop[3]) / ih),
+    );
     painter.image(tex.id(), dest, uv, Color32::WHITE);
 }
 
@@ -624,7 +620,7 @@ pub fn show_poster(ctx: &egui::Context, poster: &PhotoPoster, ui_art: &mut Photo
     let hero = egui::Rect::from_min_size(egui::pos2(lx(12.0), ly(22.0)), egui::vec2(203.0 * ps, 102.0 * ps));
     let hero_tex = poster.hero_image.as_deref().and_then(|u| ui_art.data_tex(ctx, u));
     if let Some(tex) = hero_tex {
-        draw_cover(&inter, &tex, hero);
+        draw_cover(&inter, &tex, hero, poster.photo.cam);
     } else {
         let seed = (poster.rules.track.len() + poster.photo.cam as usize) % 7;
         draw_landscape_egui(&inter, hero, &poster.photo.condition, seed);
@@ -712,7 +708,7 @@ pub fn show_poster(ctx: &egui::Context, poster: &PhotoPoster, ui_art: &mut Photo
         if let Some(r) = racer {
             let tex = r.shot_image.as_deref().and_then(|u| ui_art.data_tex(ctx, u));
             if let Some(tex) = tex {
-                draw_cover(&inter, &tex, image);
+                draw_cover(&inter, &tex, image, r.shot.as_ref().map_or(0, |s| s.cam));
             } else {
                 draw_small_helmet_egui(&inter, image, &r.name, r.shot.as_ref(), map.scale);
             }

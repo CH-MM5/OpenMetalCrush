@@ -244,7 +244,7 @@ pub struct App {
     /// The race's replay set-up, and the replay being played over the paused race (`crate::replay`).
     replay_setup: crate::replay::RaceReplay,
     replay: Option<crate::replay::ReplayView>,
-    /// Mudroom post-race screenshot capture (OMC only): the replay is stepped silently through 4:3 screenshots for
+    /// Mudroom post-race screenshot capture (OMC only): the replay is stepped silently through full render-area screenshots for
     /// the big poster screen's photo editor, and the result waits for the menus to take it.
     photo_mode: bool,
     photo_started: bool,
@@ -252,7 +252,7 @@ pub struct App {
     photo_replay_text: Option<(String, String)>,
     /// Remaining (poster camera index, replay seconds) screenshot jobs.
     photo_jobs: Vec<(u8, f64)>,
-    /// The 4:3 screenshots collected so far.
+    /// The full render-area screenshots collected so far.
     photo_choices: Vec<omc_rules::mudroom::MudroomPhotoChoice>,
     /// Which captured choice is the default (the poster camera at the middle moment).
     photo_default_index: usize,
@@ -3720,7 +3720,7 @@ impl App {
     }
 
     /// Opens the post-race screenshot capture (`crate::photo`): the race's replay is stepped silently through a few
-    /// moments and the three poster cameras (or only the presenter's camera when locked), saving 4:3 screenshots for
+    /// moments and the three poster cameras (or only the presenter's camera when locked), saving full render-area screenshots for
     /// the big poster screen's photo editor. The replay's text and truck are kept for the event's soft ghost.
     pub(crate) fn begin_photo_replay(&mut self, file: &crate::replay::ReplayFile, capture: crate::photo::PhotoCapture) {
         if self.photo_started {
@@ -3785,7 +3785,7 @@ impl App {
     }
 
     /// All screenshot jobs are done: use the default choice (the poster camera at the middle moment) and show every
-    /// captured 4:3 screenshot on the big poster's photo editor when the menus reopen.
+    /// captured screenshot on the big poster's photo editor when the menus reopen.
     fn finish_auto_photo(&mut self) {
         let chosen = self.photo_choices.get(self.photo_default_index).or_else(|| self.photo_choices.last()).cloned();
         let (data_url, cam) = match chosen {
