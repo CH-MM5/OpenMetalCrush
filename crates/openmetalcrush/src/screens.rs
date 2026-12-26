@@ -3015,83 +3015,159 @@ mod tests {
 }
 
 
-/// macOS custom-URL launches (`openmetalcrush://mudroom?event=...`): LaunchServices delivers the URL through an
-/// Apple Event (`kInternetEventClass`/`kAEGetURL`), not as a command-line argument. Register a handler with
-/// `NSAppleEventManager`, queue the URL and let the menus open it. Other systems pass the URL as an argument.
+/// Opening Mudroom event links handed to the running app: a tiny loopback HTTP listener
+/// (`http://127.0.0.1:47654/open?event=<encoded event page URL>`, used by the server's button on every OS with no URL
+/// scheme registration) and, on macOS, the `openmetalcrush://` Apple Event handler for old links.
 mod apple_url {
-#[cfg(target_os = "macos")]
-mod imp {
-    use objc2::declare::ClassBuilder;
-    use objc2::runtime::{AnyClass, AnyObject, NSObject, Sel};
-    use objc2::{msg_send, sel, ClassType};
-    use std::ffi::CStr;
+    use std::io::{Read, Write};
+    use std::net::{TcpListener, TcpStream};
     use std::sync::{Mutex, Once};
+    use std::time::Duration;
+
+    /// Port of OMC's local handoff listener (the Mudroom server uses 47653).
+    pub const HANDOFF_PORT: u16 = 47654;
+    const REPLY_PAGE: &str = "<!doctype html><meta charset=\"utf-8\"><title>OpenMetalCrush</title><body style=\"background:#12261a;color:#f3efe2;font:18px system-ui;padding:32px\"><p>Opened in OpenMetalCrush. You can close this tab.</p></body>";
 
     static URLS: Mutex<Vec<String>> = Mutex::new(Vec::new());
-    static INSTALL: Once = Once::new();
 
-    extern "C" fn handle_url(_this: &AnyObject, _cmd: Sel, event: &AnyObject, _reply: &AnyObject) {
-        unsafe {
-            let desc: *mut AnyObject = msg_send![event, paramDescriptorForKeyword: 0x2d2d2d2du32];
-            if desc.is_null() {
-                return;
-            }
-            let string: *mut AnyObject = msg_send![desc, stringValue];
-            if string.is_null() {
-                return;
-            }
-            let utf8: *const std::os::raw::c_char = msg_send![string, UTF8String];
-            if utf8.is_null() {
-                return;
-            }
-            if let Ok(url) = CStr::from_ptr(utf8).to_str() {
-                if std::env::var_os("OMC_URL_DEBUG").is_some() {
-                    eprintln!("OMC_URL_DEBUG: Apple Event URL {url}");
-                }
-                if let Ok(mut urls) = URLS.lock() {
-                    urls.push(url.to_string());
-                }
-            }
+    fn push_url(url: String) {
+        if let Ok(mut urls) = URLS.lock() {
+            urls.push(url);
         }
-    }
-
-    pub fn install() {
-        INSTALL.call_once(|| unsafe {
-            let Some(mut builder) = ClassBuilder::new("OMMudroomURLHandler", NSObject::class()) else { return };
-            builder.add_method(
-                sel!(handleGetURLEvent:withReplyEvent:),
-                handle_url as extern "C" fn(_, _, _, _),
-            );
-            let cls = builder.register();
-            let Some(manager_cls) = AnyClass::get("NSAppleEventManager") else { return };
-            let manager: *mut AnyObject = msg_send![manager_cls, sharedAppleEventManager];
-            if manager.is_null() {
-                return;
-            }
-            let handler: *mut AnyObject = msg_send![cls, new];
-            let selector = sel!(handleGetURLEvent:withReplyEvent:);
-            let _: () = msg_send![
-                manager,
-                setEventHandler: handler,
-                andSelector: selector,
-                forEventClass: 0x4755524cu32,
-                andEventID: 0x4755524cu32
-            ];
-        });
     }
 
     pub fn take_links() -> Vec<String> {
         URLS.lock().map(|mut urls| std::mem::take(&mut *urls)).unwrap_or_default()
     }
-}
 
-#[cfg(not(target_os = "macos"))]
-mod imp {
-    pub fn install() {}
-    pub fn take_links() -> Vec<String> {
-        Vec::new()
+    /// The event URL from a `GET /open?event=<encoded URL>` request line, when it names a valid Mudroom event link.
+    fn open_target(line: &str) -> Option<String> {
+        let mut parts = line.split_whitespace();
+        if parts.next()? != "GET" {
+            return None;
+        }
+        let target = parts.next()?;
+        let (path, query) = target.split_once('?').unwrap_or((target, ""));
+        if path != "/open" {
+            return None;
+        }
+        let event = url::form_urlencoded::parse(query.as_bytes()).find_map(|(k, v)| (k == "event").then(|| v.into_owned()))?;
+        crate::cli::mudroom_link_of(&event)?;
+        Some(event)
     }
-}
 
-pub use imp::{install, take_links};
+    fn serve(mut stream: TcpStream) {
+        let _ = stream.set_read_timeout(Some(Duration::from_millis(500)));
+        let _ = stream.set_write_timeout(Some(Duration::from_millis(500)));
+        let mut buf = [0u8; 8192];
+        let n = stream.read(&mut buf).unwrap_or(0);
+        let request = String::from_utf8_lossy(&buf[..n]);
+        let line = request.lines().next().unwrap_or("");
+        let (status, body, event) = match open_target(line) {
+            Some(event) => ("200 OK", REPLY_PAGE, Some(event)),
+            None => ("400 Bad Request", "<!doctype html><meta charset=\"utf-8\"><p>OpenMetalCrush: missing or invalid event link.", None),
+        };
+        if let Some(event) = event {
+            push_url(event);
+        }
+        let response = format!(
+            "HTTP/1.1 {status}\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nCache-Control: no-store\r\nConnection: close\r\nAccess-Control-Allow-Origin: *\r\n\r\n{body}",
+            body.len()
+        );
+        let _ = stream.write_all(response.as_bytes());
+        let _ = stream.flush();
+    }
+
+    fn start_listener() {
+        static START: Once = Once::new();
+        START.call_once(|| {
+            let listener = TcpListener::bind(("127.0.0.1", HANDOFF_PORT)).ok();
+            // Another OMC instance owns the port: it receives the handoff instead.
+            let Some(listener) = listener else { return };
+            let _ = std::thread::Builder::new().name("omc-mudroom-handoff".into()).spawn(move || {
+                for stream in listener.incoming().flatten() {
+                    serve(stream);
+                }
+            });
+        });
+    }
+
+    pub fn install() {
+        start_listener();
+        #[cfg(target_os = "macos")]
+        mac::install();
+    }
+
+    #[cfg(target_os = "macos")]
+    mod mac {
+        use super::push_url;
+        use objc2::declare::ClassBuilder;
+        use objc2::runtime::{AnyClass, AnyObject, NSObject, Sel};
+        use objc2::{msg_send, sel, ClassType};
+        use std::ffi::CStr;
+        use std::sync::Once;
+
+        extern "C" fn handle_url(_this: &AnyObject, _cmd: Sel, event: &AnyObject, _reply: &AnyObject) {
+            unsafe {
+                let desc: *mut AnyObject = msg_send![event, paramDescriptorForKeyword: 0x2d2d2d2du32];
+                if desc.is_null() {
+                    return;
+                }
+                let string: *mut AnyObject = msg_send![desc, stringValue];
+                if string.is_null() {
+                    return;
+                }
+                let utf8: *const std::os::raw::c_char = msg_send![string, UTF8String];
+                if utf8.is_null() {
+                    return;
+                }
+                if let Ok(url) = CStr::from_ptr(utf8).to_str() {
+                    if std::env::var_os("OMC_URL_DEBUG").is_some() {
+                        eprintln!("OMC_URL_DEBUG: Apple Event URL {url}");
+                    }
+                    push_url(url.to_string());
+                }
+            }
+        }
+
+        pub fn install() {
+            static ONCE: Once = Once::new();
+            ONCE.call_once(|| unsafe {
+                let Some(mut builder) = ClassBuilder::new("OMMudroomURLHandler", NSObject::class()) else { return };
+                builder.add_method(
+                    sel!(handleGetURLEvent:withReplyEvent:),
+                    handle_url as extern "C" fn(_, _, _, _),
+                );
+                let cls = builder.register();
+                let Some(manager_cls) = AnyClass::get("NSAppleEventManager") else { return };
+                let manager: *mut AnyObject = msg_send![manager_cls, sharedAppleEventManager];
+                if manager.is_null() {
+                    return;
+                }
+                let handler: *mut AnyObject = msg_send![cls, new];
+                let selector = sel!(handleGetURLEvent:withReplyEvent:);
+                let _: () = msg_send![
+                    manager,
+                    setEventHandler: handler,
+                    andSelector: selector,
+                    forEventClass: 0x4755524cu32,
+                    andEventID: 0x4755524cu32
+                ];
+            });
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn the_local_handoff_reads_a_mudroom_event() {
+            let local = "/open?event=http%3A%2F%2F127.0.0.1%3A47653%2Fe%2Fmudroom-event-15";
+            assert_eq!(open_target(&format!("GET {local} HTTP/1.1")), Some("http://127.0.0.1:47653/e/mudroom-event-15".into()));
+            assert_eq!(open_target("GET /open?event=not%20an%20event HTTP/1.1"), None);
+            assert_eq!(open_target("GET /other?event=http%3A%2F%2Fx%2Fe%2Fa HTTP/1.1"), None);
+            assert_eq!(HANDOFF_PORT, 47654, "distinct from the Mudroom server's port");
+        }
+    }
 }

@@ -242,7 +242,8 @@ impl Mudroom {
 
     fn share(&mut self, ctx: &mut MenuContext, slug: &str) {
         let base = server_base(&ctx.data.mudroom.server);
-        let url = format!("{base}/e/{slug}");
+        // A fresh query value on every click keeps Discord and browser link previews from reusing a cached embed.
+        let url = format!("{base}/e/{slug}?v={}", now_unix_ms());
         ctx.actions.push(MenuAction::CopyText(url));
         self.toast("Link copied — paste it on the forum or in any chat.", ctx.now_ms);
     }
@@ -2163,7 +2164,15 @@ mod tests {
         assert!(h.texts.iter().any(|t| t == "Using example.com mudroom server for sharing"), "server bottom line: {:?}", h.texts);
         let _ = h.frame(&mut s2, &net, Some([200.0, 274.0]), "", vec![]);
         let (_, actions) = h.frame(&mut s2, &net, Some([565.0, 362.0]), "", vec![]);
-        assert!(actions.iter().any(|a| matches!(a, MenuAction::CopyText(_))), "connected Share copies the event link");
+        let copied = actions
+            .iter()
+            .find_map(|a| match a {
+                MenuAction::CopyText(url) => Some(url.clone()),
+                _ => None,
+            })
+            .expect("connected Share copies the event link");
+        assert!(copied.starts_with("http://example.com/e/"), "{copied}");
+        assert!(copied.contains("?v="), "Share appends a fresh cache-busting timestamp: {copied}");
     }
 
     #[test]

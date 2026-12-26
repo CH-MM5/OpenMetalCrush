@@ -239,9 +239,12 @@
   post does not mark the whole connection offline. The wall is ordered by latest modification (`updatedMs`, working on the
   server and locally; creation time is the fallback for older events): creating, editing, or racing any poster moves
   it to the front, while the uploaded `posterImage` bytes are still served blindly. `--menu mudroom` opens the screen;
-  `--mudroom <event URL or slug>` and the `openmetalcrush://mudroom?event=<event URL>` scheme open that event's page
-  directly (the server's event page has an **Open in OpenMetalCrush** button). On macOS the scheme's URL arrives as an
-  Apple Event (`kAEGetURL`), handled while the app is running or starting, not as an argv argument.
+  `--mudroom <event URL or slug>` opens an event directly. The server's event page has an **Open in OpenMetalCrush**
+  button that calls OMC's loopback handoff listener at `http://127.0.0.1:47654/open?event=<event URL>` (port 47654,
+  distinct from the Mudroom server's 47653), so it works on every platform without URL-scheme registration while OMC
+  is running; the old `openmetalcrush://mudroom?event=...` link is still handled on macOS as an Apple Event
+  (`kAEGetURL`), at launch or while running. Share copies the event page URL with a fresh `?v=<milliseconds>`
+  cache-busting query so Discord does not reuse an old preview.
 - **Poster photos from the race replay** (`photo.rs`, `replay_bar::PHOTO_CAMERAS`): after a Mudroom race finishes, the
   race replay is stepped silently through the replay (no race music or FPS overlay) and pre-generates a selection of
   4:3 whole-view screenshots (`480 x 360`): four moments between the green light and the player's finish (never the
