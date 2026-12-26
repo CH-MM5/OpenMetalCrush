@@ -171,40 +171,69 @@ impl Mudroom {
         ui.text_in(font, r, text, [255, 255, 255, 255], Align::Centre);
     }
 
-    /// The lower-left button under the boots: **Back** before a race, **Continue** after one (photo chooser, timed
-    /// draft, posted page, or an event the player has already raced). It closes the photo chooser when open, else
-    /// returns to the wall.
+    /// The lower-left button under the boots is always a back action: it returns to the wall (or closes the photo
+    /// picker if it is somehow still open).
     fn back_button(&mut self, ui: &mut Ui, ctx: &mut MenuContext) {
-        let after_race = if ctx.data.mudroom.photo_editing {
-            true
-        } else {
-            match &ctx.data.mudroom.open {
-                MudroomOpen::Make => ctx.data.mudroom.draft.has_time(),
-                MudroomOpen::Posted { .. } => true,
-                MudroomOpen::Detail { id } => {
-                    let pid = &ctx.data.mudroom.player_id;
-                    ctx.data.mudroom.event(id).and_then(|ev| ev.racer(pid)).is_some_and(|r| r.attempts > 0)
-                }
-                MudroomOpen::Wall => false,
-            }
-        };
-        let label = if after_race { "Continue" } else { "Back" };
         let (style, sheet) = if ui.skin == Skin::Classic {
             (ButtonStyle::ClassicBlank { go: false }, ctx.art.ui_image("GOVALBTN"))
         } else {
             (ButtonStyle::Bar { current: false, go: false, primary: false }, None)
         };
-        if ui.button_art("mudroom.back", BACK_RECT, label, style, true, "STARTOFF", sheet.as_ref()) {
+        if ui.button_art("mudroom.back", BACK_RECT, "Back", style, true, "STARTOFF", sheet.as_ref()) {
             commit_title_edit(ui, ctx);
             if ctx.data.mudroom.photo_editing {
-                if matches!(ctx.data.mudroom.open, MudroomOpen::Make) && ctx.data.mudroom.draft.has_time() {
-                    let name = player_name(ctx);
-                    ctx.data.mudroom.save_draft(&name, now_unix_ms());
-                }
-                ctx.data.mudroom.photo_editing = false;
-                ctx.data.dirty.mudroom = true;
+                self.close_photo_picker(ui, ctx);
             } else {
                 self.set_view(ctx, View::Wall);
+            }
+        }
+    }
+
+    /// The lower-right button while picking a photo: confirms the choice and closes the photo picker.
+    fn continue_button(&mut self, ui: &mut Ui, ctx: &mut MenuContext) {
+        let pressed = if ui.skin == Skin::Classic {
+            let sheet = ctx.art.ui_image("GOVALBTN");
+            ui.button_art("mudroom.continue", GO_RECT, "Continue", ButtonStyle::ClassicBlank { go: false }, true, "STARTOFF", sheet.as_ref())
+        } else {
+            ui.button_art("mudroom.continue", GO_RECT, "Continue", ButtonStyle::Bar { current: false, go: false, primary: false }, true, "STARTOFF", None)
+        };
+        if pressed {
+            self.close_photo_picker(ui, ctx);
+        }
+    }
+
+    fn close_photo_picker(&mut self, ui: &Ui, ctx: &mut MenuContext) {
+        commit_title_edit(ui, ctx);
+        if matches!(ctx.data.mudroom.open, MudroomOpen::Make) && ctx.data.mudroom.draft.has_time() {
+            let name = player_name(ctx);
+            ctx.data.mudroom.save_draft(&name, now_unix_ms());
+        }
+        ctx.data.mudroom.photo_editing = false;
+        ctx.data.dirty.mudroom = true;
+    }
+
+    /// The silver Share key, enabled only when a Mudroom server is connected and there is a posted slug to share.
+    /// While offline it sits disabled with a short prompt above it.
+    fn share_button(&mut self, ui: &mut Ui, ctx: &mut MenuContext, key: &str, rect: Rect, slug: Option<&str>) {
+        let server = ctx.data.mudroom.server.trim().to_string();
+        let connected = !server.is_empty() && ctx.data.mudroom.online == Some(true);
+        let enabled = connected && slug.is_some();
+        if silver_button(ui, ctx, key, rect, "Share", enabled, "STARTOFF") {
+            if let Some(slug) = slug {
+                self.share(ctx, slug);
+            }
+        }
+        if !connected {
+            let font = FontKind::ArialPx(8, true);
+            let lines = ui.wrap(font, "Connect to a Mudroom server to share", rect[2] + 12.0);
+            let lh = ui.line_height(font);
+            let step = lh + 1.0;
+            let total = step * lines.len() as f32 - 1.0;
+            let mut y = (rect[1] - total - 4.0).round();
+            for line in &lines {
+                let w = ui.text_width(font, line);
+                ui.text_shadowed(font, (rect[0] + (rect[2] - w) / 2.0).round(), y, line, [255, 244, 216, 255], crate::bitmap::ui::HARD_SHADOW);
+                y += step;
             }
         }
     }
@@ -225,6 +254,30 @@ fn player_name(ctx: &MenuContext) -> String {
 fn server_base(server: &str) -> String {
     let s = server.trim().trim_end_matches('/');
     if s.is_empty() { DEFAULT_SERVER.to_string() } else { s.to_string() }
+}
+
+fn server_host(server: &str) -> String {
+    let s = server.trim().trim_end_matches('/');
+    let s = s.strip_prefix("http://").or_else(|| s.strip_prefix("https://")).unwrap_or(s);
+    s.to_string()
+}
+
+/// Attempts-left wording for a finite limit (or unlimited).
+fn attempts_left_text(limit: i32, used: u32) -> String {
+    if limit < 0 {
+        "Unlimited Attempts".to_string()
+    } else {
+        let left = (limit - used as i32).max(0);
+        format!("{left} Attempt{} Left", if left == 1 { "" } else { "s" })
+    }
+}
+
+/// The attempts-left line just above the lower-right GO key.
+fn draw_attempts_left(ui: &mut Ui, text: &str) {
+    let font = FontKind::ArialPx(11, true);
+    let w = ui.text_width(font, text);
+    let y = GO_RECT[1] - ui.line_height(font) - 2.0;
+    ui.text_shadowed(font, (GO_RECT[0] + (GO_RECT[2] - w) / 2.0).round(), y, text, [255, 250, 232, 255], crate::bitmap::ui::HARD_SHADOW);
 }
 
 fn text_center(ui: &mut Ui, font: FontKind, cx: f32, y: f32, text: &str, color: [u8; 4]) -> f32 {
@@ -676,23 +729,13 @@ fn action_button(ui: &mut Ui, ctx: &mut MenuContext, key: &str, rect: Rect, labe
 }
 
 /// A silver key matching the Mudroom page's Back/Continue button in either skin.
-fn silver_button(ui: &mut Ui, ctx: &mut MenuContext, key: &str, rect: Rect, label: &str, sound: &'static str) -> bool {
+fn silver_button(ui: &mut Ui, ctx: &mut MenuContext, key: &str, rect: Rect, label: &str, enabled: bool, sound: &'static str) -> bool {
     if ui.skin == Skin::Classic {
         let sheet = ctx.art.ui_image("GOVALBTN");
-        ui.button_art(key, rect, label, ButtonStyle::ClassicBlank { go: false }, true, sound, sheet.as_ref())
+        ui.button_art(key, rect, label, ButtonStyle::ClassicBlank { go: false }, enabled, sound, sheet.as_ref())
     } else {
-        ui.button_art(key, rect, label, ButtonStyle::Bar { current: false, go: false, primary: false }, true, sound, None)
+        ui.button_art(key, rect, label, ButtonStyle::Bar { current: false, go: false, primary: false }, enabled, sound, None)
     }
-}
-
-/// Draws wrapped small print in the narrow side column.
-fn draw_wrapped(ui: &mut Ui, font: FontKind, x: f32, y: f32, max_w: f32, text: &str, color: [u8; 4], line_h: f32) -> f32 {
-    let mut yy = y;
-    for line in ui.wrap(font, text, max_w) {
-        ui.text_clipped(font, x, yy, &line, color, None);
-        yy += line_h;
-    }
-    yy
 }
 
 impl Mudroom {
@@ -820,14 +863,18 @@ impl Mudroom {
                 let _ = key;
             }
         }
-        // Status line above the bar (server or local wall).
-        let status = ctx.data.mudroom.status.clone();
-        if !status.is_empty() {
-            let f = FontKind::ArialPx(8, true);
-            let w = ui.text_width(f, &status);
-            ui.fill([632.0 - w - 8.0, 101.0, w + 8.0, 13.0], [0, 0, 0, 130]);
-            ui.text_clipped(f, 632.0 - w - 4.0, 102.0, &status, [232, 228, 216, 255], None);
-        }
+        // Server line under the menu buttons: guidance when no server is set, the configured server otherwise, or
+        // the latest connection error.
+        let server = ctx.data.mudroom.server.trim().to_string();
+        let status = if server.is_empty() || ctx.data.mudroom.online == Some(false) {
+            "Connect to a server to share events on the internet.".to_string()
+        } else {
+            format!("Using {} mudroom server for sharing", server_host(&server))
+        };
+        let f = FontKind::ArialPx(9, true);
+        let w = ui.text_width(f, &status);
+        let lh = ui.line_height(f);
+        ui.text_shadowed(f, ((640.0 - w) / 2.0).round(), (456.0 + (24.0 - lh) / 2.0).round(), &status, [255, 246, 222, 255], crate::bitmap::ui::HARD_SHADOW);
         if open_new {
             let mud = &mut ctx.data.mudroom;
             // An untimed draft is still being built (for example after stepping over to Races for the track/weather):
@@ -960,24 +1007,18 @@ impl Mudroom {
         draw_sheet(ui, ctx, &sheet, BIG_X, BIG_Y, BIG_SCALE, false, false);
         if ctx.data.mudroom.photo_editing && !ctx.data.mudroom.photo_choices.is_empty() {
             self.photo_picker(ui, ctx);
-            self.back_button(ui, ctx);
+            self.continue_button(ui, ctx);
             return Nav::Stay;
         }
-        // Status small print on the left, Back under the boots; Share sits above the GO action at bottom right.
-        let (px, pw) = (PANEL_X, PANEL_W);
+        // Back under the boots; Share above GO, with attempts-left above GO whenever this racer can take the event.
         let mut toast_msg = None;
         let me = ev.racer(&pid);
         let joined = me.is_some();
         let can_race = joined || !ev.full();
-        let info_x = px + 4.0;
-        let info_y = 164.0;
         if can_race {
             let attempts = me.map_or(0, |r| r.attempts);
             let limit = ev.rules.attempts;
             let left = limit < 0 || (attempts as i32) < limit;
-            if !left {
-                draw_wrapped(ui, FontKind::ArialPx(8, true), info_x, info_y, pw - 8.0, "BEST LAP STAYS ON THE POSTER", [190, 186, 176, 255], 10.0);
-            }
             let label = if left { "GO" } else { "OUT OF ATTEMPTS" };
             if action_button(ui, ctx, "mudroom.race", GO_RECT, label, left, "GOOFF") {
                 match self.start_race(ctx, &ev, "event", &name) {
@@ -985,28 +1026,13 @@ impl Mudroom {
                     Err(m) => toast_msg = Some(m),
                 }
             }
-            if left {
-                // The attempts-left line sits just above GO: larger bright type with a dark shadow so it stays
-                // readable over the wall.
-                let attempt = if limit < 0 {
-                    "Unlimited Attempts".to_string()
-                } else {
-                    let left = (limit - attempts as i32).max(0);
-                    format!("{left} Attempt{} Left", if left == 1 { "" } else { "s" })
-                };
-                let font = FontKind::ArialPx(11, true);
-                let w = ui.text_width(font, &attempt);
-                let y = GO_RECT[1] - ui.line_height(font) - 2.0;
-                ui.text_shadowed(font, (GO_RECT[0] + (GO_RECT[2] - w) / 2.0).round(), y, &attempt, [255, 250, 232, 255], crate::bitmap::ui::HARD_SHADOW);
-            }
+            draw_attempts_left(ui, &attempts_left_text(limit, attempts));
         } else if !ev.is_mine(&pid) {
             // A full event keeps the standard GO key in its disabled state; EVENT FULL sits under it.
             let _ = action_button(ui, ctx, "mudroom.race", GO_RECT, "GO", false, "GOOFF");
             text_center(ui, FontKind::ArialPx(8, true), GO_RECT[0] + GO_RECT[2] / 2.0, GO_RECT[1] + GO_RECT[3] + 3.0, "EVENT FULL", [244, 112, 78, 255]);
         }
-        if silver_button(ui, ctx, "mudroom.share", SHARE_RECT, "Share", "STARTOFF") {
-            self.share(ctx, &ev.slug);
-        }
+        self.share_button(ui, ctx, "mudroom.share", SHARE_RECT, Some(&ev.slug));
         if let Some(m) = toast_msg {
             self.toast(m, ctx.now_ms);
         }
@@ -1196,7 +1222,7 @@ impl Mudroom {
         draw_sheet(ui, ctx, &preview, BIG_X, BIG_Y, BIG_SCALE, false, true);
         if ctx.data.mudroom.photo_editing && !ctx.data.mudroom.photo_choices.is_empty() {
             self.photo_picker(ui, ctx);
-            self.back_button(ui, ctx);
+            self.continue_button(ui, ctx);
             return Nav::Stay;
         }
         let (px, py, pw) = (PANEL_X, PANEL_Y, PANEL_W);
@@ -1210,6 +1236,17 @@ impl Mudroom {
         let has_time = draft.has_time();
         let field_x = px + 2.0;
         let field_w = pw - 4.0;
+        let make_slug = draft
+            .edit_id
+            .as_deref()
+            .and_then(|id| ctx.data.mudroom.event(id))
+            .map(|e| e.slug.clone())
+            .or_else(|| {
+                draft.has_time().then(|| {
+                    let title = if draft.title.trim().chars().count() < 2 { "MUDROOM EVENT" } else { draft.title.trim() };
+                    slugify(title)
+                })
+            });
         // Roomier left column: event name, photo row, then full-width stacked TRUCKS / ATTEMPTS / GHOST selects.
         let mud = &mut ctx.data.mudroom;
         let title_r = [field_x, py + 14.0, field_w, 26.0];
@@ -1256,9 +1293,6 @@ impl Mudroom {
         }
         // Racing is the host's primary action at the standard lower-right GO spot: a custom steel key labelled GO,
         // disabled when attempts are spent.
-        if has_time {
-            ui.text_clipped(FontKind::ArialPx(8, true), field_x, row3 + 37.0, "SAVED ON THE WALL", [150, 220, 150, 255], None);
-        }
         let can = mud.draft.can_run();
         let label = mud.draft.race_again_label().replace(" · ", "\n");
         let go_key = if has_time { "mudroom.again" } else { "mudroom.set_time" };
@@ -1269,6 +1303,7 @@ impl Mudroom {
                 do_set_time = true;
             }
         }
+        draw_attempts_left(ui, &attempts_left_text(draft.attempts, draft.runs));
         let draft_edit_actions = (do_race_again, do_set_time, do_photo);
         // Apply the simple control edits now that the borrow of ctx.data has ended.
         let (race_again, set_time, photo) = draft_edit_actions;
@@ -1291,6 +1326,7 @@ impl Mudroom {
         if let Some(m) = toast_msg {
             self.toast(m, ctx.now_ms);
         }
+        self.share_button(ui, ctx, "mudroom.make.share", SHARE_RECT, make_slug.as_deref());
         // Mark changed fields dirty.
         ctx.data.dirty.mudroom = true;
         self.back_button(ui, ctx);
@@ -1318,7 +1354,7 @@ impl Mudroom {
         draw_sheet(ui, ctx, &sheet, BIG_X, BIG_Y, BIG_SCALE, false, false);
         if ctx.data.mudroom.photo_editing && !ctx.data.mudroom.photo_choices.is_empty() {
             self.photo_picker(ui, ctx);
-            self.back_button(ui, ctx);
+            self.continue_button(ui, ctx);
             return Nav::Stay;
         }
         // MINE flag pinned on the poster's upper-left tape corner.
@@ -1326,9 +1362,7 @@ impl Mudroom {
         ui.fill(flag, GOLD);
         ui.text_in(FontKind::ArialPx(9, true), flag, "MINE", INK, Align::Centre);
         // Controls only: Share at the usual bottom-right action spot and Back under the boots; the poster carries the event.
-        if silver_button(ui, ctx, "mudroom.posted.share", GO_RECT, "Share", "STARTOFF") {
-            self.share(ctx, &ev.slug);
-        }
+        self.share_button(ui, ctx, "mudroom.posted.share", GO_RECT, Some(&ev.slug));
         self.back_button(ui, ctx);
         Nav::Stay
     }
@@ -1530,7 +1564,9 @@ mod tests {
         h.data.mudroom.save_draft(&name, 2_000_000);
         let (_, _) = h.frame(&mut s2, &net, None, "", vec![]);
         assert!(h.texts.iter().any(|t| t == "GO"), "the host's attempt is the primary action: {:?}", h.texts);
-        assert!(h.texts.iter().any(|t| t.contains("SAVED ON THE WALL")), "{:?}", h.texts);
+        assert!(h.texts.iter().any(|t| t == "1 Attempt Left"), "the editor shows attempts left by GO: {:?}", h.texts);
+        assert!(h.texts.iter().any(|t| t == "Share"), "the editor has the Share key too: {:?}", h.texts);
+        assert!(!h.texts.iter().any(|t| t.contains("SAVED ON THE WALL")), "no saved-on-the-wall note: {:?}", h.texts);
         assert!(!h.texts.iter().any(|t| t.contains("POST EVENT")), "no Post Event button: {:?}", h.texts);
         let own = h.data.mudroom.events.first().expect("auto-saved event").clone();
         assert_eq!(own.title, "BLOCK PARTY BRAWL");
@@ -1546,7 +1582,8 @@ mod tests {
         let mut s3 = h.with(&net, |ctx| Mudroom::new(ctx)).0;
         let _ = h.frame(&mut s3, &net, None, "", vec![]);
         assert!(!h.texts.iter().any(|t| t.contains("COPY EVENT")), "Copy Event is gone: {:?}", h.texts);
-        assert!(h.texts.iter().any(|t| t == "Continue"), "a posted event is after the race: {:?}", h.texts);
+        assert!(h.texts.iter().any(|t| t == "Back"), "the posted page has Back under the boots: {:?}", h.texts);
+        assert!(!h.texts.iter().any(|t| t == "Continue"), "the posted page has no Continue under the boots: {:?}", h.texts);
         assert!(!h.texts.iter().any(|t| t.contains("BACK TO THE WALL")), "the big poster page has one Back under the boots, not a second back button");
 
         // A server copy replaces the local event in place.
@@ -1661,14 +1698,14 @@ mod tests {
         assert!(h.texts.iter().any(|t| t == "BIG FRONT 00:01.50"), "{:?}", h.texts);
         assert!(h.texts.iter().any(|t| t == "RACE CAM 00:02.00"), "{:?}", h.texts);
         assert!(!h.texts.iter().any(|t| t.contains("USE THIS PHOTO")), "the chooser has no Use This Photo button: {:?}", h.texts);
-        assert!(h.texts.iter().any(|t| t == "Continue"), "after a race the lower-left button says Continue: {:?}", h.texts);
+        assert!(h.texts.iter().any(|t| t == "Continue"), "after a race the lower-right button says Continue: {:?}", h.texts);
         // Second tile (BIG FRONT): choosing it updates the draft camera and photo without leaving the chooser.
         let _ = h.frame(&mut s, &net, Some([602.0, 154.0]), "", vec![]);
         assert_eq!(h.data.mudroom.draft.cam, 1);
         assert_eq!(h.data.mudroom.draft.photo_image.as_deref(), Some("data:image/png;base64,BBBB"));
         assert!(h.data.mudroom.photo_editing);
-        // Back under the boots closes the chooser (staying in the editor); a second Back returns to the wall.
-        let _ = h.frame(&mut s, &net, Some([66.0, 430.0]), "", vec![]);
+        // Continue in the lower-right corner closes the chooser (staying in the editor); Back returns to the wall.
+        let _ = h.frame(&mut s, &net, Some([565.0, 430.0]), "", vec![]);
         assert!(!h.data.mudroom.photo_editing);
         assert_eq!(h.data.mudroom.open, MudroomOpen::Make, "closing the chooser stays in the editor");
         let _ = h.frame(&mut s, &net, Some([66.0, 430.0]), "", vec![]);
@@ -1710,8 +1747,8 @@ mod tests {
         assert_eq!(h.data.mudroom.draft.photo_image.as_deref(), Some("data:image/png;base64,NEW0"));
         let _ = h.frame(&mut s, &net, Some([539.0, 154.0]), "", vec![]);
         assert_eq!(h.data.mudroom.draft.photo_image.as_deref(), Some("data:image/png;base64,OLD"));
-        // Backing out closes the chooser keeping the stored photo; the editor uses the same one-word PHOTO button.
-        let _ = h.frame(&mut s, &net, Some([66.0, 430.0]), "", vec![]);
+        // Continue closes the chooser keeping the stored photo; the editor uses the same one-word PHOTO button.
+        let _ = h.frame(&mut s, &net, Some([565.0, 430.0]), "", vec![]);
         assert!(!h.data.mudroom.photo_editing);
         assert_eq!(h.data.mudroom.open, MudroomOpen::Make);
         assert_eq!(h.data.mudroom.draft.photo_image.as_deref(), Some("data:image/png;base64,OLD"));
@@ -2030,7 +2067,8 @@ mod tests {
         let _ = h.frame(&mut s, &net, Some([200.0, 274.0]), "", vec![]);
         assert!(matches!(h.data.mudroom.open, MudroomOpen::Detail { .. }));
         let _ = h.frame(&mut s, &net, None, "", vec![]);
-        assert!(h.texts.iter().any(|t| t == "Continue"), "an event the player has raced shows Continue under the boots: {:?}", h.texts);
+        assert!(h.texts.iter().any(|t| t == "Back"), "an event the player has raced keeps Back under the boots: {:?}", h.texts);
+        assert!(!h.texts.iter().any(|t| t == "Continue"), "no Continue under the boots: {:?}", h.texts);
         for main in ["Driver Check-in", "Garage", "Multiplayer"] {
             assert!(!h.texts.iter().any(|t| t == main), "no main menu buttons on the big poster page: {main}: {:?}", h.texts);
         }
@@ -2074,6 +2112,57 @@ mod tests {
         assert_eq!(h.data.mudroom.open, MudroomOpen::Wall);
         assert!(h.data.mudroom.request_post, "leaving the editor asks for the server post");
         assert!(h.data.dirty.mudroom, "and the local mudroom.json write must include the saved draft");
+    }
+
+    #[test]
+    fn zero_attempts_left_stays_by_the_disabled_go_key() {
+        let mut h = Harness::new();
+        let net = NetView::default();
+        let (mut s, _) = h.with(&net, |ctx| {
+            let m = Mudroom::new(ctx);
+            let pid = ctx.data.mudroom.player_id.clone();
+            let ev = ctx.data.mudroom.events.iter_mut().find(|e| e.racer(&pid).is_some()).unwrap();
+            let limit = ev.rules.attempts.max(1) as u32;
+            let id = ev.id.clone();
+            let me = ev.racers.iter_mut().find(|r| r.id == pid).unwrap();
+            me.attempts = limit;
+            ctx.data.mudroom.open = MudroomOpen::Detail { id };
+            m
+        });
+        let (_, actions) = h.frame(&mut s, &net, Some([565.0, 430.0]), "", vec![]);
+        assert!(h.texts.iter().any(|t| t == "0 Attempts Left"), "zero attempts left sits above disabled GO: {:?}", h.texts);
+        assert!(!actions.iter().any(|a| matches!(a, MenuAction::StartRace(_))), "disabled GO starts nothing");
+    }
+
+    #[test]
+    fn the_bottom_server_line_and_share_follow_connection_state() {
+        let mut h = Harness::new();
+        let net = NetView::default();
+        let (mut s, _) = h.with(&net, |ctx| {
+            ctx.data.mudroom.server = String::new();
+            ctx.data.mudroom.online = None;
+            Mudroom::new(ctx)
+        });
+        let _ = h.frame(&mut s, &net, None, "", vec![]);
+        assert!(h.texts.iter().any(|t| t == "Connect to a server to share events on the internet."), "no-server bottom line: {:?}", h.texts);
+        // Open an event: Share is disabled with a prompt beside it.
+        let _ = h.frame(&mut s, &net, Some([200.0, 274.0]), "", vec![]);
+        let _ = h.frame(&mut s, &net, None, "", vec![]);
+        assert!(h.texts.iter().any(|t| t == "Connect to a Mudroom server to share"), "offline Share prompt: {:?}", h.texts);
+        let (_, actions) = h.frame(&mut s, &net, Some([565.0, 376.0]), "", vec![]);
+        assert!(!actions.iter().any(|a| matches!(a, MenuAction::CopyText(_))), "disabled Share copies nothing");
+        // A connected configured server shows its host and enables Share.
+        let mut s2 = h.with(&net, |ctx| {
+            ctx.data.mudroom.server = "http://example.com/".into();
+            ctx.data.mudroom.online = Some(true);
+            ctx.data.mudroom.open = MudroomOpen::Wall;
+            Mudroom::new(ctx)
+        }).0;
+        let _ = h.frame(&mut s2, &net, None, "", vec![]);
+        assert!(h.texts.iter().any(|t| t == "Using example.com mudroom server for sharing"), "server bottom line: {:?}", h.texts);
+        let _ = h.frame(&mut s2, &net, Some([200.0, 274.0]), "", vec![]);
+        let (_, actions) = h.frame(&mut s2, &net, Some([565.0, 376.0]), "", vec![]);
+        assert!(actions.iter().any(|a| matches!(a, MenuAction::CopyText(_))), "connected Share copies the event link");
     }
 
     #[test]

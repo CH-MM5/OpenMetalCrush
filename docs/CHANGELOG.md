@@ -231,8 +231,11 @@
   result returns to the editor (`end_race`); the actual wheels lost are read from the finished race simulation, not a
   mock counter by attempt number. A background client (`mudroom_sync.rs`) talks to the Mudroom server
   (`OpenMTM2-Server`, `mudroomd`): identify the device, fetch the wall, post events and attempts, keeping the local
-  fixtures and own events when offline; a failed server exchange shows its message in the wall's top-right server
-  line under the shelf, where `CONNECTING…` appears. The wall is ordered by latest modification (`updatedMs`, working on the
+  fixtures and own events when offline. The wall's server line sits at the bottom under the menu buttons: with no
+  server or an unreachable one it says `Connect to a server to share events on the internet.`, otherwise `Using
+  <host> mudroom server for sharing`. Share appears on the event page, editor and posted page as a silver
+  key; while no Mudroom server is connected it is disabled and a `Connect to a Mudroom server to share` prompt sits
+  above it. The wall is ordered by latest modification (`updatedMs`, working on the
   server and locally; creation time is the fallback for older events): creating, editing, or racing any poster moves
   it to the front, while the uploaded `posterImage` bytes are still served blindly. `--menu mudroom` opens the screen.
 - **Poster photos from the race replay** (`photo.rs`, `replay_bar::PHOTO_CAMERAS`): after a Mudroom race finishes, the
@@ -291,18 +294,20 @@
   window controls, the left input column and the bottom-right watermark) with roomier full-width inputs on the left
   over the wall (event name, photo row and stacked full-width TRUCKS / ATTEMPTS / GHOST selects, no modern panel box,
   repeated title, host, time, rules, trucks-in or lineup), no dimming over the art, and no main-menu bar; the main wall
-  flyers are the only smaller poster view. The lower-left button under the boots (`9..124`, `432..472`) replaces the
-  old Continue position: it says **Back** before a race (a new untimed draft, or an event the player has not raced)
-  and **Continue** after a race (photo chooser, timed draft, posted page, or an event already raced); it closes the
-  photo chooser when open, otherwise returns to the wall. The primary action sits at the standard lower-right GO spot
+  flyers are the only smaller poster view. The lower-left button under the boots (`9..124`, `410..450`) is always
+  **Back** and returns to the wall. The lower-right corner always holds the next action: while the photo chooser is
+  open it is a silver **Continue** key
+  (`508..623`, `410..450`) which closes the chooser, and otherwise it is GO/Share as below. The primary action
+  sits at the standard lower-right GO spot
   (`508..623`, `410..450`) as the **original classic menu GO button** (`GOBTN` art): just `GO`, or disabled `OUT OF ATTEMPTS` (every page, including
-  the event page; a larger, bright `n Attempts Left` (or `Unlimited Attempts`) sits above the event page's key, or `EVENT FULL` under its disabled `GO`
-  when the player cannot join a full event). The event page's Share sits just above GO (and at the bottom-right
+  the event page; a larger, bright `n Attempts Left` (or `Unlimited Attempts`) sits above the event page's key, including
+  `0 Attempts Left` by the disabled GO/OUT OF ATTEMPTS key, or `EVENT FULL` under its disabled `GO`
+  when the player cannot join a full event). The editor shows the same attempts-left line above its GO key. The event page's Share sits just above GO (and at the bottom-right
   action spot on the posted page) on the same silver key as Back. The modern skin draws its GO key. The photo chooser offers 12
   pre-generated shots to every player (4 moments across 3 cameras for the presenter; 12 moments of the presenter's
   camera for a locked competitor) in a 2-column column beside the poster (never over it) while the hero photo and
-  whole flyer stay visible and update on every click; there is no separate Use This Photo button (clicking a shot uses
-  it and Back closes the chooser). A slower attempt keeps the better time and the better run's screenshot/camera: the
+  whole flyer stay visible and update on every click; there is no separate Use This Photo button (clicking a shot
+  uses it and the lower-right Continue key closes the chooser). A slower attempt keeps the better time and the better run's screenshot/camera: the
   toast says `NOT FASTER`, the poster keeps the old photo, and that stored photo is included as one of the chooser's
   options (selected by default) alongside the new race's shots, so clicking any shot (including the old one again)
   applies it immediately. The chooser is a gold-framed panel beside the poster headed `PHOTO`, and the editor opens
