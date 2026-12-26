@@ -279,6 +279,11 @@ impl MudroomRacer {
     }
 }
 
+/// Events saved without a `local` field (old builds or hand-edited state) stay local until the server confirms them.
+fn default_local() -> bool {
+    true
+}
+
 /// One event on the Mudroom wall.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -303,8 +308,9 @@ pub struct MudroomEvent {
     /// wall is ordered by this newest first.
     #[serde(default)]
     pub updated_ms: u64,
-    /// Not synced to the server yet (the server's answer replaces it).
-    #[serde(default)]
+    /// Not confirmed on the server yet: only a server answer clears this (the server's copy replaces it). A saved
+    /// event without the field is treated as local until the server returns it.
+    #[serde(default = "default_local")]
     pub local: bool,
     /// The host cancelled the event: the server keeps the record marked cancelled and refuses new attempts.
     #[serde(default)]
@@ -557,7 +563,8 @@ pub fn fixtures(player_name: &str, player_id: &str) -> Vec<MudroomEvent> {
         racers,
         created_ms,
         updated_ms: created_ms,
-        local: false,
+        // Stock fixtures are the local wall's starter events; a server lookup replaces them and marks them shared.
+        local: true,
         cancelled: false,
         photo_image: None,
         poster_image: None,
@@ -1638,10 +1645,16 @@ impl MudroomData {
                 continue;
             }
             self.remember_event(&e.id, &e.slug);
+            e.local = false;
             for r in &mut e.racers {
                 r.mine = r.id == pid;
             }
-            if let Some(p) = pending.iter().position(|l| l.slug == e.slug || l.title == e.title && l.is_mine(&pid)) {
+            // A new local event is never confirmed by a coincidental server match (same title or slug): only its own
+            // successful post replaces it. Fixtures and edits of an already-server event merge with the server copy.
+            let same = |l: &MudroomEvent| {
+                l.id == e.id || (!l.id.starts_with("local-") && (l.slug == e.slug || l.title == e.title && l.is_mine(&pid)))
+            };
+            if let Some(p) = pending.iter().position(same) {
                 pending.remove(p);
             }
             merged.push(e);
@@ -2412,6 +2425,40 @@ mod tests {
         assert!(data.event("scrapyard").is_none());
         assert!(!data.known.iter().any(|k| k == "scrapyard" || k == "scrapyard-showdown"));
         assert_eq!(data.open, MudroomOpen::Wall);
+    }
+
+    #[test]
+    fn an_event_is_shared_only_after_the_server_confirms_it() {
+        // Stock wall fixtures are local starters, not shared events.
+        let mut data = MudroomData::default();
+        data.ensure_seeded("Sam");
+        assert!(data.events.iter().all(|e| e.local), "seeded fixtures carry no SHARED state");
+        // Saved state from an old build without `local` is treated as local, not shared.
+        let raw = serde_json::to_value(&data.events[0]).unwrap();
+        let mut raw = raw.as_object().unwrap().clone();
+        raw.remove("local");
+        let old: MudroomEvent = serde_json::from_value(serde_json::Value::Object(raw)).unwrap();
+        assert!(old.local, "a missing local field defaults to local until the server confirms it");
+        // A server wall answer confirms only the events the server actually returned.
+        data.remember_ref("scrapyard");
+        let mut returned = fixtures("Sam", "sam").remove(0);
+        assert!(returned.local);
+        returned.local = true;
+        data.merge_wall(vec![returned]);
+        assert!(!data.event("scrapyard").unwrap().local, "a server-returned event is shared");
+        assert!(data.event("heights").unwrap().local, "unreturned fixtures stay local");
+        // A draft stays local; only the server's posted copy is shared.
+        data.new_draft();
+        data.draft.title = "FRESH EVENT".into();
+        data.finish_draft_run(99_000, 0);
+        let id = data.save_draft("Sam", 5_000).expect("draft saved locally");
+        assert!(data.event(&id).unwrap().local);
+        let mut server = data.event(&id).unwrap().clone();
+        server.id = "e-confirmed".into();
+        server.local = true; // even a minimal server JSON without `local` is confirmed by arrival
+        data.replace_posted(&id, server);
+        assert!(data.event(&id).is_none());
+        assert!(!data.event("e-confirmed").unwrap().local);
     }
 
     #[test]

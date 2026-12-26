@@ -1881,12 +1881,16 @@ mod tests {
         assert!(!h.texts.iter().any(|t| t == "Continue"), "the posted page has no Continue under the boots: {:?}", h.texts);
         assert!(!h.texts.iter().any(|t| t.contains("BACK TO THE WALL")), "the big poster page has one Back under the boots, not a second back button");
 
-        // A server copy replaces the local event in place.
+        // A coincidental server wall event with the same title does not confirm the local event.
         let mut server = own.clone();
         server.id = "e-server".into();
         server.local = false;
-        h.data.mudroom.merge_wall(vec![server]);
-        assert_eq!(h.data.mudroom.events.first().map(|e| e.id.as_str()), Some("e-server"));
+        h.data.mudroom.merge_wall(vec![server.clone()]);
+        assert!(h.data.mudroom.event(&own.id).is_some_and(|e| e.local), "the local event stays local until Share succeeds");
+        // The successful post response replaces the local event in place.
+        h.data.mudroom.replace_posted(&own.id, server);
+        assert!(h.data.mudroom.event("e-server").is_some_and(|e| !e.local));
+        assert!(h.data.mudroom.event(&own.id).is_none());
     }
 
     #[test]
@@ -2553,7 +2557,8 @@ mod tests {
         });
         let _ = h.frame(&mut s, &net, None, "", vec![]);
         assert!(h.texts.iter().any(|t| t == "Connect to a server to share events on the internet."), "no-server bottom line: {:?}", h.texts);
-        // Open an event: Share is disabled with a prompt beside it.
+        // Open an event already confirmed on the server: Share copies its link (disabled offline) with a prompt.
+        h.data.mudroom.event_mut("scrapyard").unwrap().local = false;
         let _ = h.frame(&mut s, &net, Some([200.0, 274.0]), "", vec![]);
         let _ = h.frame(&mut s, &net, None, "", vec![]);
         assert!(h.texts.iter().any(|t| t == "Connect to a Mudroom server to share"), "offline Share prompt: {:?}", h.texts);
@@ -2615,21 +2620,26 @@ mod tests {
         let _ = h.frame(&mut s, &net, None, "", vec![]);
         assert!(h.texts.iter().any(|t| t == "SHARING…"), "the Share tag shows the upload in progress: {:?}", h.texts);
         // A shared event shows SHARED in the same tag above Share, and no left-hand plate.
+        // Before the server confirms an event (and with only local seeded fixtures), nothing is tagged SHARED.
         let mut h2 = Harness::new();
         let (mut s2, _) = h2.with(&net, |ctx| {
             let m = Mudroom::new(ctx);
-            ctx.data.mudroom.open = MudroomOpen::Detail { id: "heights".into() };
+            ctx.data.mudroom.open = MudroomOpen::Wall;
             m
         });
+        let _ = h2.frame(&mut s2, &net, None, "", vec![]);
+        assert!(!h2.texts.iter().any(|t| t == "SHARED"), "seeded local fixtures carry no SHARED tag: {:?}", h2.texts);
+        // A server-confirmed event shows SHARED on its event page and wall flyer.
+        h2.data.mudroom.events.iter_mut().find(|e| e.id == "heights").unwrap().local = false;
+        h2.data.mudroom.open = MudroomOpen::Detail { id: "heights".into() };
         let _ = h2.frame(&mut s2, &net, None, "", vec![]);
         assert!(h2.texts.iter().any(|t| t == "SHARED"), "the event page tags its Share key SHARED: {:?}", h2.texts);
         assert!(!h2.texts.iter().any(|t| t == "SERVER EVENT" || t == "SERVER"));
         // The wall's shared small posters carry the compact SHARED tape-corner tag; local flyers carry none.
-        h2.data.mudroom.events.first_mut().unwrap().local = true;
         h2.data.mudroom.open = MudroomOpen::Wall;
         let _ = h2.frame(&mut s2, &net, None, "", vec![]);
         assert!(!h2.texts.iter().any(|t| t.contains("LOCAL")), "local wall flyers carry no tag: {:?}", h2.texts);
-        assert!(h2.texts.iter().any(|t| t == "SHARED"), "shared wall flyers are tagged SHARED: {:?}", h2.texts);
+        assert!(h2.texts.iter().any(|t| t == "SHARED"), "server-confirmed wall flyers are tagged SHARED: {:?}", h2.texts);
     }
 
     #[test]
