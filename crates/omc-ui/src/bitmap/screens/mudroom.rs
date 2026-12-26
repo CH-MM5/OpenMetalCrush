@@ -1581,7 +1581,8 @@ impl Mudroom {
             ui, ctx, "mudroom.make.share", SHARE_RECT,
             make_share.as_ref().map(|s| s.0.as_str()),
             make_share.as_ref().map(|s| s.1.as_str()),
-            make_share.as_ref().is_some_and(|s| s.2),
+            // No saved event yet (a blank new draft) is local/empty, never SHARED.
+            make_share.as_ref().is_none_or(|s| s.2),
         );
         // Mark changed fields dirty.
         ctx.data.dirty.mudroom = true;
@@ -2587,6 +2588,27 @@ mod tests {
         assert_eq!(s2.share_tag.as_ref().map(|(t, _)| t.as_str()), Some("Link Copied"), "the Share tag flashes Link Copied");
         let _ = h.frame(&mut s2, &net, None, "", vec![]);
         assert!(h.texts.iter().any(|t| t == "Link Copied"), "Link Copied replaces the Share status tag: {:?}", h.texts);
+    }
+
+    #[test]
+    fn a_blank_new_event_is_not_tagged_shared() {
+        let mut h = Harness::new();
+        let net = NetView::default();
+        let (mut s, _) = h.with(&net, |ctx| {
+            let mud = &mut ctx.data.mudroom;
+            mud.new_draft();
+            mud.open = MudroomOpen::Make;
+            Mudroom::new(ctx)
+        });
+        let _ = h.frame(&mut s, &net, None, "", vec![]);
+        assert!(!h.texts.iter().any(|t| t == "SHARED"), "a blank new draft is not shared: {:?}", h.texts);
+        assert!(h.texts.iter().any(|t| t == "Share"));
+        // Saving a timed draft locally still carries no SHARED tag until the server confirms it.
+        h.data.mudroom.draft.title = "FRESH".into();
+        h.data.mudroom.finish_draft_run(99_000, 0);
+        let _ = h.frame(&mut s, &net, Some([575.0, 132.0]), "", vec![]);
+        assert!(h.data.mudroom.request_post.is_none(), "new local draft Share is disabled with no saved event");
+        assert!(!h.texts.iter().any(|t| t == "SHARED"));
     }
 
     #[test]
