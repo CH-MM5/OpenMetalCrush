@@ -72,7 +72,9 @@ impl Mudroom {
         let mud = &mut ctx.data.mudroom;
         mud.sync_identity(&name);
         mud.ensure_seeded(&name);
-        mud.refresh = true;
+        // The post-race photo picker must keep the local racer/photo changes from apply_run; a wall refresh would
+        // replace that event with the server copy before the chosen photo and attempt are sent.
+        mud.refresh = !mud.photo_editing;
         let mut m = Mudroom::default();
         if let Some(t) = pending_toast {
             m.toast = Some((t, ctx.now_ms));
@@ -2162,6 +2164,38 @@ mod tests {
         let _ = h.frame(&mut s2, &net, Some([200.0, 274.0]), "", vec![]);
         let (_, actions) = h.frame(&mut s2, &net, Some([565.0, 362.0]), "", vec![]);
         assert!(actions.iter().any(|a| matches!(a, MenuAction::CopyText(_))), "connected Share copies the event link");
+    }
+
+    #[test]
+    fn a_photo_click_on_an_event_updates_the_racers_shot() {
+        let mut h = Harness::new();
+        let net = NetView::default();
+        let (mut s, _) = h.with(&net, |ctx| {
+            let m = Mudroom::new(ctx);
+            let pid = ctx.data.mudroom.player_id.clone();
+            let ev = ctx.data.mudroom.events.iter_mut().find(|e| e.racer(&pid).is_some()).unwrap();
+            let id = ev.id.clone();
+            let me = ev.racers.iter_mut().find(|r| r.id == pid).unwrap();
+            me.shot_image = None;
+            let mud = &mut ctx.data.mudroom;
+            mud.open = MudroomOpen::Detail { id };
+            mud.photo_choices = (0..12)
+                .map(|c| MudroomPhotoChoice {
+                    camera: c % 3,
+                    time_ms: 1_000 + c as u32 * 100,
+                    image: format!("data:image/png;base64,{}", "B".repeat(8 + c as usize)),
+                })
+                .collect();
+            mud.photo_editing = true;
+            m
+        });
+        let _ = h.frame(&mut s, &net, None, "", vec![]);
+        let _ = h.frame(&mut s, &net, Some([539.0, 130.0]), "", vec![]);
+        let pid = h.data.mudroom.player_id.clone();
+        let open = h.data.mudroom.open.clone();
+        let MudroomOpen::Detail { id } = open else { panic!("detail") };
+        let shot = h.data.mudroom.event(&id).and_then(|e| e.racer(&pid)).and_then(|r| r.shot_image.clone());
+        assert_eq!(shot.as_deref(), Some(h.data.mudroom.photo_choices[0].image.as_str()));
     }
 
     #[test]

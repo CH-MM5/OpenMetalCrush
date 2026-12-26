@@ -307,7 +307,8 @@
   pre-generated shots to every player (4 moments across 3 cameras for the presenter; 12 moments of the presenter's
   camera for a locked competitor) in a 2-column column beside the poster (never over it, and kept above the
   lower-right Continue key) while the hero photo and whole flyer stay visible and update on every click; there is no separate Use This Photo button (clicking a shot
-  uses it and the lower-right Continue key closes the chooser). A slower attempt keeps the better time and the better run's screenshot/camera: the
+  uses it and the lower-right Continue key closes the chooser). A wall refresh does not replace the event while the
+  post-race photo chooser is open, so the local racer row and chosen shot stay until the attempt is sent. A slower attempt keeps the better time and the better run's screenshot/camera: the
   toast says `NOT FASTER`, the poster keeps the old photo, and that stored photo is included as one of the chooser's
   options (selected by default) alongside the new race's shots, so clicking any shot (including the old one again)
   applies it immediately. The chooser is a gold-framed panel beside the poster headed `PHOTO`, and the editor opens

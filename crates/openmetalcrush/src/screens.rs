@@ -1147,10 +1147,16 @@ impl Game {
                     data.dirty.mudroom = true;
                 }
                 MudroomDone::Wall(events) => {
-                    let n = events.len();
-                    mud.merge_wall(events);
                     mud.online = Some(true);
-                    mud.status = format!("MUDROOM SERVER · {} EVENTS", n);
+                    if mud.photo_editing {
+                        // Do not overwrite the local post-race attempt while its photo chooser is open; its
+                        // attempt answer updates the event once Continue sends the chosen shot.
+                        mud.refresh = false;
+                    } else {
+                        let n = events.len();
+                        mud.merge_wall(events);
+                        mud.status = format!("MUDROOM SERVER · {} EVENTS", n);
+                    }
                     data.dirty.mudroom = true;
                 }
                 MudroomDone::Posted { temp_id, event } => {
@@ -1194,7 +1200,7 @@ impl Game {
             let s = mud.server.trim().trim_end_matches('/');
             if s.is_empty() { String::new() } else { s.to_string() }
         };
-        if mud.refresh {
+        if mud.refresh && !mud.photo_editing {
             if base.is_empty() {
                 mud.refresh = false;
                 mud.status = "LOCAL WALL".into();
