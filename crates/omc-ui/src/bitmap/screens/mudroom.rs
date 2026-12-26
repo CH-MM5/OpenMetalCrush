@@ -1214,8 +1214,13 @@ impl Mudroom {
         let show_cancel = mine && !ev.cancelled;
         let show_discard = !mine && !ev.local;
         if show_cancel || show_discard {
-            let (key, label) = if show_cancel { ("mudroom.cancel", "Cancel Event") } else { ("mudroom.discard", "Discard Poster") };
-            if silver_button(ui, ctx, key, EVENT_ACTION_RECT, label, true, "STARTOFF") {
+            // The presenter's Cancel Event keeps the silver key; Discard Poster is a plain rectangular button.
+            let pressed = if show_cancel {
+                silver_button(ui, ctx, "mudroom.cancel", EVENT_ACTION_RECT, "Cancel Event", true, "STARTOFF")
+            } else {
+                ui.button_sound("mudroom.discard", EVENT_ACTION_RECT, "Discard Poster", ButtonStyle::Normal, true, "STARTOFF")
+            };
+            if pressed {
                 self.confirm = Some(if show_cancel {
                     EventAction::Cancel { id: ev.id.clone(), synced: !ev.local }
                 } else {

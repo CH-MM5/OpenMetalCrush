@@ -246,7 +246,8 @@
   wall; it starts at the local `http://127.0.0.1:47653` (`mudroomd`), empty falls back to that default, and event
   links still open the server named in the link. On an event's page
   the presenter gets **Cancel Event** and another presenter's server event gets **Discard Poster**: both are small
-  keys in the upper-right corner (away from Share/GO) and both ask for confirmation first. Cancelling a synced event
+  keys in the upper-right corner (away from Share/GO and the latter a plain rectangular button) and both ask for
+  confirmation first. Cancelling a synced event
   sends the host-authenticated `DELETE` to the server, which marks it `cancelled` (keeping its record and page marked
   CANCELLED and refusing new attempts); the poster stays on the wall with a CANCELLED stamp and a disabled GO. An
   unsynced own event is removed locally; discarding a server poster removes it only from this client's wall and known
