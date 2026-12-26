@@ -1590,15 +1590,36 @@ impl Game {
             app.menu_race_from(request, built.clone(), &self.catalog, tournament);
             app.resume = self.side.resume.take();
         }
-        // A Hall of Fame ghost race: its recorded run follows the race's session clock as a see-through ghost.
+        // Ghost races (Hall of Fame recordings and other recorded runs): each recorded run follows the race's session
+        // clock as a see-through (soft) ghost.
         if let Some(g) = request.ghost.as_ref().filter(|_| !replay_only) {
-            match self.user.read_hall_replay_file(&g.replay_id) {
-                Ok((replay, _)) => {
-                    let truck = replay.vehicles.first().map(|v| v.truck.clone()).filter(|s| !s.is_empty()).unwrap_or_else(|| g.truck.clone());
-                    let truck_name = self.catalog.truck_name(&truck);
-                    app.set_ghost(&replay, built.ghost_model.unwrap_or(0), world_ft, truck_name);
+            let model_for = |truck: &str| {
+                built
+                    .ghost_models
+                    .iter()
+                    .find(|(t, _)| t.eq_ignore_ascii_case(truck))
+                    .or_else(|| built.ghost_models.first())
+                    .map_or(0, |(_, m)| *m)
+            };
+            let mut add = |replay: openphotex::mtm::replay::MtmReplay, truck: &str| {
+                let file = replay.vehicles.first().map(|v| v.truck.clone()).filter(|s| !s.is_empty()).unwrap_or_else(|| truck.to_string());
+                let truck_name = self.catalog.truck_name(&file);
+                app.add_ghost(&replay, model_for(truck), world_ft, truck_name);
+            };
+            let primary = if let Some(text) = &g.replay_text {
+                crate::replay::read_replay(text.as_bytes()).ok().map(|(r, _)| r)
+            } else {
+                self.user.read_hall_replay_file(&g.replay_id).ok().map(|(r, _)| r)
+            };
+            match primary {
+                Some(replay) => add(replay, &g.truck),
+                None => eprintln!("{}: the ghost replay could not be read", crate::product::NAME),
+            }
+            for extra in &g.extra {
+                match crate::replay::read_replay(extra.replay_text.as_bytes()) {
+                    Ok((replay, _)) => add(replay, &extra.truck),
+                    Err(e) => eprintln!("{}: a ghost replay could not be read: {e}", crate::product::NAME),
                 }
-                Err(e) => eprintln!("{}: {e}", crate::product::NAME),
             }
         }
         Ok(app)
@@ -1968,7 +1989,7 @@ impl Game {
             game_mode: String::new(),
             ghost: None,
         };
-        let built = Built { entrants: Vec::new(), player_slot: None, sit_text: None, laps: 1, tile_overlap: overlap.unwrap_or(true), grid: Vec::new(), net: Vec::new(), mode: None, mutators: Vec::new(), ghost_model: None };
+        let built = Built { entrants: Vec::new(), player_slot: None, sit_text: None, laps: 1, tile_overlap: overlap.unwrap_or(true), grid: Vec::new(), net: Vec::new(), mode: None, mutators: Vec::new(), ghost_models: Vec::new() };
         // Built on a worker thread behind the loading board, as a race; a fly-by has no skill.
         let strings = panels.strings();
         let (race, _) = race_and_skill(&t.name, -1, &|tag, args| strings.t(tag, args));
@@ -2069,7 +2090,7 @@ impl Game {
             drag: None,
             net: None,
             game_mode,
-            ghost: Some(GhostRaceParams { replay_id: id.to_string(), truck: ghost_truck, conditions }),
+            ghost: Some(GhostRaceParams { replay_id: id.to_string(), truck: ghost_truck, conditions, replay_text: None, extra: Vec::new() }),
         };
         // A ghost race starts outside the normal Races flow: leave Hall off the stack beneath the Winner's Circle, or
         // its Hall of Fame link / Continue would walk back into a second Hall instead of the normal race screens.
@@ -2118,7 +2139,7 @@ impl Game {
                     game_mode: String::new(),
                     ghost: None,
                 });
-                let built = Built { entrants: Vec::new(), player_slot: None, sit_text: None, laps: 1, tile_overlap: true, grid: Vec::new(), net: Vec::new(), mode: None, mutators: Vec::new(), ghost_model: None };
+                let built = Built { entrants: Vec::new(), player_slot: None, sit_text: None, laps: 1, tile_overlap: true, grid: Vec::new(), net: Vec::new(), mode: None, mutators: Vec::new(), ghost_models: Vec::new() };
                 self.start_race_now(race, times, built, request);
             }
             Err(e) => self.alert(&e),

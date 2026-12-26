@@ -86,6 +86,30 @@ pub fn frame_from_played(t: &PlayedTruck) -> GhostFrame {
     }
 }
 
+/// Seats a ghost's wheels on the drawn ground as a live truck is seated (`race_ground::seated`): the replay has no
+/// axle-travel history, so without this the ghost's fixed rest travel can leave its wheels under a smoothed track.
+pub fn seat_frame(
+    mut frame: GhostFrame, ground: &crate::race_ground::RaceGround, seat: &crate::race_ground::Seat, ice_level_ft: Option<f64>,
+) -> GhostFrame {
+    let pose = omc_render::TruckPose {
+        pos: frame.pose.pos,
+        matrix: frame.matrix,
+        axles: frame.pose.axles,
+        steer: frame.pose.steer,
+        rear_steer: frame.pose.rear_steer,
+        tire_angles: frame.pose.tires,
+        scale: 1.0,
+    };
+    let seated = crate::race_ground::seated(&pose, ground, seat, ice_level_ft);
+    frame.pose.pos = seated.pos;
+    frame.pose.axles = seated.axles;
+    frame.pose.steer = seated.steer;
+    frame.pose.rear_steer = seated.rear_steer;
+    frame.pose.tires = seated.tire_angles;
+    frame.matrix = seated.matrix;
+    frame
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
