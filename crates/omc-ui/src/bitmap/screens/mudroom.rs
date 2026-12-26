@@ -43,7 +43,7 @@ const GO_RECT: Rect = [508.0, 410.0, 115.0, 40.0];
 /// Back sits on the same bottom row as GO and the menu keys; it closes the photo chooser or returns to the wall.
 const BACK_RECT: Rect = [9.0, 410.0, 115.0, 40.0];
 /// Share sits just above GO on the event page (and at the bottom-right action spot on the posted page).
-const SHARE_RECT: Rect = [508.0, 356.0, 115.0, 40.0];
+const SHARE_RECT: Rect = [508.0, 342.0, 115.0, 40.0];
 
 #[derive(Debug, Clone, PartialEq)]
 enum View {
@@ -2149,7 +2149,7 @@ mod tests {
         let _ = h.frame(&mut s, &net, Some([200.0, 274.0]), "", vec![]);
         let _ = h.frame(&mut s, &net, None, "", vec![]);
         assert!(h.texts.iter().any(|t| t == "Connect to a Mudroom server to share"), "offline Share prompt: {:?}", h.texts);
-        let (_, actions) = h.frame(&mut s, &net, Some([565.0, 376.0]), "", vec![]);
+        let (_, actions) = h.frame(&mut s, &net, Some([565.0, 362.0]), "", vec![]);
         assert!(!actions.iter().any(|a| matches!(a, MenuAction::CopyText(_))), "disabled Share copies nothing");
         // A connected configured server shows its host and enables Share.
         let mut s2 = h.with(&net, |ctx| {
@@ -2161,7 +2161,7 @@ mod tests {
         let _ = h.frame(&mut s2, &net, None, "", vec![]);
         assert!(h.texts.iter().any(|t| t == "Using example.com mudroom server for sharing"), "server bottom line: {:?}", h.texts);
         let _ = h.frame(&mut s2, &net, Some([200.0, 274.0]), "", vec![]);
-        let (_, actions) = h.frame(&mut s2, &net, Some([565.0, 376.0]), "", vec![]);
+        let (_, actions) = h.frame(&mut s2, &net, Some([565.0, 362.0]), "", vec![]);
         assert!(actions.iter().any(|a| matches!(a, MenuAction::CopyText(_))), "connected Share copies the event link");
     }
 
