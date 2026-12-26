@@ -158,13 +158,14 @@ impl Canvas {
         }
     }
 
-    /// Draws a captured photo's default look: the old centered 4:3 crop (RaceCam 1.3x tighter) of a full
-    /// render-area screenshot, or a legacy 4:3 screenshot's whole frame, cover-fitted into the target box.
-    fn cover(&mut self, img: &AssetImage, x: f32, y: f32, w: f32, h: f32, camera: u8) {
+    /// Draws a captured photo with its saved zoom: the old centered 4:3 crop (RaceCam 1.3x tighter) at 1x, zoomed
+    /// in/out from the full render-area screenshot, or a legacy 4:3 screenshot's whole frame, cover-fitted into the
+    /// target box.
+    fn cover(&mut self, img: &AssetImage, x: f32, y: f32, w: f32, h: f32, camera: u8, zoom: f32) {
         let (dw, dh) = (w.round().max(1.0) as i32, h.round().max(1.0) as i32);
         let (x0, y0) = (x.round() as i32, y.round() as i32);
         let target = dw as f32 / dh as f32;
-        let crop = omc_rules::mudroom::default_photo_crop(img.width as f32, img.height.max(1) as f32, target, camera);
+        let crop = omc_rules::mudroom::photo_zoom_crop(img.width as f32, img.height.max(1) as f32, target, camera, zoom);
         let (ox, oy, sw, sh) = (crop[0], crop[1], crop[2], crop[3]);
         for py in 0..dh {
             let sy = oy + (py as f32 + 0.5) * sh / dh as f32 - 0.5;
@@ -306,7 +307,7 @@ fn poster_canvas(event: &MudroomEvent) -> Canvas {
     // Hero picture.
     let (hx, hy, hw, hh) = (24.0f32, 44.0f32, 406.0f32, 204.0f32);
     if let Some(img) = event.photo_image.as_deref().and_then(data_image) {
-        c.cover(&img, hx, hy, hw, hh, event.photo.cam);
+        c.cover(&img, hx, hy, hw, hh, event.photo.cam, event.photo.zoom);
     } else {
         fallback_picture(&mut c, event, hx, hy, hw, hh);
     }
@@ -383,7 +384,8 @@ fn poster_canvas(event: &MudroomEvent) -> Canvas {
         let tall = cell[3] >= 80.0;
         if let Some(r) = event.racers.get(1 + i) {
             if let Some(img) = r.shot_image.as_deref().and_then(data_image) {
-                c.cover(&img, image[0], image[1], image[2], image[3], r.shot.as_ref().map_or(0, |s| s.cam));
+                let shot = r.shot.as_ref();
+                c.cover(&img, image[0], image[1], image[2], image[3], shot.map_or(0, |s| s.cam), shot.map_or(1.0, |s| s.zoom));
             } else {
                 draw_helmet(&mut c, image[0], image[1], image[2], image[3], &r.name);
             }

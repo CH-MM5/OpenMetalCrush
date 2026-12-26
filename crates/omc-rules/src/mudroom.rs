@@ -39,6 +39,18 @@ pub const RACE_CAM_INDEX: u8 = 2;
 pub const RACE_CAM_ZOOM: f32 = 1.3;
 /// The 4:3 crop every poster photo showed before screenshots stored the whole render area.
 pub const PHOTO_CROP_ASPECT: f32 = 4.0 / 3.0;
+/// The photo chooser's zoom range, relative to the old centered 4:3 crop (`1.0`). Saved with the chosen photo.
+pub const PHOTO_ZOOM_MIN: f32 = 0.5;
+pub const PHOTO_ZOOM_MAX: f32 = 4.0;
+
+fn default_photo_zoom() -> f32 {
+    1.0
+}
+
+/// Clamp a photo zoom setting into the chooser's range (a non-finite value falls back to 1x).
+pub fn clamp_photo_zoom(zoom: f32) -> f32 {
+    if zoom.is_finite() { zoom.clamp(PHOTO_ZOOM_MIN, PHOTO_ZOOM_MAX) } else { 1.0 }
+}
 
 /// The default source rectangle `[x, y, w, h]` in a captured photo for a destination of `target_aspect`: the
 /// centered 4:3 crop the old screenshots stored (and RaceCam's 1.3x tighter crop), then cover-cropped to the target
@@ -54,6 +66,20 @@ pub fn default_photo_crop(img_w: f32, img_h: f32, target_aspect: f32, camera: u8
     let (vw, vh) = (vw.min(iw), vh.min(ih));
     let (ox, oy) = ((iw - cw) / 2.0, (ih - ch) / 2.0);
     [ox + (cw - vw) / 2.0, oy + (ch - vh) / 2.0, vw, vh]
+}
+
+/// The source rectangle a poster view prints for a captured photo with the player's saved `zoom` (1 = the old 4:3
+/// default crop, below 1 zooms out until the whole render area covers the target, above 1 zooms in), including
+/// RaceCam's default 1.3x crop. Returned as `[x, y, w, h]` in source pixels, centered.
+pub fn photo_zoom_crop(img_w: f32, img_h: f32, target_aspect: f32, camera: u8, zoom: f32) -> [f32; 4] {
+    let (iw, ih) = (img_w.max(1.0), img_h.max(1.0));
+    let target = target_aspect.max(0.001);
+    let crop = default_photo_crop(iw, ih, target, camera);
+    let (fw, fh) = if iw / ih > target { (ih * target, ih) } else { (iw, iw / target) };
+    let baseline = (fw / crop[2].max(0.001)).max(fh / crop[3].max(0.001));
+    let effective = (baseline * clamp_photo_zoom(zoom)).clamp(1.0, 8.0);
+    let (vw, vh) = ((fw / effective).min(iw), (fh / effective).min(ih));
+    [(iw - vw) / 2.0, (ih - vh) / 2.0, vw, vh]
 }
 
 /// The event's rule chips: `SLOTS`, `ATTEMPTS`, `LAPS`, `GHOST`, condition, track.
@@ -155,11 +181,14 @@ pub struct MudroomShot {
     /// Camera 0..=2 (`CAMS`).
     pub cam: u8,
     pub condition: String,
+    /// Poster photo zoom chosen in the photo chooser (1.0 = the old centered 4:3 crop; 0.5x..4x).
+    #[serde(default = "default_photo_zoom")]
+    pub zoom: f32,
 }
 
 impl Default for MudroomShot {
     fn default() -> MudroomShot {
-        MudroomShot { pos: 0.62, cam: 0, condition: "CLEAR".into() }
+        MudroomShot { pos: 0.62, cam: 0, condition: "CLEAR".into(), zoom: 1.0 }
     }
 }
 
@@ -168,6 +197,7 @@ impl MudroomShot {
         self.pos = self.pos.clamp(0.0, 1.0);
         self.cam = self.cam.min(2);
         self.condition = clean_condition(&self.condition);
+        self.zoom = clamp_photo_zoom(self.zoom);
         self
     }
 }
@@ -513,7 +543,7 @@ pub fn fixtures(player_name: &str, player_id: &str) -> Vec<MudroomEvent> {
         ghost_truck: None,
         mine: false,
     };
-    let shot = |pos: f32, cam: u8, condition: &str| Some(MudroomShot { pos, cam, condition: condition.into() });
+    let shot = |pos: f32, cam: u8, condition: &str| Some(MudroomShot { pos, cam, condition: condition.into(), zoom: 1.0 });
     let rules = |slots: u8, attempts: i32, laps: u8, track: &str, ghost: &str, condition: &str| MudroomRules { slots, attempts, laps, track: track.into(), track_file: None, ghost: ghost.into(), condition: condition.into() };
     let ev = |id: &str, slug: &str, title: &str, host: (&str, &str), r: MudroomRules, photo: MudroomShot, racers: Vec<MudroomRacer>, created_ms: u64| MudroomEvent {
         id: id.into(),
@@ -543,7 +573,7 @@ pub fn fixtures(player_name: &str, player_id: &str) -> Vec<MudroomEvent> {
             "SCRAPYARD SHOWDOWN",
             ("mud-goblin", "MUD GOBLIN"),
             rules(8, 3, 1, "SCRAPYARD RUN", "hard", "CLEAR"),
-            MudroomShot { pos: 0.62, cam: 0, condition: "CLEAR".into() },
+            MudroomShot { pos: 0.62, cam: 0, condition: "CLEAR".into(), zoom: 1.0 },
             vec![
                 racer("mud-goblin", "MUD GOBLIN", 102_860, 2, shot(0.62, 0, "CLEAR"), 3),
                 racer("rabbit", "RABBIT", 103_080, 1, shot(0.86, 1, "CLEAR"), 2),
@@ -558,7 +588,7 @@ pub fn fixtures(player_name: &str, player_id: &str) -> Vec<MudroomEvent> {
             "HEIGHTS HAVOC",
             ("priya", "PRIYA"),
             rules(8, 2, 2, "THE HEIGHTS", "soft", "SNOW"),
-            MudroomShot { pos: 0.34, cam: 1, condition: "SNOW".into() },
+            MudroomShot { pos: 0.34, cam: 1, condition: "SNOW".into(), zoom: 1.0 },
             vec![
                 racer("priya", "PRIYA", 101_800, 0, shot(0.34, 1, "SNOW"), 2),
                 racer("devon", "DEVON", 108_200, 4, shot(0.72, 2, "CLOUDY"), 2),
@@ -577,7 +607,7 @@ pub fn fixtures(player_name: &str, player_id: &str) -> Vec<MudroomEvent> {
             "CANYON RUN",
             ("rabbit", "RABBIT"),
             rules(8, 2, 2, "SIDEWINDER CANYON", "soft", "DUSK"),
-            MudroomShot { pos: 0.34, cam: 2, condition: "DUSK".into() },
+            MudroomShot { pos: 0.34, cam: 2, condition: "DUSK".into(), zoom: 1.0 },
             vec![
                 racer("rabbit", "RABBIT", 103_080, 1, shot(0.34, 2, "DUSK"), 2),
                 racer("tex", "TEX", 105_900, 3, shot(0.72, 0, "CLEAR"), 2),
@@ -593,7 +623,7 @@ pub fn fixtures(player_name: &str, player_id: &str) -> Vec<MudroomEvent> {
             "FARM ROAD FRIDAY",
             ("priya", "PRIYA"),
             rules(8, 3, 1, "FARM ROAD 29", "hard", "CLOUDY"),
-            MudroomShot { pos: 0.5, cam: 1, condition: "CLOUDY".into() },
+            MudroomShot { pos: 0.5, cam: 1, condition: "CLOUDY".into(), zoom: 1.0 },
             vec![
                 racer("priya", "PRIYA", 101_800, 0, shot(0.5, 1, "CLOUDY"), 3),
                 racer("mud-goblin", "MUD GOBLIN", 102_860, 2, shot(0.62, 0, "RAIN"), 3),
@@ -611,7 +641,7 @@ pub fn fixtures(player_name: &str, player_id: &str) -> Vec<MudroomEvent> {
             "EXCAVATION RUMBLE",
             ("otis", "OTIS"),
             rules(4, 1, 1, "THE EXCAVATION", "soft", "CLEAR"),
-            MudroomShot { pos: 0.62, cam: 2, condition: "CLEAR".into() },
+            MudroomShot { pos: 0.62, cam: 2, condition: "CLEAR".into(), zoom: 1.0 },
             vec![
                 racer("otis", "OTIS", 107_150, 3, shot(0.62, 2, "CLEAR"), 1),
                 racer("june", "JUNE", 106_300, 0, shot(0.86, 1, "CLEAR"), 1),
@@ -639,6 +669,9 @@ pub struct MudroomDraft {
     pub track_file: Option<String>,
     pub ghost: String,
     pub condition: String,
+    /// Poster photo zoom chosen in the photo chooser (1.0 = the old centered 4:3 crop; 0.5x..4x).
+    #[serde(default = "default_photo_zoom")]
+    pub zoom: f32,
     /// Shared physics and race-rule snapshot captured from the host's settings for this event.
     #[serde(default)]
     pub conditions: RaceConditions,
@@ -686,6 +719,7 @@ impl Default for MudroomDraft {
             track_file: None,
             ghost: "soft".into(),
             condition: CONDITIONS[0].into(),
+            zoom: 1.0,
             conditions: RaceConditions::default(),
             slot: 4,
             time_ms: None,
@@ -707,7 +741,7 @@ impl MudroomDraft {
     }
 
     pub fn shot(&self) -> MudroomShot {
-        MudroomShot { pos: self.pos, cam: self.cam, condition: self.condition.clone() }.clamped()
+        MudroomShot { pos: self.pos, cam: self.cam, condition: self.condition.clone(), zoom: self.zoom }.clamped()
     }
 
     /// Whether the draft has a recorded time.
@@ -989,6 +1023,42 @@ impl MudroomData {
         }
     }
 
+    /// Saves the photo chooser's zoom on the draft or on the player's event photo/racer shot. Changing the zoom
+    /// marks the poster modified so the wall and server keep it.
+    pub fn set_photo_zoom(&mut self, zoom: f32) {
+        let zoom = clamp_photo_zoom(zoom);
+        match self.open.clone() {
+            MudroomOpen::Make => self.draft.zoom = zoom,
+            MudroomOpen::Detail { id } | MudroomOpen::Posted { id } => {
+                let pid = self.player_id.clone();
+                let mut touched = false;
+                if let Some(ev) = self.event_mut(&id) {
+                    if ev.host_id == pid {
+                        ev.photo.zoom = zoom;
+                        touched = true;
+                    }
+                    let cam = ev.photo.cam;
+                    let condition = ev.photo.condition.clone();
+                    if let Some(r) = ev.racers.iter_mut().find(|r| r.id == pid) {
+                        let mut shot = r.shot.clone().unwrap_or(MudroomShot { cam, condition, ..Default::default() });
+                        shot.zoom = zoom;
+                        r.shot = Some(shot);
+                        if let Some(a) = r.attempt_log.last_mut() {
+                            let mut ash = a.shot.clone().unwrap_or_default();
+                            ash.zoom = zoom;
+                            a.shot = Some(ash);
+                        }
+                        touched = true;
+                    }
+                }
+                if touched {
+                    self.touch_event(&id);
+                }
+            }
+            MudroomOpen::Wall => {}
+        }
+    }
+
     /// Marks an event as modified now and re-sorts the wall by latest modification.
     fn touch_event(&mut self, event_id: &str) {
         let now = now_unix_ms();
@@ -1070,6 +1140,7 @@ impl MudroomData {
         d.track_file = e.rules.track_file.clone();
         d.ghost = e.rules.ghost.clone();
         d.condition = e.rules.condition.clone();
+        d.zoom = me.as_ref().and_then(|r| r.shot.as_ref()).map_or(e.photo.zoom, |s| s.zoom);
         d.conditions = e.conditions.clone();
         d.time_ms = Some(me.as_ref().map_or(e.best_ms(), |r| r.best_ms));
         d.wheels_lost = me.as_ref().map_or(e.wheels_lost(), |r| r.wheels_lost);
@@ -1251,20 +1322,21 @@ impl MudroomData {
                 self.draft.cam = cam;
                 self.set_photo("", Some(image));
             }
-            MudroomOpen::Detail { id } => {
+            MudroomOpen::Detail { id } | MudroomOpen::Posted { id } => {
                 let pid = self.player_id.clone();
                 if let Some(ev) = self.event_mut(&id) {
                     if ev.host_id == pid {
                         ev.photo.cam = cam;
                     }
-                }
-                self.set_photo(&id, Some(image));
-            }
-            MudroomOpen::Posted { id } => {
-                let pid = self.player_id.clone();
-                if let Some(ev) = self.event_mut(&id) {
-                    if ev.host_id == pid {
-                        ev.photo.cam = cam;
+                    if let Some(r) = ev.racers.iter_mut().find(|r| r.id == pid) {
+                        let mut shot = r.shot.clone().unwrap_or_default();
+                        shot.cam = cam;
+                        r.shot = Some(shot);
+                        if let Some(a) = r.attempt_log.last_mut() {
+                            let mut ash = a.shot.clone().unwrap_or_default();
+                            ash.cam = cam;
+                            a.shot = Some(ash);
+                        }
                     }
                 }
                 self.set_photo(&id, Some(image));
@@ -1417,6 +1489,7 @@ impl MudroomData {
             // are still offered in the chooser, so the player can replace it only if they want to.
             if prev_best.is_none_or(|best| time_ms < best) {
                 self.draft.cam = camera.min(2);
+                self.draft.zoom = 1.0;
                 self.set_photo("", photo);
             }
             self.set_draft_replay(replay, truck);
@@ -1436,14 +1509,17 @@ impl MudroomData {
                 let cam = if host { camera.min(2) } else { ev.photo.cam.min(2) };
                 if host {
                     ev.photo.cam = cam;
+                    ev.photo.zoom = 1.0;
                 }
                 if let Some(r) = ev.racers.iter_mut().find(|r| r.id == pid) {
                     let mut shot = r.shot.clone().unwrap_or_default();
                     shot.cam = cam;
+                    shot.zoom = 1.0;
                     r.shot = Some(shot);
                     if let Some(a) = r.attempt_log.last_mut() {
                         let mut ash = a.shot.clone().unwrap_or_default();
                         ash.cam = cam;
+                        ash.zoom = 1.0;
                         a.shot = Some(ash);
                     }
                 }
@@ -2045,6 +2121,49 @@ mod tests {
         // A legacy 4:3 screenshot already carries its crop: only the target-aspect cover crop happens (no cam zoom).
         let legacy = default_photo_crop(480.0, 360.0, 2.0, RACE_CAM_INDEX);
         assert!((legacy[0]).abs() < 0.01 && (legacy[1] - 60.0).abs() < 0.01 && (legacy[2] - 480.0).abs() < 0.01 && (legacy[3] - 240.0).abs() < 0.01, "{legacy:?}");
+    }
+
+    #[test]
+    fn photo_zoom_is_saved_on_the_draft_and_event_and_clamped() {
+        let mut d = MudroomData::default();
+        d.player_id = "me".into();
+        d.ensure_seeded("Sam");
+        d.new_draft();
+        d.finish_draft_run(99_000, 0);
+        d.open = MudroomOpen::Make;
+        d.set_photo_zoom(1.75);
+        assert_eq!(d.draft.zoom, 1.75);
+        assert_eq!(d.draft.shot().zoom, 1.75);
+        let id = d.save_draft("Sam", 5_000).expect("saved");
+        assert_eq!(d.event(&id).unwrap().photo.zoom, 1.75);
+        assert_eq!(d.event(&id).unwrap().racers[0].shot.as_ref().unwrap().zoom, 1.75);
+        // Reopening/choosing another shot keeps the zoom; an improved run resets it to default.
+        d.open = MudroomOpen::Detail { id: id.clone() };
+        d.set_photo_zoom(0.75);
+        assert_eq!(d.event(&id).unwrap().photo.zoom, 0.75);
+        d.choose_photo(1, "data:image/png;base64,AAAA".into());
+        assert_eq!(d.event(&id).unwrap().photo.zoom, 0.75);
+        assert_eq!(d.event(&id).unwrap().photo.cam, 1);
+        d.set_photo_zoom(99.0);
+        assert_eq!(d.event(&id).unwrap().photo.zoom, PHOTO_ZOOM_MAX);
+        let pending = MudroomPendingRace { kind: "draft".into(), event_id: String::new() };
+        d.new_draft();
+        d.set_photo_zoom(2.0);
+        d.apply_run(&pending, "Sam", 98_000, 0, Some("data:image/png;base64,BBBB".into()), None, None, 0);
+        assert_eq!(d.draft.zoom, 1.0, "a fresh improved screenshot starts at the default zoom");
+        assert_eq!(clamp_photo_zoom(f32::NAN), 1.0);
+    }
+
+    #[test]
+    fn photo_zoom_crop_keeps_default_and_zooms_out_to_full_frame_cover() {
+        let r = 2.0;
+        let old = photo_zoom_crop(640.0, 360.0, r, 0, 1.0);
+        let def = default_photo_crop(640.0, 360.0, r, 0);
+        assert!((old[0] - def[0]).abs() < 0.01 && (old[1] - def[1]).abs() < 0.01 && (old[2] - def[2]).abs() < 0.01 && (old[3] - def[3]).abs() < 0.01);
+        let out = photo_zoom_crop(640.0, 360.0, r, 0, 0.5);
+        assert!((out[2] - 640.0).abs() < 0.01 && (out[3] - 320.0).abs() < 0.01, "never wider than whole-frame cover: {out:?}");
+        let close = photo_zoom_crop(640.0, 360.0, r, 0, 2.0);
+        assert!(close[2] < old[2] && (close[2] - old[2] / 2.0).abs() < 0.01);
     }
 
     #[test]

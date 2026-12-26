@@ -450,11 +450,11 @@ impl PhotoUi {
     }
 }
 
-fn draw_cover(painter: &egui::Painter, tex: &egui::TextureHandle, dest: egui::Rect, camera: u8) {
+fn draw_cover(painter: &egui::Painter, tex: &egui::TextureHandle, dest: egui::Rect, camera: u8, zoom: f32) {
     let size = tex.size();
     let (iw, ih) = (size[0].max(1) as f32, size[1].max(1) as f32);
     let target = dest.width() / dest.height().max(1.0);
-    let crop = omc_rules::mudroom::default_photo_crop(iw, ih, target, camera);
+    let crop = omc_rules::mudroom::photo_zoom_crop(iw, ih, target, camera, zoom);
     let uv = egui::Rect::from_min_max(
         egui::pos2(crop[0] / iw, crop[1] / ih),
         egui::pos2((crop[0] + crop[2]) / iw, (crop[1] + crop[3]) / ih),
@@ -620,7 +620,7 @@ pub fn show_poster(ctx: &egui::Context, poster: &PhotoPoster, ui_art: &mut Photo
     let hero = egui::Rect::from_min_size(egui::pos2(lx(12.0), ly(22.0)), egui::vec2(203.0 * ps, 102.0 * ps));
     let hero_tex = poster.hero_image.as_deref().and_then(|u| ui_art.data_tex(ctx, u));
     if let Some(tex) = hero_tex {
-        draw_cover(&inter, &tex, hero, poster.photo.cam);
+        draw_cover(&inter, &tex, hero, poster.photo.cam, poster.photo.zoom);
     } else {
         let seed = (poster.rules.track.len() + poster.photo.cam as usize) % 7;
         draw_landscape_egui(&inter, hero, &poster.photo.condition, seed);
@@ -708,7 +708,8 @@ pub fn show_poster(ctx: &egui::Context, poster: &PhotoPoster, ui_art: &mut Photo
         if let Some(r) = racer {
             let tex = r.shot_image.as_deref().and_then(|u| ui_art.data_tex(ctx, u));
             if let Some(tex) = tex {
-                draw_cover(&inter, &tex, image, r.shot.as_ref().map_or(0, |s| s.cam));
+                let shot = r.shot.as_ref();
+                draw_cover(&inter, &tex, image, shot.map_or(0, |s| s.cam), shot.map_or(1.0, |s| s.zoom));
             } else {
                 draw_small_helmet_egui(&inter, image, &r.name, r.shot.as_ref(), map.scale);
             }

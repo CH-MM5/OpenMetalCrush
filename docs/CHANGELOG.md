@@ -272,7 +272,9 @@
   right poster photo or the picker zooms the candidate photos in (up to 4x), and scrolling down zooms out toward the
   whole render area (stopping when it covers the photo frame, never leaving black bars) so a shot can be inspected
   before choosing; a non-presenter truck zooms its own lineup photo on the poster instead of the presenter's top
-  photo, a tiny `scroll to zoom` note sits beside the chooser, and the picker header shows the zoom factor. The flyer's main picture and lineup cells draw the chosen replay
+  photo, a tiny `scroll to zoom` note sits beside the chooser, and the picker header shows the zoom factor. The
+  chosen zoom is saved on the draft/event photo (`shot.zoom`, persisted by the server and used by the 456 x 620
+  poster PNG and replay parity view), so Continue/Back/post keeps the framing; a fresh improved run resets it to 1x. The flyer's main picture and lineup cells draw the chosen replay
   photos; the game also renders the complete 456 x 620 poster PNG (with those photos) and uploads it as
   `posterImage`. The poster PNG keeps its sheet/tape margin transparent so the tape shows on the server's green
   wall or any page embedding it (the server's poster shadow follows the alpha shape). The server stores and serves those bytes blindly, with a static placeholder fallback, and never draws
