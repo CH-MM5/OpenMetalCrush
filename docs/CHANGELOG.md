@@ -277,6 +277,9 @@
   the conditions block. The server stores/returns `conditions` as an opaque map with generic key/primitive validation
   (unknown/future rule names survive), so a new shared rule added to settings/host-rules works automatically without
   Mudroom or server changes; older events without `conditions` keep the old per-player local settings.
+- **Mudroom times are whole completed races**: an event attempt or timed draft now records the player's total race
+  time (all laps plus any penalties) rather than their fastest single lap; an unfinished or disqualified race records
+  no time and spends the attempt as abandoned.
 - **Mudroom weather names match the Races screen**: Mudroom conditions are the Races screen's nine weather names
   (`Clear`, `Cloudy`, `Foggy`, `Dense Fog`, `Rain`, `Snow`, `Dusk`, `Night`, `Pitch Black`), mapped one-to-one to the
   Races weather numbers, on the poster settings line, hero fallback picture/tint and uploaded PNG. Setting Snow now

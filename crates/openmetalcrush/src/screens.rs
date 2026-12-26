@@ -2676,6 +2676,18 @@ impl Game {
 }
 
 /// The race's rows as the Winner's Circle takes them, in grid order (`race.js` `leave`).
+/// The player's time for a Mudroom event or draft: the whole completed race in milliseconds (total race time, plus
+/// any penalties), never the fastest single lap. `None` unless the player finished cleanly with a positive time.
+fn mudroom_race_time_ms(rows: &[ResultRow]) -> Option<u32> {
+    let row = rows.iter().find(|row| row.player)?;
+    if !row.finished || row.dq || row.rerun || row.left || !row.race_time.is_finite() || row.race_time <= 0.0 {
+        return None;
+    }
+    let penalty = if row.penalty_ms.is_finite() && row.penalty_ms > 0.0 { row.penalty_ms / 1000.0 } else { 0.0 };
+    let secs = row.race_time + penalty;
+    (secs.is_finite() && secs > 0.0).then(|| (secs * 1000.0).round() as u32)
+}
+
 fn result_rows(view: &omc_sim::session::RaceView, built: &Built, catalog: &Catalog) -> Vec<ResultRow> {
     view.trucks
         .iter()
@@ -3084,6 +3096,23 @@ mod tests {
         assert!(!a.left_race(false), "already windowed by hand");
         assert_eq!(a, AutoFullscreen::default());
     }
+
+    #[test]
+    fn mudroom_times_are_the_whole_completed_race_not_the_best_lap() {
+        let row = |player, finished, dq, race_time, best, penalty_ms| ResultRow {
+            player, finished, dq, race_time, best, penalty_ms, laps: 3, ..Default::default()
+        };
+        assert_eq!(
+            mudroom_race_time_ms(&[row(true, true, false, 185.4, 60.2, 0.0)]),
+            Some(185_400),
+            "the total 3-lap race, not the 60.2s best lap"
+        );
+        assert_eq!(mudroom_race_time_ms(&[row(true, true, false, 185.4, 60.2, 2_500.0)]), Some(187_900), "penalties count in the race time");
+        assert_eq!(mudroom_race_time_ms(&[row(true, false, false, 0.0, 60.2, 0.0)]), None, "an unfinished race sets no event time");
+        assert_eq!(mudroom_race_time_ms(&[row(true, true, true, 185.4, 60.2, 0.0)]), None, "a DQ race sets no event time");
+        assert_eq!(mudroom_race_time_ms(&[row(false, true, false, 185.4, 60.2, 0.0)]), None, "another truck is not the player");
+    }
+
 }
 
 
