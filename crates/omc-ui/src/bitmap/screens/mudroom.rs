@@ -42,13 +42,13 @@ const PANEL_W: f32 = 142.0;
 const GO_RECT: Rect = [508.0, 410.0, 115.0, 40.0];
 /// Back sits on the same bottom row as GO and the menu keys; it closes the photo chooser or returns to the wall.
 const BACK_RECT: Rect = [9.0, 410.0, 115.0, 40.0];
-/// Share sits high on the right-hand wall under the Cancel/Discard control (event, editor and posted pages).
-const SHARE_RECT: Rect = [518.0, 112.0, 115.0, 40.0];
+/// Share sits just above GO on the event page (and at the bottom-right action spot on the posted page).
+const SHARE_RECT: Rect = [508.0, 342.0, 115.0, 40.0];
 /// Small upper-right rectangular action key (far from Share/GO): the presenter's Cancel/Uncancel Event toggle,
 /// or Discard Poster for any event shown to this player.
 const EVENT_ACTION_RECT: Rect = [520.0, 68.0, 112.0, 26.0];
-/// Under Share on the presenter's own cancelled poster: remove it from this client's wall.
-const EVENT_DISCARD_RECT: Rect = [520.0, 182.0, 112.0, 26.0];
+/// Under the toggle on the presenter's own cancelled poster: remove it from this client's wall.
+const EVENT_DISCARD_RECT: Rect = [520.0, 100.0, 112.0, 26.0];
 /// The photo chooser's side panel beside the big poster (above the lower-right Continue key).
 const PICKER_X: f32 = 506.0;
 const PICKER_TOP: f32 = 80.0;
@@ -247,7 +247,8 @@ impl Mudroom {
     }
 
     /// The silver Share key: with a connected server, local events are uploaded and their new server link copied;
-    /// already-shared events copy their link directly. While offline it sits disabled with a prompt below it.
+    /// already-shared events copy their link directly. One little status line sits above it: the status tag when
+    /// connected, or the single-line connect prompt when offline.
     fn share_button(
         &mut self, ui: &mut Ui, ctx: &mut MenuContext, key: &str, rect: Rect, event_id: Option<&str>, slug: Option<&str>, local: bool,
     ) {
@@ -255,17 +256,26 @@ impl Mudroom {
         let connected = !server.is_empty() && ctx.data.mudroom.online == Some(true);
         let posting = local && (ctx.data.mudroom.request_post.is_some() || ctx.data.mudroom.status == "POSTING…");
         let flash = self.share_tag.as_ref().filter(|(_, until)| ctx.now_ms < *until).map(|(text, _)| text.clone());
-        let (tag, copied) = if let Some(t) = flash {
-            (t, true)
-        } else if posting {
-            ("SHARING…".to_string(), false)
-        } else if !local {
-            ("SHARED".to_string(), false)
+        if !connected {
+            let font = FontKind::ArialPx(7, true);
+            let text = "Connect to a Mudroom server to share";
+            let w = ui.text_width(font, text);
+            let x = (rect[0] + (rect[2] - w) / 2.0).clamp(4.0, 636.0 - w).round();
+            let y = (rect[1] - ui.line_height(font) - 3.0).round();
+            ui.text_shadowed(font, x, y, text, [255, 244, 216, 255], crate::bitmap::ui::HARD_SHADOW);
         } else {
-            (String::new(), false)
-        };
-        if !tag.is_empty() {
-            draw_share_status_tag(ui, rect, &tag, copied);
+            let (tag, copied) = if let Some(t) = flash {
+                (t, true)
+            } else if posting {
+                ("SHARING…".to_string(), false)
+            } else if !local {
+                ("SHARED".to_string(), false)
+            } else {
+                (String::new(), false)
+            };
+            if !tag.is_empty() {
+                draw_share_status_tag(ui, rect, &tag, copied);
+            }
         }
         let enabled = connected && event_id.is_some() && slug.is_some() && !posting;
         if silver_button(ui, ctx, key, rect, "Share", enabled, "STARTOFF") {
@@ -277,18 +287,6 @@ impl Mudroom {
                 } else {
                     self.share(ctx, slug);
                 }
-            }
-        }
-        if !connected {
-            let font = FontKind::ArialPx(8, true);
-            let lines = ui.wrap(font, "Connect to a Mudroom server to share", rect[2] + 12.0);
-            let lh = ui.line_height(font);
-            let step = lh + 1.0;
-            let mut y = (rect[1] + rect[3] + 4.0).round();
-            for line in &lines {
-                let w = ui.text_width(font, line);
-                ui.text_shadowed(font, (rect[0] + (rect[2] - w) / 2.0).round(), y, line, [255, 244, 216, 255], crate::bitmap::ui::HARD_SHADOW);
-                y += step;
             }
         }
     }
@@ -2563,7 +2561,7 @@ mod tests {
         let _ = h.frame(&mut s, &net, Some([200.0, 274.0]), "", vec![]);
         let _ = h.frame(&mut s, &net, None, "", vec![]);
         assert!(h.texts.iter().any(|t| t == "Connect to a Mudroom server to share"), "offline Share prompt: {:?}", h.texts);
-        let (_, actions) = h.frame(&mut s, &net, Some([575.0, 132.0]), "", vec![]);
+        let (_, actions) = h.frame(&mut s, &net, Some([565.0, 362.0]), "", vec![]);
         assert!(!actions.iter().any(|a| matches!(a, MenuAction::CopyText(_))), "disabled Share copies nothing");
         // A connected configured server shows its host and enables Share.
         let mut s2 = h.with(&net, |ctx| {
@@ -2575,7 +2573,7 @@ mod tests {
         let _ = h.frame(&mut s2, &net, None, "", vec![]);
         assert!(h.texts.iter().any(|t| t == "Using example.com mudroom server for sharing"), "server bottom line: {:?}", h.texts);
         let _ = h.frame(&mut s2, &net, Some([200.0, 274.0]), "", vec![]);
-        let (_, actions) = h.frame(&mut s2, &net, Some([575.0, 132.0]), "", vec![]);
+        let (_, actions) = h.frame(&mut s2, &net, Some([565.0, 362.0]), "", vec![]);
         let copied = actions
             .iter()
             .find_map(|a| match a {
@@ -2606,7 +2604,7 @@ mod tests {
         // Saving a timed draft locally still carries no SHARED tag until the server confirms it.
         h.data.mudroom.draft.title = "FRESH".into();
         h.data.mudroom.finish_draft_run(99_000, 0);
-        let _ = h.frame(&mut s, &net, Some([575.0, 132.0]), "", vec![]);
+        let _ = h.frame(&mut s, &net, Some([565.0, 362.0]), "", vec![]);
         assert!(h.data.mudroom.request_post.is_none(), "new local draft Share is disabled with no saved event");
         assert!(!h.texts.iter().any(|t| t == "SHARED"));
     }
@@ -2632,7 +2630,7 @@ mod tests {
         assert!(!h.texts.iter().any(|t| t == "SHARED" || t.contains("LOCAL")), "local events carry no status label at all: {:?}", h.texts);
         assert!(h.texts.iter().any(|t| t == "Share"));
         // Clicking Share uploads the local event instead of copying a non-server URL yet.
-        let (_, actions) = h.frame(&mut s, &net, Some([575.0, 132.0]), "", vec![]);
+        let (_, actions) = h.frame(&mut s, &net, Some([565.0, 362.0]), "", vec![]);
         assert!(!actions.iter().any(|a| matches!(a, MenuAction::CopyText(_))));
         assert_eq!(
             h.data.mudroom.request_post,
@@ -2645,6 +2643,8 @@ mod tests {
         // Before the server confirms an event (and with only local seeded fixtures), nothing is tagged SHARED.
         let mut h2 = Harness::new();
         let (mut s2, _) = h2.with(&net, |ctx| {
+            ctx.data.mudroom.server = "http://example.com".into();
+            ctx.data.mudroom.online = Some(true);
             let m = Mudroom::new(ctx);
             ctx.data.mudroom.open = MudroomOpen::Wall;
             m
@@ -2738,7 +2738,7 @@ mod tests {
     fn own_events_toggle_cancel_and_server_posters_discard_with_confirmation() {
         let net = NetView::default();
         let action = [576.0, 81.0];
-        let own_discard = [576.0, 195.0];
+        let own_discard = [576.0, 113.0];
         let modal_ok = [459.0, 303.0];
         let mut h = Harness::new();
         let (mut s, _) = h.with(&net, |ctx| {
