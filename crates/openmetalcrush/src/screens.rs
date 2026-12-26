@@ -1403,23 +1403,7 @@ impl Game {
                             ev.poster_image = Some(p.clone());
                         }
                     }
-                    if let Some(host) = local.racers.first() {
-                        let edit_id = if local.id.starts_with("local-") { serde_json::Value::Null } else { serde_json::json!(local.id) };
-                        let body = serde_json::json!({
-                            "title": &local.title,
-                            "timeMs": host.best_ms,
-                            "wheelsLost": host.wheels_lost,
-                            "runs": host.attempts.max(1),
-                            "rules": &local.rules,
-                            "photo": &local.photo,
-                            "photoImage": &local.photo_image,
-                            "posterImage": &poster_image,
-                            "replayText": &local.ghost_replay,
-                            "truckFile": &local.ghost_truck,
-                            "attemptLog": &host.attempt_log,
-                            "editId": edit_id,
-                            "conditions": &local.conditions,
-                        });
+                    if let Some(body) = Self::mudroom_post_body(&local, poster_image.as_deref()) {
                         mud.request_post = None;
                         if req.share {
                             mud.share_after_post = Some(req.event_id.clone());
@@ -1497,6 +1481,29 @@ impl Game {
                 }
             }
         }
+    }
+
+    /// The POST body for sharing/uploading a local event. The presenter is racers[0] sent as top-level fields; the
+    /// rest of the lineup travels in `racers` so names, times, photos and attempts survive the server copy.
+    fn mudroom_post_body(local: &omc_rules::mudroom::MudroomEvent, poster_image: Option<&str>) -> Option<serde_json::Value> {
+        let host = local.racers.first()?;
+        let edit_id = if local.id.starts_with("local-") { serde_json::Value::Null } else { serde_json::json!(local.id) };
+        Some(serde_json::json!({
+            "title": &local.title,
+            "timeMs": host.best_ms,
+            "wheelsLost": host.wheels_lost,
+            "runs": host.attempts.max(1),
+            "rules": &local.rules,
+            "photo": &local.photo,
+            "photoImage": &local.photo_image,
+            "posterImage": poster_image,
+            "replayText": &local.ghost_replay,
+            "truckFile": &local.ghost_truck,
+            "attemptLog": &host.attempt_log,
+            "racers": &local.racers[1..],
+            "editId": edit_id,
+            "conditions": &local.conditions,
+        }))
     }
 
     fn menu_action(&mut self, a: MenuAction, event_loop: &ActiveEventLoop) {
@@ -3056,6 +3063,22 @@ mod tests {
         idle.wake(&mut crate::app::FramePacer::default());
         assert!(!idle.idle(Instant::now()));
         assert!(idle.idle(Instant::now() + std::time::Duration::from_secs_f64(MENU_ACTIVE_S + 0.1)));
+    }
+
+    #[test]
+    fn sharing_a_local_event_posts_the_whole_lineup() {
+        let mut ev = omc_rules::mudroom::fixtures("Sam", "sam").remove(0);
+        ev.id = "local-sam-1".into();
+        ev.racers[1].shot_image = Some("data:image/png;base64,AAAA".into());
+        ev.racers[1].best_ms = 98_765;
+        let body = Game::mudroom_post_body(&ev, Some("data:image/png;base64,POSTER")).expect("body");
+        let guests = body["racers"].as_array().expect("guest lineup array");
+        assert_eq!(guests.len(), ev.racers.len() - 1, "every non-presenter racer is sent");
+        assert_eq!(guests[0]["name"], ev.racers[1].name);
+        assert_eq!(guests[0]["bestMs"], 98_765);
+        assert_eq!(guests[0]["shotImage"], "data:image/png;base64,AAAA");
+        assert_eq!(body["editId"], serde_json::Value::Null, "a local id posts as a new event");
+        assert_eq!(body["posterImage"], "data:image/png;base64,POSTER");
     }
 
     #[test]

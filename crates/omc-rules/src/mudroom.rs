@@ -1222,6 +1222,29 @@ impl MudroomData {
         }
     }
 
+    /// Whether the draft still matches the server event it is linked to (no unshared local edits to save).
+    fn draft_matches_event(&self, event: &MudroomEvent) -> bool {
+        let Some(host) = event.racers.first() else { return false };
+        let title: String = self.draft.title.trim().to_uppercase().chars().take(24).collect();
+        let rules = self.draft.rules();
+        self.draft.has_time()
+            && title == event.title
+            && rules.slots == event.rules.slots
+            && rules.attempts == event.rules.attempts
+            && rules.laps == event.rules.laps
+            && rules.track == event.rules.track
+            && rules.track_file == event.rules.track_file
+            && rules.ghost == event.rules.ghost
+            && rules.condition == event.rules.condition
+            && self.draft.shot() == event.photo
+            && self.draft.time_ms == Some(host.best_ms)
+            && self.draft.wheels_lost.min(4) == host.wheels_lost
+            && self.draft.photo_image == event.photo_image
+            && self.draft.ghost_replay == event.ghost_replay
+            && self.draft.ghost_truck == event.ghost_truck
+            && (self.draft.conditions.is_empty() || self.draft.conditions == event.conditions)
+    }
+
     /// Saves the draft as an own event on the local wall (creating it at the front, or updating the event it is
     /// editing in place while keeping the other racers in its lineup) and links the draft to it (`edit_id`).
     /// Does not change the open view or upload anything: events stay local until Share is clicked.
@@ -1238,6 +1261,12 @@ impl MudroomData {
         if let Some(edit) = self.draft.edit_id.clone() {
             if let Some(i) = self.events.iter().position(|e| e.id == edit) {
                 let old = self.events[i].clone();
+                // Leaving/closing the editor after a successful Share (or opening it on an already-shared event
+                // without changing anything) must not re-save it as a local, unshared event.
+                if !old.local && self.draft_matches_event(&old) {
+                    self.draft.edit_id = Some(edit.clone());
+                    return Some(edit);
+                }
                 let mut racers = vec![me];
                 racers.extend(old.racers.iter().skip(1).cloned());
                 self.events[i] = MudroomEvent {
@@ -2425,6 +2454,30 @@ mod tests {
         assert!(data.event("scrapyard").is_none());
         assert!(!data.known.iter().any(|k| k == "scrapyard" || k == "scrapyard-showdown"));
         assert_eq!(data.open, MudroomOpen::Wall);
+    }
+
+    #[test]
+    fn an_unchanged_editor_does_not_unshare_a_posted_event() {
+        let mut data = MudroomData::default();
+        data.player_id = "me".into();
+        data.ensure_seeded("Sam");
+        data.new_draft();
+        data.draft.title = "SHARED EVENT".into();
+        data.finish_draft_run(99_000, 0);
+        let id = data.save_draft("Sam", 1_000).unwrap();
+        let mut posted = data.event(&id).unwrap().clone();
+        posted.id = "e-confirmed".into();
+        data.replace_posted(&id, posted);
+        assert_eq!(data.draft.edit_id.as_deref(), Some("e-confirmed"));
+        assert!(!data.event("e-confirmed").unwrap().local);
+        // Leaving/closing the editor without changing anything keeps it shared and not local again.
+        assert_eq!(data.save_draft("Sam", 2_000).as_deref(), Some("e-confirmed"));
+        assert!(!data.event("e-confirmed").unwrap().local, "an unchanged draft must not be re-saved locally");
+        // An actual edit still becomes a local unsynced change until Share uploads it again.
+        data.draft.title = "CHANGED EVENT".into();
+        data.sync_saved_draft("Sam", 3_000);
+        assert!(data.event("e-confirmed").unwrap().local, "an edit waits for Share");
+        assert_eq!(data.event("e-confirmed").unwrap().title, "CHANGED EVENT");
     }
 
     #[test]

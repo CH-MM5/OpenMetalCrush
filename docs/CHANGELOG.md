@@ -243,7 +243,10 @@
   event page, editor and posted page as a silver key just above GO (at the bottom-right action spot on the posted page). With a connected server, clicking Share on a local event (including
   old local events from before Share-upload) generates its poster PNG, uploads it to the Mudroom server and copies the
   resulting server link once posted; clicking Share on an already-shared event copies its link with a fresh `?v=`
-  cache-buster. While no Mudroom server is connected Share is disabled with a single-line `Connect to a Mudroom
+  cache-buster. Sharing a local event sends its whole lineup (every racer's id, name, best time, shot, photo and
+  attempt log), and the server returns the full event, so completed local posters keep every truck; leaving the
+  editor unchanged after a successful Share does not turn the event local again, while a real edit waits for another
+  Share. While no Mudroom server is connected Share is disabled with a single-line `Connect to a Mudroom
   server to share` prompt above it instead of the status tag. A server error on an attempt or post does not mark the
   whole connection offline. The wall is
   ordered by latest modification (`updatedMs`, working on the server and locally; creation time is the fallback for
