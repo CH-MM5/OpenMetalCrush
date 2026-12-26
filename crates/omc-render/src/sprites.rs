@@ -34,13 +34,15 @@ pub struct Sprite {
     pub smooth: bool,
     /// Turn the sampled image a quarter turn counterclockwise inside dst.
     pub rotate_ccw: bool,
+    /// Turn the quad this many radians clockwise about dst's centre.
+    pub rotation: f32,
     /// Drawn only inside this window rectangle `[x, y, w, h]` (a list's rows).
     pub clip: Option<[f32; 4]>,
 }
 
 impl Sprite {
     pub fn solid(dst: [f32; 4], color: [u8; 4]) -> Sprite {
-        Sprite { rotate_ccw: false, image: SOLID, src: [0.0, 0.0, 1.0, 1.0], dst, color, smooth: false, clip: None }
+        Sprite { rotate_ccw: false, rotation: 0.0, image: SOLID, src: [0.0, 0.0, 1.0, 1.0], dst, color, smooth: false, clip: None }
     }
 }
 
@@ -247,12 +249,14 @@ impl SpritePass {
                 let (u0, v0, u1, v1) = if image == SOLID { (0.0, 0.0, 1.0, 1.0) } else { (s.src[0] / tw, s.src[1] / th, (s.src[0] + s.src[2]) / tw, (s.src[1] + s.src[3]) / th) };
                 let [x, y, w, h] = s.dst;
                 let c = s.color.map(|v| v as f32 / 255.0);
-                let v = |px: f32, py: f32, u: f32, vv: f32| Vertex { pos: [px, py], uv: [u, vv], color: c };
+                let (sin, cos) = s.rotation.sin_cos();
+                let (cx, cy, hw, hh) = (x + w / 2.0, y + h / 2.0, w / 2.0, h / 2.0);
+                let v = |lx: f32, ly: f32, u: f32, vv: f32| Vertex { pos: [cx + lx * cos - ly * sin, cy + lx * sin + ly * cos], uv: [u, vv], color: c };
                 let first = verts.len() as u32;
                 let [tl, tr, br, bl] = if s.rotate_ccw {
-                    [v(x, y, u1, v0), v(x + w, y, u1, v1), v(x + w, y + h, u0, v1), v(x, y + h, u0, v0)]
+                    [v(-hw, -hh, u1, v0), v(hw, -hh, u1, v1), v(hw, hh, u0, v1), v(-hw, hh, u0, v0)]
                 } else {
-                    [v(x, y, u0, v0), v(x + w, y, u1, v0), v(x + w, y + h, u1, v1), v(x, y + h, u0, v1)]
+                    [v(-hw, -hh, u0, v0), v(hw, -hh, u1, v0), v(hw, hh, u1, v1), v(-hw, hh, u0, v1)]
                 };
                 verts.extend([tl, tr, br, tl, br, bl]);
                 match out.last_mut() {

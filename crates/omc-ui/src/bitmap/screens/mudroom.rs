@@ -42,13 +42,13 @@ const PANEL_W: f32 = 142.0;
 const GO_RECT: Rect = [508.0, 410.0, 115.0, 40.0];
 /// Back sits on the same bottom row as GO and the menu keys; it closes the photo chooser or returns to the wall.
 const BACK_RECT: Rect = [9.0, 410.0, 115.0, 40.0];
-/// Share sits just above GO on the event page (and at the bottom-right action spot on the posted page).
-const SHARE_RECT: Rect = [508.0, 342.0, 115.0, 40.0];
+/// Share sits high on the right-hand wall under the Cancel/Discard control (event, editor and posted pages).
+const SHARE_RECT: Rect = [518.0, 112.0, 115.0, 40.0];
 /// Small upper-right rectangular action key (far from Share/GO): the presenter's Cancel/Uncancel Event toggle,
 /// or Discard Poster for any event shown to this player.
 const EVENT_ACTION_RECT: Rect = [520.0, 68.0, 112.0, 26.0];
-/// Under the toggle on the presenter's own cancelled poster: remove it from this client's wall.
-const EVENT_DISCARD_RECT: Rect = [520.0, 100.0, 112.0, 26.0];
+/// Under Share on the presenter's own cancelled poster: remove it from this client's wall.
+const EVENT_DISCARD_RECT: Rect = [520.0, 182.0, 112.0, 26.0];
 /// The photo chooser's side panel beside the big poster (above the lower-right Continue key).
 const PICKER_X: f32 = 506.0;
 const PICKER_TOP: f32 = 80.0;
@@ -247,7 +247,7 @@ impl Mudroom {
     }
 
     /// The silver Share key: with a connected server, local events are uploaded and their new server link copied;
-    /// already-shared events copy their link directly. While offline it sits disabled with a prompt above it.
+    /// already-shared events copy their link directly. While offline it sits disabled with a prompt below it.
     fn share_button(
         &mut self, ui: &mut Ui, ctx: &mut MenuContext, key: &str, rect: Rect, event_id: Option<&str>, slug: Option<&str>, local: bool,
     ) {
@@ -284,8 +284,7 @@ impl Mudroom {
             let lines = ui.wrap(font, "Connect to a Mudroom server to share", rect[2] + 12.0);
             let lh = ui.line_height(font);
             let step = lh + 1.0;
-            let total = step * lines.len() as f32 - 1.0;
-            let mut y = (rect[1] - 19.0 - total - 3.0).round();
+            let mut y = (rect[1] + rect[3] + 4.0).round();
             for line in &lines {
                 let w = ui.text_width(font, line);
                 ui.text_shadowed(font, (rect[0] + (rect[2] - w) / 2.0).round(), y, line, [255, 244, 216, 255], crate::bitmap::ui::HARD_SHADOW);
@@ -653,13 +652,16 @@ impl Sheet {
     }
 }
 
-/// A small tape-like SHARED tag on a wall flyer's top-left tape corner. Local flyers carry no tag; absence of SHARED
-/// means local.
-fn draw_shared_tape_tag(ui: &mut Ui, r: Rect, scale: f32) {
-    ui.round_box(r, 1.0, 1.0, [236, 200, 88, 245], [236, 200, 88, 245], [176, 138, 54, 220], None);
+/// A small blue tape-like SHARED tag on a wall flyer's upper-right tape corner, angled along the tape. Local flyers
+/// carry no tag; absence of SHARED means local.
+fn draw_shared_tape_tag(ui: &mut Ui, center: [f32; 2], w: f32, h: f32, scale: f32) {
+    // The PSTRBTN upper-right tape strip slopes about 27.6 degrees down to the right.
+    const ANGLE: f32 = 0.482;
+    let r = [center[0] - w / 2.0, center[1] - h / 2.0, w, h];
+    ui.fill_rotated(r, [16, 56, 132, 230], ANGLE);
+    ui.fill_rotated([r[0] + 1.0, r[1] + 1.0, w - 2.0, h - 2.0], [44, 124, 220, 245], ANGLE);
     let font = FontKind::ArialPx((6.5 * scale).round().clamp(6.0, 10.0) as u8, true);
-    let lh = ui.line_height(font);
-    text_center(ui, font, r[0] + r[2] / 2.0, (r[1] + (r[3] - lh) / 2.0).round(), "SHARED", [58, 44, 16, 255]);
+    ui.text_rotated(font, center[0], center[1], "SHARED", [246, 251, 255, 255], ANGLE);
 }
 
 /// A small, subtle status tag sitting on top of the Share key (not a button): SHARED / SHARING / Link Copied.
@@ -830,7 +832,7 @@ fn draw_sheet(
         }
     }
     if compact && !s.local {
-        draw_shared_tape_tag(ui, [lx(4.0), ly(4.0), 30.0 * scale, 12.0 * scale], scale);
+        draw_shared_tape_tag(ui, [lx(210.5), ly(10.6)], 29.0 * scale, 9.5 * scale, scale);
     }
     if s.cancelled {
         let band = [lx(18.0), ly(68.0), 192.0 * scale, 30.0 * scale];
@@ -1618,7 +1620,7 @@ impl Mudroom {
         ui.fill(flag, GOLD);
         ui.text_in(FontKind::ArialPx(9, true), flag, "MINE", INK, Align::Centre);
         // Controls only: Share at the usual bottom-right action spot and Back under the boots; the poster carries the event.
-        self.share_button(ui, ctx, "mudroom.posted.share", GO_RECT, Some(&ev.id), Some(&ev.slug), ev.local);
+        self.share_button(ui, ctx, "mudroom.posted.share", SHARE_RECT, Some(&ev.id), Some(&ev.slug), ev.local);
         self.event_action_controls(ui, ctx, &ev, &pid);
         self.back_button(ui, ctx);
         Nav::Stay
@@ -2555,7 +2557,7 @@ mod tests {
         let _ = h.frame(&mut s, &net, Some([200.0, 274.0]), "", vec![]);
         let _ = h.frame(&mut s, &net, None, "", vec![]);
         assert!(h.texts.iter().any(|t| t == "Connect to a Mudroom server to share"), "offline Share prompt: {:?}", h.texts);
-        let (_, actions) = h.frame(&mut s, &net, Some([565.0, 362.0]), "", vec![]);
+        let (_, actions) = h.frame(&mut s, &net, Some([575.0, 132.0]), "", vec![]);
         assert!(!actions.iter().any(|a| matches!(a, MenuAction::CopyText(_))), "disabled Share copies nothing");
         // A connected configured server shows its host and enables Share.
         let mut s2 = h.with(&net, |ctx| {
@@ -2567,7 +2569,7 @@ mod tests {
         let _ = h.frame(&mut s2, &net, None, "", vec![]);
         assert!(h.texts.iter().any(|t| t == "Using example.com mudroom server for sharing"), "server bottom line: {:?}", h.texts);
         let _ = h.frame(&mut s2, &net, Some([200.0, 274.0]), "", vec![]);
-        let (_, actions) = h.frame(&mut s2, &net, Some([565.0, 362.0]), "", vec![]);
+        let (_, actions) = h.frame(&mut s2, &net, Some([575.0, 132.0]), "", vec![]);
         let copied = actions
             .iter()
             .find_map(|a| match a {
@@ -2603,7 +2605,7 @@ mod tests {
         assert!(!h.texts.iter().any(|t| t == "SHARED" || t.contains("LOCAL")), "local events carry no status label at all: {:?}", h.texts);
         assert!(h.texts.iter().any(|t| t == "Share"));
         // Clicking Share uploads the local event instead of copying a non-server URL yet.
-        let (_, actions) = h.frame(&mut s, &net, Some([565.0, 362.0]), "", vec![]);
+        let (_, actions) = h.frame(&mut s, &net, Some([575.0, 132.0]), "", vec![]);
         assert!(!actions.iter().any(|a| matches!(a, MenuAction::CopyText(_))));
         assert_eq!(
             h.data.mudroom.request_post,
@@ -2704,7 +2706,7 @@ mod tests {
     fn own_events_toggle_cancel_and_server_posters_discard_with_confirmation() {
         let net = NetView::default();
         let action = [576.0, 81.0];
-        let own_discard = [576.0, 113.0];
+        let own_discard = [576.0, 195.0];
         let modal_ok = [459.0, 303.0];
         let mut h = Harness::new();
         let (mut s, _) = h.with(&net, |ctx| {

@@ -234,13 +234,14 @@
   fixtures and own events when offline. The wall's server line sits at the bottom under the menu buttons: with no
   server or an unreachable one it says `Connect to a server to share events on the internet.`, otherwise `Using
   <host> mudroom server for sharing`. Every event is **local until Share is clicked**: local events carry no label at all; shared wall flyers show a tiny
-  tape-coloured `SHARED` tag on the top-left tape corner, while event/editor/posted pages show a subtle `SHARED` tag on
-  top of the Share key (momentarily `SHARING…` / `Link Copied`); no duplicate badge or left-hand plate is drawn.
-  Share appears on the event page, editor and posted page as a silver key. With a connected server, clicking Share on a local event (including
+  blue `SHARED` tag on the upper-right tape corner, turned diagonally along the tape, while event/editor/posted pages
+  show a subtle `SHARED` tag on top of the Share key (momentarily `SHARING…` / `Link Copied`); no duplicate badge or
+  left-hand plate is drawn. Share appears on the event page, editor and posted page as a silver key high on the
+  right-hand green wall under the Cancel/Discard control. With a connected server, clicking Share on a local event (including
   old local events from before Share-upload) generates its poster PNG, uploads it to the Mudroom server and copies the
   resulting server link once posted; clicking Share on an already-shared event copies its link with a fresh `?v=`
   cache-buster. While no Mudroom server is connected Share is disabled with a `Connect to a Mudroom server to share`
-  prompt above it. A server error on an attempt or post does not mark the whole connection offline. The wall is
+  prompt below it. A server error on an attempt or post does not mark the whole connection offline. The wall is
   ordered by latest modification (`updatedMs`, working on the server and locally; creation time is the fallback for
   older events): creating, editing, or racing any poster moves it to the front, while the uploaded `posterImage`
   bytes are still served blindly. Local-event attempts stay local until the event is shared. `--menu mudroom` opens the screen;
@@ -343,8 +344,8 @@
   (`508..623`, `410..450`) as the **original classic menu GO button** (`GOBTN` art): just `GO`, or disabled `OUT OF ATTEMPTS` (every page, including
   the event page; a larger, bright `n Attempts Left` (or `Unlimited Attempts`) sits above the event page's key, including
   `0 Attempts Left` by the disabled GO/OUT OF ATTEMPTS key, or `EVENT FULL` under its disabled `GO`
-  when the player cannot join a full event). The editor shows the same attempts-left line above its GO key. The event page's Share sits just above GO (and at the bottom-right
-  action spot on the posted page) on the same silver key as Back. The modern skin draws its GO key. The photo chooser offers 12
+  when the player cannot join a full event). The editor shows the same attempts-left line above its GO key. Share sits high on the right-hand green wall below
+  Cancel/Discard on the event, editor and posted pages, on the same silver key as Back. The modern skin draws its GO key. The photo chooser offers 12
   pre-generated shots to every player (4 moments across 3 cameras for the presenter; 12 moments of the presenter's
   camera for a locked competitor) in a 2-column column beside the poster (never over it, and kept above the
   lower-right Continue key) while the hero photo and whole flyer stay visible and update on every click; there is no separate Use This Photo button (clicking a shot

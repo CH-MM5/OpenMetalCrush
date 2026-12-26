@@ -782,7 +782,32 @@ impl<'a> Ui<'a> {
     /// A flat rectangle in stage pixels.
     pub fn fill(&mut self, r: Rect, color: [u8; 4]) {
         let dst = self.map.to_window(r);
-        self.push(Quad { rotate_ccw: false, image: SOLID, src: [0.0, 0.0, 1.0, 1.0], dst, color, smooth: false, clip: None });
+        self.push(Quad { rotate_ccw: false, rotation: 0.0, image: SOLID, src: [0.0, 0.0, 1.0, 1.0], dst, color, smooth: false, clip: None });
+    }
+
+    /// A flat rectangle turned `angle` radians clockwise about its centre in stage pixels.
+    pub fn fill_rotated(&mut self, r: Rect, color: [u8; 4], angle: f32) {
+        let dst = self.map.to_window(r);
+        self.push(Quad { rotate_ccw: false, rotation: angle, image: SOLID, src: [0.0, 0.0, 1.0, 1.0], dst, color, smooth: false, clip: None });
+    }
+
+    /// Text centred at `(cx, cy)` stage pixels and turned `angle` radians clockwise about that point.
+    pub fn text_rotated(&mut self, k: FontKind, cx: f32, cy: f32, text: &str, color: [u8; 4], angle: f32) {
+        let w = self.text_width(k, text);
+        let h = self.line_height(k);
+        let start = if self.under { self.out.under.len() } else { self.out.over.len() };
+        self.text_clipped(k, cx - w / 2.0, cy - h / 2.0, text, color, None);
+        let origin = self.map.to_window([cx, cy, 0.0, 0.0]);
+        let (ox, oy) = (origin[0], origin[1]);
+        let (sin, cos) = angle.sin_cos();
+        let list = if self.under { &mut self.out.under } else { &mut self.out.over };
+        for q in &mut list[start..] {
+            let [qx, qy, qw, qh] = q.dst;
+            let dx = qx + qw / 2.0 - ox;
+            let dy = qy + qh / 2.0 - oy;
+            q.dst = [ox + dx * cos - dy * sin - qw / 2.0, oy + dx * sin + dy * cos - qh / 2.0, qw, qh];
+            q.rotation = angle;
+        }
     }
 
     /// A one-pixel frame.
@@ -798,7 +823,7 @@ impl<'a> Ui<'a> {
     pub fn image(&mut self, img: &Image, src: Rect, dst: Rect, smooth: bool) {
         self.out.use_image(img);
         let d = self.map.to_window(dst);
-        self.push(Quad { rotate_ccw: false, image: img.id, src, dst: d, color: WHITE, smooth, clip: None });
+        self.push(Quad { rotate_ccw: false, rotation: 0.0, image: img.id, src, dst: d, color: WHITE, smooth, clip: None });
     }
 
     /// The whole image in `dst`.
@@ -848,7 +873,7 @@ impl<'a> Ui<'a> {
         let look = BoxLook { radius: radius * s, border: (border * s).max(if border > 0.0 { 1.0 } else { 0.0 }), top, bottom, edge, highlight: (highlight.unwrap_or([0; 4]), if highlight.is_some() { s.max(1.0) } else { 0.0 }) };
         let img = rounded_box((x1 - x0) as u32, (y1 - y0) as u32, &look);
         self.out.use_image(&img);
-        self.push(Quad { rotate_ccw: false, image: img.id, src: [0.0, 0.0, img.width as f32, img.height as f32], dst: [x0, y0, x1 - x0, y1 - y0], color: WHITE, smooth: false, clip: None });
+        self.push(Quad { rotate_ccw: false, rotation: 0.0, image: img.id, src: [0.0, 0.0, img.width as f32, img.height as f32], dst: [x0, y0, x1 - x0, y1 - y0], color: WHITE, smooth: false, clip: None });
     }
 
     /// Where a top-corner button goes (`.stage-utility`, `.stage-back`, `.stage-event`): its right edge `right`
@@ -980,7 +1005,7 @@ impl<'a> Ui<'a> {
             }
             let Some(g) = font.glyph(ch) else { continue };
             let dst = [self.map.offset[0] + cx * self.map.scale, self.map.offset[1] + y * self.map.scale, g.w as f32 * s, g.h as f32 * s];
-            quads.push(Quad { rotate_ccw: false, image: sheet.id, src: [g.x as f32, g.y as f32, g.w as f32, g.h as f32], dst, color, smooth, clip });
+            quads.push(Quad { rotate_ccw: false, rotation: 0.0, image: sheet.id, src: [g.x as f32, g.y as f32, g.w as f32, g.h as f32], dst, color, smooth, clip });
             cx += (g.w + gap) as f32 * k_scale;
         }
         self.out.use_image(&sheet);
@@ -1701,7 +1726,7 @@ impl<'a> Ui<'a> {
                 let was_under = std::mem::replace(&mut self.under, false);
                 let mut q = Vec::new();
                 let map = self.map;
-                let fill = |q: &mut Vec<Quad>, rr: Rect, c: [u8; 4]| q.push(Quad { rotate_ccw: false, image: SOLID, src: [0.0, 0.0, 1.0, 1.0], dst: map.to_window(rr), color: c, smooth: false, clip: None });
+                let fill = |q: &mut Vec<Quad>, rr: Rect, c: [u8; 4]| q.push(Quad { rotate_ccw: false, rotation: 0.0, image: SOLID, src: [0.0, 0.0, 1.0, 1.0], dst: map.to_window(rr), color: c, smooth: false, clip: None });
                 fill(&mut q, list, if self.skin_is_classic() { [0, 0, 0, 255] } else { [0x10, 0x14, 0x1c, 250] });
                 fill(&mut q, [list[0], list[1], list[2], 1.0], GOLD);
                 fill(&mut q, [list[0], list[1] + list[3] - 1.0, list[2], 1.0], GOLD);
@@ -1899,7 +1924,7 @@ impl<'a> Ui<'a> {
                 // The open list, drawn over everything.
                 let mut q = Vec::new();
                 let map = self.map;
-                let fill = |q: &mut Vec<Quad>, rr: Rect, c: [u8; 4]| q.push(Quad { rotate_ccw: false, image: SOLID, src: [0.0, 0.0, 1.0, 1.0], dst: map.to_window(rr), color: c, smooth: false, clip: None });
+                let fill = |q: &mut Vec<Quad>, rr: Rect, c: [u8; 4]| q.push(Quad { rotate_ccw: false, rotation: 0.0, image: SOLID, src: [0.0, 0.0, 1.0, 1.0], dst: map.to_window(rr), color: c, smooth: false, clip: None });
                 fill(&mut q, list, if self.skin_is_classic() { [0, 0, 0, 255] } else { [0x10, 0x14, 0x1c, 250] });
                 fill(&mut q, [list[0], list[1], list[2], 1.0], GOLD);
                 fill(&mut q, [list[0], list[1] + list[3] - 1.0, list[2], 1.0], GOLD);
