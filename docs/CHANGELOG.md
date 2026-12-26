@@ -233,12 +233,16 @@
   (`OpenMTM2-Server`, `mudroomd`): identify the device, fetch the wall, post events and attempts, keeping the local
   fixtures and own events when offline. The wall's server line sits at the bottom under the menu buttons: with no
   server or an unreachable one it says `Connect to a server to share events on the internet.`, otherwise `Using
-  <host> mudroom server for sharing`. Share appears on the event page, editor and posted page as a silver
-  key; while no Mudroom server is connected it is disabled and a `Connect to a Mudroom server to share` prompt sits
-  above it; it is also held disabled until the event has been synced to that server. A server error on an attempt or
-  post does not mark the whole connection offline. The wall is ordered by latest modification (`updatedMs`, working on the
-  server and locally; creation time is the fallback for older events): creating, editing, or racing any poster moves
-  it to the front, while the uploaded `posterImage` bytes are still served blindly. `--menu mudroom` opens the screen;
+  <host> mudroom server for sharing`. Every event is **local until Share is clicked**: posters and event pages carry a
+  `LOCAL` / `SERVER` badge (plus a `LOCAL EVENT` / `SERVER EVENT` plate on the event page), and Share appears on the
+  event page, editor and posted page as a silver key. With a connected server, clicking Share on a local event (including
+  old local events from before Share-upload) generates its poster PNG, uploads it to the Mudroom server and copies the
+  resulting server link once posted; clicking Share on an already-shared event copies its link with a fresh `?v=`
+  cache-buster. While no Mudroom server is connected Share is disabled with a `Connect to a Mudroom server to share`
+  prompt above it. A server error on an attempt or post does not mark the whole connection offline. The wall is
+  ordered by latest modification (`updatedMs`, working on the server and locally; creation time is the fallback for
+  older events): creating, editing, or racing any poster moves it to the front, while the uploaded `posterImage`
+  bytes are still served blindly. Local-event attempts stay local until the event is shared. `--menu mudroom` opens the screen;
   Event links are private: new/edit slugs carry a short random five-digit suffix after the title slug, the server has
   no all-events index or wall-list route, and OpenMetalCrush remembers the event ids/slugs it posted or opened and
   asks the server's lookup route only for those, so its wall shows just events this client knows. Options →
@@ -353,9 +357,9 @@
   `tools/mudroom-poster-parity.py` captures the bitmap big poster and the renderer's static big-poster reference view
   from the same event JSON and diffs the poster crop (now at the full-height poster geometry) to keep the two views in
   step. A timed
-  draft (set by racing) auto-saves to the wall and server by default: there is no **Post Event** button, racing is
-  the host's primary action (`GO`), later
-  edits/photo choices update the same saved event (keeping its lineup), and leaving the editor auto-saves. An
+  draft (set by racing) auto-saves to the local wall by default and stays local until Share uploads it: there is no
+  **Post Event** button, racing is the host's primary action (`GO`), later edits/photo choices update the same saved
+  event (keeping its lineup), and leaving the editor auto-saves locally. An
   untimed draft being built is kept too: leaving for Races and clicking **NEW EVENT** again resumes it with the
   entered title, trucks, attempts and ghost (while track, laps and weather refresh from the Races screen); only a
   finished timed draft starts a fresh event. The classic

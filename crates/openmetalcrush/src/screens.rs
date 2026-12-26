@@ -1255,11 +1255,27 @@ impl Game {
                 }
                 MudroomDone::Posted { temp_id, event } => {
                     let new_id = event.id.clone();
+                    let slug = event.slug.clone();
+                    let shared = mud.share_after_post.as_deref() == Some(temp_id.as_str());
+                    if shared {
+                        mud.share_after_post = None;
+                    }
                     mud.replace_posted(&temp_id, event);
                     mud.online = Some(true);
                     mud.status = "POSTED TO THE MUDROOM WALL".into();
                     if matches!(&mud.open, omc_rules::mudroom::MudroomOpen::Posted { id } if id == &temp_id) {
                         mud.open = omc_rules::mudroom::MudroomOpen::Posted { id: new_id };
+                    }
+                    if shared {
+                        let base = {
+                            let s = mud.server.trim().trim_end_matches('/');
+                            if s.is_empty() { omc_rules::mudroom::DEFAULT_SERVER.to_string() } else { s.to_string() }
+                        };
+                        let url = format!("{base}/e/{slug}?v={}", omc_rules::mudroom::now_unix_ms());
+                        mud.toast = Some(match copy_to_clipboard(&url) {
+                            Ok(()) => "Link copied — paste it on the forum or in any chat.".into(),
+                            Err(e) => format!("Event shared, but copying the link failed: {e}"),
+                        });
                     }
                     data.dirty.mudroom = true;
                 }
@@ -1283,8 +1299,13 @@ impl Game {
                     if what == "player" {
                         mud.connecting = false;
                     } else if what == "post" {
-                        mud.request_post = false;
-                        mud.toast = Some(format!("Saved on this PC — {message}"));
+                        mud.request_post = None;
+                        let shared = mud.share_after_post.take().is_some();
+                        mud.toast = Some(if shared {
+                            format!("Saved on this PC — couldn't share yet: {message}")
+                        } else {
+                            format!("Saved on this PC — {message}")
+                        });
                     } else if what == "attempt" {
                         mud.request_attempt = None;
                     } else if what == "cancel" {
@@ -1349,7 +1370,7 @@ impl Game {
             }
             let now = omc_rules::mudroom::now_unix_ms();
             if let Some(id) = mud.post_draft(&pname, now) {
-                mud.request_post = true;
+                mud.request_post = Some(omc_rules::mudroom::MudroomPostRequest { event_id: id.clone(), share: false });
                 data.dirty.mudroom = true;
                 eprintln!(
                     "MUDROOM_E2E:photo:{}:replay:{}:edited:{}",
@@ -1359,80 +1380,72 @@ impl Game {
                 );
             }
         }
-        if mud.request_post && mud.status != "POSTING…" && !mud.photo_editing {
-            if base.is_empty() {
-                mud.request_post = false;
-                mud.toast = Some("Saved on this PC — set a Mudroom server to share.".into());
-            } else if mud.player_token.is_empty() {
-                if !mud.connecting {
-                    mud.connecting = true;
-                    mud.status = "CONNECTING…".into();
-                    sync.send(MudroomJob::Player {
-                        base: base.clone(),
-                        id: mud.player_id.clone(),
-                        token: mud.player_token.clone(),
-                        name: pname.clone(),
-                    });
-                }
-            } else {
-                let temp_id = match &mud.open {
-                    omc_rules::mudroom::MudroomOpen::Posted { id } => id.clone(),
-                    _ => String::new(),
-                };
-                let temp_id = if temp_id.is_empty() {
-                    mud.draft
-                        .edit_id
-                        .clone()
-                        .filter(|id| mud.event(id).is_some())
-                        .or_else(|| mud.events.iter().find(|e| e.local).map(|e| e.id.clone()))
-                        .unwrap_or_default()
-                } else {
-                    temp_id
-                };
-                let poster_event = mud.event(&temp_id).cloned();
-                let poster_image = poster_event.as_ref().and_then(crate::poster::poster_png_data_url);
-                if let Some(p) = &poster_image {
-                    if let Some(ev) = mud.events.iter_mut().find(|e| e.id == temp_id) {
-                        ev.poster_image = Some(p.clone());
+        if let Some(req) = mud.request_post.clone() {
+            if mud.status != "POSTING…" && !mud.photo_editing {
+                if base.is_empty() {
+                    mud.request_post = None;
+                    mud.toast = Some("Saved on this PC — set a Mudroom server to share.".into());
+                } else if mud.player_token.is_empty() {
+                    if !mud.connecting {
+                        mud.connecting = true;
+                        mud.status = "CONNECTING…".into();
+                        sync.send(MudroomJob::Player {
+                            base: base.clone(),
+                            id: mud.player_id.clone(),
+                            token: mud.player_token.clone(),
+                            name: pname.clone(),
+                        });
                     }
+                } else if let Some(local) = mud.event(&req.event_id).cloned() {
+                    let poster_image = crate::poster::poster_png_data_url(&local);
+                    if let Some(p) = &poster_image {
+                        if let Some(ev) = mud.events.iter_mut().find(|e| e.id == req.event_id) {
+                            ev.poster_image = Some(p.clone());
+                        }
+                    }
+                    if let Some(host) = local.racers.first() {
+                        let edit_id = if local.id.starts_with("local-") { serde_json::Value::Null } else { serde_json::json!(local.id) };
+                        let body = serde_json::json!({
+                            "title": &local.title,
+                            "timeMs": host.best_ms,
+                            "wheelsLost": host.wheels_lost,
+                            "runs": host.attempts.max(1),
+                            "rules": &local.rules,
+                            "photo": &local.photo,
+                            "photoImage": &local.photo_image,
+                            "posterImage": &poster_image,
+                            "replayText": &local.ghost_replay,
+                            "truckFile": &local.ghost_truck,
+                            "attemptLog": &host.attempt_log,
+                            "editId": edit_id,
+                            "conditions": &local.conditions,
+                        });
+                        mud.request_post = None;
+                        if req.share {
+                            mud.share_after_post = Some(req.event_id.clone());
+                        }
+                        mud.status = "POSTING…".into();
+                        sync.send(MudroomJob::Post {
+                            base: base.clone(),
+                            player: mud.player_id.clone(),
+                            token: mud.player_token.clone(),
+                            temp_id: req.event_id,
+                            body,
+                        });
+                    } else {
+                        mud.request_post = None;
+                        mud.toast = Some("Couldn't share an event without a presenter.".into());
+                    }
+                } else {
+                    mud.request_post = None;
+                    mud.toast = Some("That local event is no longer on this wall.".into());
                 }
-                let body = serde_json::json!({
-                    "title": mud.draft.title.trim().to_uppercase(),
-                    "timeMs": mud.draft.time_ms.unwrap_or(0),
-                    "wheelsLost": mud.draft.wheels_lost,
-                    "runs": mud.draft.runs.max(1),
-                    "rules": {
-                        "slots": mud.draft.rules().slots,
-                        "attempts": mud.draft.attempts,
-                        "laps": mud.draft.laps,
-                        "track": mud.draft.track,
-                        "trackFile": mud.draft.track_file,
-                        "ghost": mud.draft.ghost,
-                        "condition": mud.draft.condition,
-                    },
-                    "photo": { "pos": mud.draft.pos, "cam": mud.draft.cam, "condition": mud.draft.condition },
-                    "photoImage": mud.draft.photo_image.clone(),
-                    "posterImage": poster_image,
-                    "replayText": mud.draft.ghost_replay,
-                    "truckFile": mud.draft.ghost_truck,
-                    "attemptLog": mud.draft.attempt_log,
-                    "editId": mud.draft.edit_id,
-                    "conditions": mud.draft.conditions,
-                });
-                mud.request_post = false;
-                mud.status = "POSTING…".into();
-                sync.send(MudroomJob::Post {
-                    base: base.clone(),
-                    player: mud.player_id.clone(),
-                    token: mud.player_token.clone(),
-                    temp_id,
-                    body,
-                });
             }
         }
         let pending_attempt = if mud.photo_editing { None } else { mud.request_attempt.take() };
         if let Some(req) = pending_attempt {
-            if !base.is_empty() && !mud.player_token.is_empty() && !req.event_id.is_empty() {
+            let synced_event = mud.event(&req.event_id).is_some_and(|e| !e.local);
+            if synced_event && !base.is_empty() && !mud.player_token.is_empty() && !req.event_id.is_empty() {
                 let ev = mud.event(&req.event_id).cloned();
                 let me = ev.as_ref().and_then(|e| e.racer(&mud.player_id)).cloned();
                 let shot = me

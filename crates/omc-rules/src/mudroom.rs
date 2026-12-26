@@ -831,6 +831,14 @@ pub struct MudroomPendingRace {
     pub event_id: String,
 }
 
+/// A request to upload a local event to the server (and optionally copy its link once posted).
+#[derive(Debug, Clone, PartialEq)]
+pub struct MudroomPostRequest {
+    pub event_id: String,
+    /// The player clicked Share: copy the resulting server event link when the post succeeds.
+    pub share: bool,
+}
+
 /// A request to toggle an own event's cancelled state on the server.
 #[derive(Debug, Clone, PartialEq)]
 pub struct MudroomCancelRequest {
@@ -906,9 +914,12 @@ pub struct MudroomData {
     /// A wall refresh was asked for this frame (the app fetches in the background).
     #[serde(skip)]
     pub refresh: bool,
-    /// The player wants to post the draft to the server (the app does it after a successful talk).
+    /// The player clicked Share on a local event: upload it to the server (runtime).
     #[serde(skip)]
-    pub request_post: bool,
+    pub request_post: Option<MudroomPostRequest>,
+    /// The local event id of a Share upload currently in flight, so its server link is copied on success.
+    #[serde(skip)]
+    pub share_after_post: Option<String>,
     /// The player wants to send their finished/abandoned attempt to the server.
     #[serde(skip)]
     pub request_attempt: Option<MudroomAttemptRequest>,
@@ -943,7 +954,8 @@ impl Default for MudroomData {
             online: None,
             status: String::new(),
             refresh: false,
-            request_post: false,
+            request_post: None,
+            share_after_post: None,
             request_attempt: None,
             request_cancel: None,
             connecting: false,
@@ -1205,7 +1217,7 @@ impl MudroomData {
 
     /// Saves the draft as an own event on the local wall (creating it at the front, or updating the event it is
     /// editing in place while keeping the other racers in its lineup) and links the draft to it (`edit_id`).
-    /// Does not change the open view or ask for a server post: `save_draft` does both.
+    /// Does not change the open view or upload anything: events stay local until Share is clicked.
     fn save_draft_event(&mut self, player_name: &str, now_ms: u64) -> Option<String> {
         if !self.draft.has_time() {
             return None;
@@ -1280,12 +1292,10 @@ impl MudroomData {
         Some(id)
     }
 
-    /// Auto-saves the draft once it has a time (a race set it): the event appears on the wall by default and is
-    /// queued for the server. No separate Post action is needed.
+    /// Saves the draft once it has a time (a race set it) as a local event on the wall. It stays local until the
+    /// player clicks Share, which uploads it to the server.
     pub fn save_draft(&mut self, player_name: &str, now_ms: u64) -> Option<String> {
-        let id = self.save_draft_event(player_name, now_ms)?;
-        self.request_post = true;
-        Some(id)
+        self.save_draft_event(player_name, now_ms)
     }
 
     /// Saves only the local wall copy of a timed draft while its text/settings are being edited (no server request
@@ -1607,9 +1617,11 @@ impl MudroomData {
         if self.draft.edit_id.as_deref() == Some(old_id) {
             self.draft.edit_id = Some(new_id.clone());
         }
-        if matches!(&self.open, MudroomOpen::Posted { id } if id == old_id) {
-            self.open = MudroomOpen::Posted { id: new_id };
-        }
+        self.open = match &self.open {
+            MudroomOpen::Detail { id } if id == old_id => MudroomOpen::Detail { id: new_id.clone() },
+            MudroomOpen::Posted { id } if id == old_id => MudroomOpen::Posted { id: new_id.clone() },
+            other => other.clone(),
+        };
         self.sort_wall();
     }
 
@@ -2208,10 +2220,10 @@ mod tests {
         let pending = MudroomPendingRace { kind: "draft".into(), event_id: String::new() };
         data.apply_run(&pending, "Sam", 99_000, 1, png1.clone(), Some("REPLAY 1".into()), Some("BIGFOOT.TRK".into()), 1);
         assert_eq!(data.open, MudroomOpen::Make);
-        let id = data.save_draft("Sam", 5_000).expect("a timed draft auto-saves");
+        let id = data.save_draft("Sam", 5_000).expect("a timed draft saves locally");
         assert_eq!(data.open, MudroomOpen::Make, "the host stays on the big poster editor");
         assert_eq!(data.draft.edit_id.as_deref(), Some(id.as_str()));
-        assert!(data.request_post);
+        assert!(data.request_post.is_none(), "saving stays local until Share is clicked");
         let ev = data.event(&id).unwrap().clone();
         assert_eq!(ev.title, "MUDROOM EVENT", "a blank title gets a default so the event is not lost");
         assert!(ev.local);
