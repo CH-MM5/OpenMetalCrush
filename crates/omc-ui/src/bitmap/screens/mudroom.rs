@@ -2195,6 +2195,19 @@ mod tests {
     }
 
     #[test]
+    fn a_link_s_server_is_not_overwritten_by_the_default_server_setting() {
+        let mut h = Harness::new();
+        let net = NetView::default();
+        let (mut s, _) = h.with(&net, |ctx| {
+            ctx.data.settings.net.mudroom_server = "https://default.example".into();
+            ctx.data.mudroom.server = "https://link.example".into();
+            Mudroom::new(ctx)
+        });
+        let _ = h.frame(&mut s, &net, None, "", vec![]);
+        assert_eq!(h.data.mudroom.server, "https://link.example");
+    }
+
+    #[test]
     fn a_photo_click_on_an_event_updates_the_racers_shot() {
         let mut h = Harness::new();
         let net = NetView::default();

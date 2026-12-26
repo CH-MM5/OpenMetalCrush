@@ -398,6 +398,8 @@ pub struct NetSettings {
     pub helper_token: String,
     pub last_host: String,
     pub server_url: String,
+    /// Default Mudroom Events server for posting/listing known event links (localhost's mudroomd by default).
+    pub mudroom_server: String,
     /// The room servers used, newest first (app/net.js `rememberServer`); a stored list's other entries left out.
     #[serde(deserialize_with = "string_list")]
     pub recent_servers: Vec<String>,
@@ -436,6 +438,14 @@ fn string_list<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<String>, D::Error>
     })
 }
 
+impl NetSettings {
+    /// The configured Mudroom server, trimmed; empty falls back to the local mudroomd default.
+    pub fn mudroom_server_url(&self) -> String {
+        let s = self.mudroom_server.trim().trim_end_matches('/');
+        if s.is_empty() { crate::mudroom::DEFAULT_SERVER.to_string() } else { s.to_string() }
+    }
+}
+
 impl Default for NetSettings {
     fn default() -> Self {
         NetSettings {
@@ -443,6 +453,7 @@ impl Default for NetSettings {
             helper_token: String::new(),
             last_host: String::new(),
             server_url: String::new(),
+            mudroom_server: crate::mudroom::DEFAULT_SERVER.into(),
             recent_servers: Vec::new(),
             latency_display: true,
             chat: "all".into(),
@@ -1692,6 +1703,21 @@ mod tests {
 
     fn load(v: Value) -> Settings {
         Settings::migrate(v)
+    }
+
+    #[test]
+    fn the_mudroom_server_setting_defaults_to_localhost_and_round_trips() {
+        let d = NetSettings::default();
+        assert_eq!(d.mudroom_server, crate::mudroom::DEFAULT_SERVER);
+        assert_eq!(d.mudroom_server_url(), "http://127.0.0.1:47653");
+        let old = load(json!({ "net": { "chat": "all" } }));
+        assert_eq!(old.net.mudroom_server, crate::mudroom::DEFAULT_SERVER);
+        let custom = NetSettings { mudroom_server: " https://mud.example/ ".into(), ..d };
+        assert_eq!(custom.mudroom_server_url(), "https://mud.example");
+        assert_eq!(NetSettings { mudroom_server: "  ".into(), ..NetSettings::default() }.mudroom_server_url(), crate::mudroom::DEFAULT_SERVER);
+        let mut s = Settings::default();
+        s.net.mudroom_server = "https://mud.example".into();
+        assert_eq!(Settings::from_json(&s.to_json()).net.mudroom_server, "https://mud.example");
     }
 
     #[test]

@@ -241,7 +241,10 @@
   it to the front, while the uploaded `posterImage` bytes are still served blindly. `--menu mudroom` opens the screen;
   Event links are private: new/edit slugs carry a short random five-digit suffix after the title slug, the server has
   no all-events index or wall-list route, and OpenMetalCrush remembers the event ids/slugs it posted or opened and
-  asks the server's lookup route only for those, so its wall shows just events this client knows. On an event's page
+  asks the server's lookup route only for those, so its wall shows just events this client knows. Options →
+  Multiplayer has a **Default server** field under Mudroom Events for the server used for posting events and the
+  wall; it starts at the local `http://127.0.0.1:47653` (`mudroomd`), empty falls back to that default, and event
+  links still open the server named in the link. On an event's page
   the presenter gets **Cancel Event** (removes it locally and sends the host-authenticated `DELETE` to the server),
   while a server event presented by someone else gets **Discard Poster** (removes it only from this client's wall and
   known list). `--mudroom <event URL or slug>` opens an event directly. The server's event page has an **Open in OpenMetalCrush**

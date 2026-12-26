@@ -361,6 +361,7 @@ impl OptionsPanel {
     }
 
     fn store(&mut self) {
+        self.draft.net.mudroom_server = self.draft.net.mudroom_server_url();
         self.stored = self.draft.clone();
         self.out.push(PanelAction::Use(Box::new(self.draft.clone())));
     }
@@ -1318,6 +1319,14 @@ impl OptionsPanel {
         toggle(ui, &t.s("Allow missing trucks"), &mut net.allow_missing_trucks, Some(&t.s("When you host: start the race even if a player chose a truck you do not have installed; it is drawn as another truck. Off, every player must choose a truck you have")));
         toggle(ui, &t.s("Latency display"), &mut net.latency_display, Some(&t.s("The lobby's Latency column, with the round trip in milliseconds, and each player's latency in the corner of a network race")));
         toggle(ui, &t.s("CP4 cross-play"), &mut net.cp4_cross_play, Some(&t.s("Experimental: join and make Community Patch 4 rooms on an online server. In those rooms OpenMTM2 speaks CP4's own race packets; the race is not yet driven by CP4's netcode")));
+        heading(ui, &t.s("Mudroom Events"));
+        let default_mudroom = omc_rules::mudroom::DEFAULT_SERVER;
+        row(
+            ui,
+            &t.s("Default server"),
+            Some(&t.s("The default Mudroom Events server for posting events and viewing the wall. Event links open the server named in the link. Leave empty for the local mudroomd default: http://127.0.0.1:47653")),
+            |ui| ui.add(egui::TextEdit::singleline(&mut net.mudroom_server).desired_width(260.0).hint_text(default_mudroom)),
+        );
         heading(ui, &t.s("Muted players"));
         if chat.muted.is_empty() {
             muted(ui, &t.s("No one is muted. Mute a player from the lobby's player list, or type /mute and their name in a race."));
@@ -2449,6 +2458,22 @@ mod tests {
         host.buttons[pad::A] = true;
         panel.poll_pad(&mut host);
         assert_eq!(merge_pad_bindings(Some(&panel.draft.pad_bindings)).buttons("shiftUp"), [pad::A]);
+    }
+
+    #[test]
+    fn saving_keeps_a_mudroom_server_url_and_empty_means_the_local_default() {
+        let mut host = Host::default();
+        let mut panel = OptionsPanel::new();
+        panel.open(&Settings::default(), &mut host, None, None);
+        assert_eq!(panel.draft.net.mudroom_server, omc_rules::mudroom::DEFAULT_SERVER);
+        panel.draft.net.mudroom_server = "  https://mud.example/  ".into();
+        panel.store();
+        assert_eq!(panel.stored.net.mudroom_server, "https://mud.example");
+        assert!(matches!(panel.out.last(), Some(PanelAction::Use(s)) if s.net.mudroom_server == "https://mud.example"));
+        panel.draft.net.mudroom_server = "   ".into();
+        panel.store();
+        assert_eq!(panel.stored.net.mudroom_server, omc_rules::mudroom::DEFAULT_SERVER);
+        assert!(matches!(panel.out.last(), Some(PanelAction::Use(s)) if s.net.mudroom_server == omc_rules::mudroom::DEFAULT_SERVER));
     }
 
     #[test]

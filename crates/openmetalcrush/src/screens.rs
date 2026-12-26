@@ -536,6 +536,7 @@ impl Game {
     /// The archives, the catalogue, the fonts and the stock tournaments, read afresh (at start, after the POD manager).
     fn remount(&mut self) -> Result<(), String> {
         let panels = self.panels.as_ref().expect("the panels");
+        let configured_mudroom = panels.settings.net.mudroom_server_url();
         let vfs = mount(&self.args, &panels.settings)?;
         self.catalog = omc_assets::catalog::build_catalog(&vfs);
         self.catalog.keep_mtm1_apart(panels.settings.mtm1_trucks_apart);
@@ -562,6 +563,19 @@ impl Game {
             d.own_tournaments = self.user.tournaments(&self.catalog);
             d.hall_replays = hall_replays;
         } else {
+            let mut mudroom = self.user.mudroom();
+            let mut dirty = omc_ui::bitmap::context::Dirty::default();
+            // The configured Multiplayer default server is where the wall starts; event links still switch the
+            // active server to the one in the link below.
+            if self.mudroom_target.is_none() {
+                if mudroom.server != configured_mudroom {
+                    mudroom.server = configured_mudroom;
+                    mudroom.online = None;
+                    mudroom.connecting = false;
+                    mudroom.refresh = true;
+                    dirty.mudroom = true;
+                }
+            }
             self.data = Some(GameData {
                 settings: Default::default(),
                 profiles: self.user.profiles(),
@@ -571,8 +585,8 @@ impl Game {
                 stock_tournaments: stock,
                 tournament: self.user.tournament_run(),
                 drag_weekend: None,
-                mudroom: self.user.mudroom(),
-                dirty: Default::default(),
+                mudroom,
+                dirty,
             });
             // A dev switch for the hidden menu pictures (`OMC_SHOT_TRUCK=<file>` with `--menu ... --shot`): the driver's
             // truck for this run only, never saved (the profiles are not marked changed).
@@ -1750,6 +1764,23 @@ impl Game {
                     self.leave_vr();
                 } else {
                     self.enter_vr();
+                }
+            }
+            PanelAction::Use(s) => {
+                let server = s.net.mudroom_server_url();
+                // Only a changed default server switches the active wall: saving other options while viewing an
+                // event link's server must leave that server (and its open event) alone.
+                let before = self.data.as_ref().map(|d| d.settings.net.mudroom_server_url());
+                if before.as_deref() != Some(server.as_str()) {
+                    if let Some(data) = self.data.as_mut() {
+                        if data.mudroom.server != server {
+                            data.mudroom.server = server;
+                            data.mudroom.refresh = true;
+                            data.mudroom.online = None;
+                            data.mudroom.connecting = false;
+                            data.dirty.mudroom = true;
+                        }
+                    }
                 }
             }
             _ => {}
