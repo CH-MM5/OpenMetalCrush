@@ -240,7 +240,8 @@
   server and locally; creation time is the fallback for older events): creating, editing, or racing any poster moves
   it to the front, while the uploaded `posterImage` bytes are still served blindly. `--menu mudroom` opens the screen;
   `--mudroom <event URL or slug>` and the `openmetalcrush://mudroom?event=<event URL>` scheme open that event's page
-  directly (the server's event page has an **Open in OpenMetalCrush** button).
+  directly (the server's event page has an **Open in OpenMetalCrush** button). On macOS the scheme's URL arrives as an
+  Apple Event (`kAEGetURL`), handled while the app is running or starting, not as an argv argument.
 - **Poster photos from the race replay** (`photo.rs`, `replay_bar::PHOTO_CAMERAS`): after a Mudroom race finishes, the
   race replay is stepped silently through the replay (no race music or FPS overlay) and pre-generates a selection of
   4:3 whole-view screenshots (`480 x 360`): four moments between the green light and the player's finish (never the

@@ -2332,6 +2332,7 @@ dependencies = [
  "gilrs",
  "libc",
  "mtmnet",
+ "objc2 0.5.3",
  "omc-assets",
  "omc-audio",
  "omc-net",

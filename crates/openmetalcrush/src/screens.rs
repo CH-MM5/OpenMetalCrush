@@ -469,6 +469,8 @@ fn opening_route(invite: Option<(String, String)>, menu: Option<&str>, skip_star
 
 impl Game {
     pub fn new(args: Args, launched: Instant) -> Game {
+        // macOS custom URL links arrive as Apple Events rather than argv: listen before the app starts.
+        apple_url::install();
         // An invite link (`?room=CODE&server=address`, app/net.js `inviteLink`) goes straight to that room (main.js).
         let invite = args.invite.as_deref().and_then(crate::cli::invite_of);
         let mudroom_target = args.mudroom.as_deref().and_then(crate::cli::mudroom_link_of);
@@ -822,8 +824,38 @@ impl Game {
         input
     }
 
+    /// Opens Mudroom event links handed to the running app by the OS (`openmetalcrush://...`), switching to the
+    /// Mudroom screen and making the event its target once the wall arrives.
+    fn open_mudroom_links(&mut self) {
+        if self.data.is_none() || self.menus.is_none() {
+            return;
+        }
+        for link in apple_url::take_links() {
+            if std::env::var_os("OMC_URL_DEBUG").is_some() {
+                eprintln!("OMC_URL_DEBUG: opening link {link}");
+            }
+            let Some((server, slug)) = crate::cli::mudroom_link_of(&link) else { continue };
+            self.mudroom_target = Some((server.clone(), slug.clone()));
+            if let Some(d) = self.data.as_mut() {
+                d.mudroom.server = server;
+                d.mudroom.refresh = true;
+                if let Some(id) = d.mudroom.events.iter().find(|e| e.slug == slug || e.id == slug).map(|e| e.id.clone()) {
+                    d.mudroom.open = omc_rules::mudroom::MudroomOpen::Detail { id };
+                }
+                d.dirty.mudroom = true;
+            }
+            self.run_menus(|menus, _, ctx| {
+                if let Some(m) = menus.as_mut() {
+                    m.go(Route::Mudroom, true, ctx);
+                }
+            });
+            self.idle.force = true;
+        }
+    }
+
     /// One frame of the menus, or of the loading board. In the headset both hang on a pane (`vr_pane`).
     fn menus_frame(&mut self, event_loop: &ActiveEventLoop) {
+        self.open_mudroom_links();
         // Automatic full screen: the first frame that actually shows the menus after a race returns to a window. A
         // race restarting straight into the loading board, or the next demo, stays full screen.
         if matches!(self.phase, Phase::Menus) {
@@ -2980,4 +3012,86 @@ mod tests {
         assert!(!a.left_race(false), "already windowed by hand");
         assert_eq!(a, AutoFullscreen::default());
     }
+}
+
+
+/// macOS custom-URL launches (`openmetalcrush://mudroom?event=...`): LaunchServices delivers the URL through an
+/// Apple Event (`kInternetEventClass`/`kAEGetURL`), not as a command-line argument. Register a handler with
+/// `NSAppleEventManager`, queue the URL and let the menus open it. Other systems pass the URL as an argument.
+mod apple_url {
+#[cfg(target_os = "macos")]
+mod imp {
+    use objc2::declare::ClassBuilder;
+    use objc2::runtime::{AnyClass, AnyObject, NSObject, Sel};
+    use objc2::{msg_send, sel, ClassType};
+    use std::ffi::CStr;
+    use std::sync::{Mutex, Once};
+
+    static URLS: Mutex<Vec<String>> = Mutex::new(Vec::new());
+    static INSTALL: Once = Once::new();
+
+    extern "C" fn handle_url(_this: &AnyObject, _cmd: Sel, event: &AnyObject, _reply: &AnyObject) {
+        unsafe {
+            let desc: *mut AnyObject = msg_send![event, paramDescriptorForKeyword: 0x2d2d2d2du32];
+            if desc.is_null() {
+                return;
+            }
+            let string: *mut AnyObject = msg_send![desc, stringValue];
+            if string.is_null() {
+                return;
+            }
+            let utf8: *const std::os::raw::c_char = msg_send![string, UTF8String];
+            if utf8.is_null() {
+                return;
+            }
+            if let Ok(url) = CStr::from_ptr(utf8).to_str() {
+                if std::env::var_os("OMC_URL_DEBUG").is_some() {
+                    eprintln!("OMC_URL_DEBUG: Apple Event URL {url}");
+                }
+                if let Ok(mut urls) = URLS.lock() {
+                    urls.push(url.to_string());
+                }
+            }
+        }
+    }
+
+    pub fn install() {
+        INSTALL.call_once(|| unsafe {
+            let Some(mut builder) = ClassBuilder::new("OMMudroomURLHandler", NSObject::class()) else { return };
+            builder.add_method(
+                sel!(handleGetURLEvent:withReplyEvent:),
+                handle_url as extern "C" fn(_, _, _, _),
+            );
+            let cls = builder.register();
+            let Some(manager_cls) = AnyClass::get("NSAppleEventManager") else { return };
+            let manager: *mut AnyObject = msg_send![manager_cls, sharedAppleEventManager];
+            if manager.is_null() {
+                return;
+            }
+            let handler: *mut AnyObject = msg_send![cls, new];
+            let selector = sel!(handleGetURLEvent:withReplyEvent:);
+            let _: () = msg_send![
+                manager,
+                setEventHandler: handler,
+                andSelector: selector,
+                forEventClass: 0x4755524cu32,
+                andEventID: 0x4755524cu32
+            ];
+        });
+    }
+
+    pub fn take_links() -> Vec<String> {
+        URLS.lock().map(|mut urls| std::mem::take(&mut *urls)).unwrap_or_default()
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+mod imp {
+    pub fn install() {}
+    pub fn take_links() -> Vec<String> {
+        Vec::new()
+    }
+}
+
+pub use imp::{install, take_links};
 }

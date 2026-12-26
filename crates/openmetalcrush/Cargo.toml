@@ -40,6 +40,9 @@ egui-winit = { version = "0.37.0", default-features = false, features = ["clipbo
 ab_glyph.workspace = true
 rfd = "0.18.0"
 
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.5.3"
+
 [build-dependencies]
 # The Windows exe's version information and icon (build.rs, Windows targets only; llvm-rc in the cross build).
 embed-resource = "=3.0.12"
