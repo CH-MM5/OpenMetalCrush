@@ -80,9 +80,8 @@ pub struct Mudroom {
     view: View,
     wall_scroll: f32,
     toast: Option<(String, f64)>,
-    /// When set, the toast sits right above this button instead of at its usual bottom-centre spot (the Share
-    /// button's Link copied message).
-    toast_above: Option<Rect>,
+    /// Momentary Share tag text (Link Copied) shown on top of the Share key for a few seconds.
+    share_tag: Option<(String, f64)>,
     confirm: Option<EventAction>,
     /// Photo-chooser zoom (1.0 = the old 4:3 default; saved on the draft/event photo as it changes).
     photo_zoom: f32,
@@ -92,7 +91,7 @@ pub struct Mudroom {
 
 impl Default for Mudroom {
     fn default() -> Mudroom {
-        Mudroom { view: View::Wall, wall_scroll: 0.0, toast: None, toast_above: None, confirm: None, photo_zoom: 1.0, picker_active: false }
+        Mudroom { view: View::Wall, wall_scroll: 0.0, toast: None, share_tag: None, confirm: None, photo_zoom: 1.0, picker_active: false }
     }
 }
 
@@ -191,13 +190,6 @@ impl Mudroom {
 
     fn toast(&mut self, text: impl Into<String>, now: f64) {
         self.toast = Some((text.into(), now));
-        self.toast_above = None;
-    }
-
-    /// A toast anchored directly above a button (the Share key's copied-link notice).
-    fn toast_above(&mut self, text: impl Into<String>, now: f64, button: Rect) {
-        self.toast = Some((text.into(), now));
-        self.toast_above = Some(button);
     }
 
     fn draw_toast(&self, ui: &mut Ui, now: f64) {
@@ -207,11 +199,7 @@ impl Mudroom {
         }
         let font = FontKind::ArialPx(11, true);
         let w = (ui.text_width(font, text) + 24.0).min(600.0);
-        let r = match self.toast_above {
-            // Right-aligned with Share (kept inside the screen), its bottom 4 px above the button's top edge.
-            Some(btn) => [(btn[0] + btn[2] - w).clamp(4.0, 636.0 - w), (btn[1] - 26.0).max(4.0), w, 22.0],
-            None => [(640.0 - w) / 2.0, 446.0, w, 22.0],
-        };
+        let r = [(640.0 - w) / 2.0, 446.0, w, 22.0];
         ui.round_box(r, 5.0, 1.0, [10, 14, 18, 240], [10, 14, 18, 240], GOLD, None);
         ui.text_in(font, r, text, [255, 255, 255, 255], Align::Centre);
     }
@@ -265,16 +253,27 @@ impl Mudroom {
     ) {
         let server = ctx.data.mudroom.server.trim().to_string();
         let connected = !server.is_empty() && ctx.data.mudroom.online == Some(true);
-        let posting = ctx.data.mudroom.request_post.is_some() || ctx.data.mudroom.status == "POSTING…";
+        let posting = local && (ctx.data.mudroom.request_post.is_some() || ctx.data.mudroom.status == "POSTING…");
+        let flash = self.share_tag.as_ref().filter(|(_, until)| ctx.now_ms < *until).map(|(text, _)| text.clone());
+        let (tag, copied) = if let Some(t) = flash {
+            (t, true)
+        } else if posting {
+            ("SHARING…".to_string(), false)
+        } else if local {
+            ("LOCAL · NOT SHARED YET".to_string(), false)
+        } else {
+            ("SHARED".to_string(), false)
+        };
+        draw_share_status_tag(ui, rect, &tag, copied, local);
         let enabled = connected && event_id.is_some() && slug.is_some() && !posting;
         if silver_button(ui, ctx, key, rect, "Share", enabled, "STARTOFF") {
             if let (Some(id), Some(slug)) = (event_id, slug) {
                 if local {
                     ctx.data.mudroom.request_post = Some(MudroomPostRequest { event_id: id.to_string(), share: true });
                     ctx.data.dirty.mudroom = true;
-                    self.toast_above("Sharing event…", ctx.now_ms, rect);
+                    self.share_tag = None;
                 } else {
-                    self.share(ctx, slug, rect);
+                    self.share(ctx, slug);
                 }
             }
         }
@@ -284,7 +283,7 @@ impl Mudroom {
             let lh = ui.line_height(font);
             let step = lh + 1.0;
             let total = step * lines.len() as f32 - 1.0;
-            let mut y = (rect[1] - total - 4.0).round();
+            let mut y = (rect[1] - 19.0 - total - 3.0).round();
             for line in &lines {
                 let w = ui.text_width(font, line);
                 ui.text_shadowed(font, (rect[0] + (rect[2] - w) / 2.0).round(), y, line, [255, 244, 216, 255], crate::bitmap::ui::HARD_SHADOW);
@@ -293,12 +292,12 @@ impl Mudroom {
         }
     }
 
-    fn share(&mut self, ctx: &mut MenuContext, slug: &str, button: Rect) {
+    fn share(&mut self, ctx: &mut MenuContext, slug: &str) {
         let base = server_base(&ctx.data.mudroom.server);
         // A fresh query value on every click keeps Discord and browser link previews from reusing a cached embed.
         let url = format!("{base}/e/{slug}?v={}", now_unix_ms());
         ctx.actions.push(MenuAction::CopyText(url));
-        self.toast_above("Link copied — paste it on the forum or in any chat.", ctx.now_ms, button);
+        self.share_tag = Some(("Link Copied".into(), ctx.now_ms + 3200.0));
     }
 }
 
@@ -652,7 +651,7 @@ impl Sheet {
     }
 }
 
-/// A tiny pill on the poster's top margin saying whether the event is local-only or server-shared.
+/// A tiny tag at the bottom of a wall flyer saying whether the event is local-only or shared on the server.
 fn draw_origin_badge(ui: &mut Ui, r: Rect, scale: f32, local: bool) {
     let (bg, fg, edge) = if local {
         ([42, 31, 7, 245], [255, 214, 90, 255], [242, 183, 5, 255])
@@ -661,32 +660,31 @@ fn draw_origin_badge(ui: &mut Ui, r: Rect, scale: f32, local: bool) {
     };
     ui.round_box(r, 2.0, 1.0, bg, bg, edge, None);
     let font = FontKind::ArialPx((8.0 * scale).round().clamp(6.0, 14.0) as u8, true);
-    ui.text_in(font, r, if local { "LOCAL" } else { "SERVER" }, fg, Align::Centre);
+    let lh = ui.line_height(font);
+    text_center(ui, font, r[0] + r[2] / 2.0, (r[1] + (r[3] - lh) / 2.0).round(), if local { "LOCAL" } else { "SHARED" }, fg);
 }
 
-/// The event page's left-column origin plate: LOCAL EVENT (not shared yet) or SERVER EVENT.
-fn draw_origin_plate(ui: &mut Ui, local: bool) {
-    let r = [10.0, 122.0, 132.0, 42.0];
-    let (bg, edge, title, sub) = if local {
-        ([22, 17, 6, 230], [242, 183, 5, 255], [255, 222, 112, 255], [236, 220, 178, 255])
+/// A small, subtle status tag sitting on top of the Share key (not a button): LOCAL / SHARED / SHARING / Link Copied.
+fn draw_share_status_tag(ui: &mut Ui, button: Rect, text: &str, copied: bool, local: bool) {
+    let font = FontKind::ArialPx(8, true);
+    let w = (ui.text_width(font, text) + 14.0).min(180.0);
+    let h = 15.0;
+    let x = (button[0] + (button[2] - w) / 2.0).clamp(4.0, 636.0 - w);
+    let y = (button[1] - h - 2.0).max(4.0);
+    let (bg, fg, edge) = if copied {
+        ([20, 44, 25, 235], [190, 255, 204, 255], [110, 200, 130, 190])
+    } else if local {
+        ([42, 31, 7, 225], [255, 214, 90, 255], [180, 138, 20, 170])
     } else {
-        ([10, 18, 26, 230], [135, 175, 215, 255], [196, 226, 252, 255], [200, 216, 230, 255])
+        ([18, 30, 42, 225], [210, 232, 252, 255], [110, 150, 190, 170])
     };
-    ui.round_box(r, 4.0, 1.0, bg, bg, edge, None);
-    text_center(ui, FontKind::ArialPx(10, true), r[0] + r[2] / 2.0, r[1] + 7.0, if local { "LOCAL EVENT" } else { "SERVER EVENT" }, title);
-    text_center(
-        ui,
-        FontKind::ArialPx(8, true),
-        r[0] + r[2] / 2.0,
-        r[1] + 23.0,
-        if local { "Not shared yet" } else { "Shared on the server" },
-        sub,
-    );
+    ui.round_box([x, y, w, h], 3.0, 1.0, bg, bg, edge, None);
+    text_center(ui, font, x + w / 2.0, y + (h - ui.line_height(font)) / 2.0, text, fg);
 }
 
 /// Draws a flyer sheet at `(ox, oy)` scaled by `scale`; `compact` omits lineup times/wheels for the wall summary.
 fn draw_sheet(
-    ui: &mut Ui, ctx: &mut MenuContext, s: &Sheet, ox: f32, oy: f32, scale: f32, _compact: bool, placeholder_title: bool,
+    ui: &mut Ui, ctx: &mut MenuContext, s: &Sheet, ox: f32, oy: f32, scale: f32, compact: bool, placeholder_title: bool,
     zoom_racer: Option<&str>,
 ) -> Rect {
     let rect = [ox, oy, SHEET_W * scale, SHEET_H * scale];
@@ -835,7 +833,9 @@ fn draw_sheet(
             tile_border(ui, tile, [150, 132, 106, 255], (1.2 * scale).max(1.0));
         }
     }
-    draw_origin_badge(ui, [lx(86.0), ly(4.0), 56.0 * scale, 12.0 * scale], scale, s.local);
+    if compact {
+        draw_origin_badge(ui, [lx(78.0), ly(291.0), 72.0 * scale, 13.0 * scale], scale, s.local);
+    }
     if s.cancelled {
         let band = [lx(18.0), ly(68.0), 192.0 * scale, 30.0 * scale];
         let pad = 2.0 * scale;
@@ -1253,7 +1253,6 @@ impl Mudroom {
             let _ = action_button(ui, ctx, "mudroom.race", GO_RECT, "GO", false, "GOOFF");
             text_center(ui, FontKind::ArialPx(8, true), GO_RECT[0] + GO_RECT[2] / 2.0, GO_RECT[1] + GO_RECT[3] + 3.0, "EVENT FULL", [244, 112, 78, 255]);
         }
-        draw_origin_plate(ui, ev.local);
         self.share_button(ui, ctx, "mudroom.share", SHARE_RECT, Some(&ev.id), Some(&ev.slug), ev.local);
         self.event_action_controls(ui, ctx, &ev, &pid);
         if let Some(m) = toast_msg {
@@ -1622,7 +1621,6 @@ impl Mudroom {
         let flag = [BIG_X + 8.0, BIG_Y + 8.0, 64.0, 16.0];
         ui.fill(flag, GOLD);
         ui.text_in(FontKind::ArialPx(9, true), flag, "MINE", INK, Align::Centre);
-        draw_origin_plate(ui, ev.local);
         // Controls only: Share at the usual bottom-right action spot and Back under the boots; the poster carries the event.
         self.share_button(ui, ctx, "mudroom.posted.share", GO_RECT, Some(&ev.id), Some(&ev.slug), ev.local);
         self.event_action_controls(ui, ctx, &ev, &pid);
@@ -1734,8 +1732,7 @@ impl Screen for Mudroom {
         }
         if let Some(t) = ctx.data.mudroom.toast.take() {
             if t.starts_with("Link copied") && !matches!(self.view, View::Wall) {
-                let rect = if matches!(self.view, View::Posted(_)) { GO_RECT } else { SHARE_RECT };
-                self.toast_above(t, ctx.now_ms, rect);
+                self.share_tag = Some(("Link Copied".into(), ctx.now_ms + 3200.0));
             } else {
                 self.toast(t, ctx.now_ms);
             }
@@ -2584,7 +2581,9 @@ mod tests {
             .expect("connected Share copies the event link");
         assert!(copied.starts_with("http://example.com/e/"), "{copied}");
         assert!(copied.contains("?v="), "Share appends a fresh cache-busting timestamp: {copied}");
-        assert_eq!(s2.toast_above, Some(SHARE_RECT), "the Link copied toast is anchored directly above Share");
+        assert_eq!(s2.share_tag.as_ref().map(|(t, _)| t.as_str()), Some("Link Copied"), "the Share tag flashes Link Copied");
+        let _ = h.frame(&mut s2, &net, None, "", vec![]);
+        assert!(h.texts.iter().any(|t| t == "Link Copied"), "Link Copied replaces the Share status tag: {:?}", h.texts);
     }
 
     #[test]
@@ -2605,8 +2604,8 @@ mod tests {
             m
         });
         let _ = h.frame(&mut s, &net, None, "", vec![]);
-        assert!(h.texts.iter().any(|t| t == "LOCAL EVENT"), "the event page marks a local event: {:?}", h.texts);
-        assert!(h.texts.iter().any(|t| t == "Not shared yet"));
+        assert!(h.texts.iter().any(|t| t == "LOCAL · NOT SHARED YET"), "the status tag sits above Share: {:?}", h.texts);
+        assert!(!h.texts.iter().any(|t| t == "LOCAL EVENT" || t == "LOCAL"), "no duplicate plate/poster tag on the event page");
         assert!(h.texts.iter().any(|t| t == "Share"));
         // Clicking Share uploads the local event instead of copying a non-server URL yet.
         let (_, actions) = h.frame(&mut s, &net, Some([565.0, 362.0]), "", vec![]);
@@ -2616,9 +2615,9 @@ mod tests {
             Some(MudroomPostRequest { event_id: "local-scrapyard-1".into(), share: true }),
             "Share uploads a local event and marks it for link copying"
         );
-        assert_eq!(s.toast_above, Some(SHARE_RECT), "Sharing notice sits above Share");
-        assert_eq!(s.toast.as_ref().map(|(t, _)| t.as_str()), Some("Sharing event…"));
-        // A server event shows the server plate.
+        let _ = h.frame(&mut s, &net, None, "", vec![]);
+        assert!(h.texts.iter().any(|t| t == "SHARING…"), "the Share tag shows the upload in progress: {:?}", h.texts);
+        // A shared event shows SHARED in the same tag above Share, and no left-hand plate.
         let mut h2 = Harness::new();
         let (mut s2, _) = h2.with(&net, |ctx| {
             let m = Mudroom::new(ctx);
@@ -2626,8 +2625,14 @@ mod tests {
             m
         });
         let _ = h2.frame(&mut s2, &net, None, "", vec![]);
-        assert!(h2.texts.iter().any(|t| t == "SERVER EVENT"), "the event page marks a server event: {:?}", h2.texts);
-        assert!(h2.texts.iter().any(|t| t == "Shared on the server"));
+        assert!(h2.texts.iter().any(|t| t == "SHARED"), "the event page tags its Share key SHARED: {:?}", h2.texts);
+        assert!(!h2.texts.iter().any(|t| t == "SERVER EVENT" || t == "SERVER"));
+        // The wall's small posters carry the compact LOCAL / SHARED tag at the bottom.
+        h2.data.mudroom.events.first_mut().unwrap().local = true;
+        h2.data.mudroom.open = MudroomOpen::Wall;
+        let _ = h2.frame(&mut s2, &net, None, "", vec![]);
+        assert!(h2.texts.iter().any(|t| t == "LOCAL"), "a local wall flyer is tagged LOCAL: {:?}", h2.texts);
+        assert!(h2.texts.iter().any(|t| t == "SHARED"), "server wall flyers are tagged SHARED: {:?}", h2.texts);
     }
 
     #[test]
