@@ -12,7 +12,8 @@ use std::time::Duration;
 #[derive(Debug, Clone)]
 pub enum MudroomJob {
     Player { base: String, id: String, token: String, name: String },
-    Wall { base: String },
+    /// Fetch only the events the client knows (ids/slugs): the server's wall is private, not listable.
+    Wall { base: String, refs: Vec<String> },
     Post { base: String, player: String, token: String, temp_id: String, body: Value },
     Attempt { base: String, player: String, token: String, event_id: String, body: Value },
 }
@@ -97,20 +98,23 @@ fn run_job(agent: &ureq::Agent, job: MudroomJob) -> MudroomDone {
                 Err(message) => MudroomDone::Failed { what: "player", message },
             }
         }
-        MudroomJob::Wall { base } => match call_json(agent, "GET", &format!("{base}/api/mudroom/events"), None, &[]) {
-            Ok(v) => {
-                let events: Result<Vec<MudroomEvent>, _> = v
-                    .get("events")
-                    .and_then(Value::as_array)
-                    .map(|a| a.iter().filter_map(|e| serde_json::from_value(e.clone()).ok()).collect())
-                    .ok_or(());
-                match events {
-                    Ok(events) => MudroomDone::Wall(events),
-                    Err(()) => MudroomDone::Failed { what: "wall", message: "server sent no wall".into() },
+        MudroomJob::Wall { base, refs } => {
+            let body = json!({ "refs": refs });
+            match call_json(agent, "POST", &format!("{base}/api/mudroom/events/lookup"), Some(&body), &[]) {
+                Ok(v) => {
+                    let events: Result<Vec<MudroomEvent>, _> = v
+                        .get("events")
+                        .and_then(Value::as_array)
+                        .map(|a| a.iter().filter_map(|e| serde_json::from_value(e.clone()).ok()).collect())
+                        .ok_or(());
+                    match events {
+                        Ok(events) => MudroomDone::Wall(events),
+                        Err(()) => MudroomDone::Failed { what: "wall", message: "server sent no events".into() },
+                    }
                 }
+                Err(message) => MudroomDone::Failed { what: "wall", message },
             }
-            Err(message) => MudroomDone::Failed { what: "wall", message },
-        },
+        }
         MudroomJob::Post { base, player, token, temp_id, body } => {
             let headers = [("x-mudroom-player", player), ("x-mudroom-token", token)];
             match call_json(agent, "POST", &format!("{base}/api/mudroom/events"), Some(&body), &headers) {

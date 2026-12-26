@@ -814,6 +814,10 @@ pub struct MudroomData {
     /// The fixtures were seeded into `events` (or the server answered).
     #[serde(default)]
     pub seeded: bool,
+    /// Event ids/slugs this client knows about: own posted events and events whose link it has opened. The server's
+    /// wall is private, so the client only fetches these.
+    #[serde(default)]
+    pub known: Vec<String>,
     /// The local build number when posting offline (slug suffix).
     #[serde(default)]
     pub local_seq: u32,
@@ -861,6 +865,7 @@ impl Default for MudroomData {
             player_token: String::new(),
             server: DEFAULT_SERVER.into(),
             seeded: false,
+            known: Vec::new(),
             local_seq: 0,
             open: MudroomOpen::Wall,
             pending_race: None,
@@ -878,6 +883,19 @@ impl Default for MudroomData {
 }
 
 impl MudroomData {
+    /// Remembers an event reference (id or slug) so the server fetches it and the wall may show it.
+    pub fn remember_ref(&mut self, reference: &str) {
+        let reference = reference.trim();
+        if !reference.is_empty() && !self.known.iter().any(|k| k == reference) {
+            self.known.push(reference.to_string());
+        }
+    }
+
+    /// Remembers an event by both its id and its slug.
+    pub fn remember_event(&mut self, id: &str, slug: &str) {
+        self.remember_ref(id);
+        self.remember_ref(slug);
+    }
     /// The player's identity is their driver name (Driver Check-in): a changed name is a new person, so its token is
     /// dropped (the server makes or finds the name's player) while the old name's racers and attempts stay.
     pub fn sync_identity(&mut self, player_name: &str) {
@@ -1104,6 +1122,8 @@ impl MudroomData {
                     ghost_replay: self.draft.ghost_replay.clone(),
                     ghost_truck: self.draft.ghost_truck.clone(),
                 };
+                let (remember_id, remember_slug) = (self.events[i].id.clone(), self.events[i].slug.clone());
+                self.remember_event(&remember_id, &remember_slug);
                 self.draft.edit_id = Some(edit.clone());
                 self.sort_wall();
                 return Some(edit);
@@ -1133,7 +1153,9 @@ impl MudroomData {
             ghost_replay: self.draft.ghost_replay.clone(),
             ghost_truck: self.draft.ghost_truck.clone(),
         };
+        let slug_for_known = ev.slug.clone();
         self.events.insert(0, ev);
+        self.remember_event(&id, &slug_for_known);
         self.draft.edit_id = Some(id.clone());
         self.sort_wall();
         Some(id)
@@ -1415,6 +1437,7 @@ impl MudroomData {
         for r in &mut event.racers {
             r.mine = r.id == pid;
         }
+        self.remember_event(&event.id, &event.slug);
         if let Some(i) = self.events.iter().position(|e| e.id == event.id) {
             self.events[i] = event;
         } else {
@@ -1432,6 +1455,8 @@ impl MudroomData {
         }
         self.events.retain(|e| e.id != old_id && e.id != event.id);
         let new_id = event.id.clone();
+        let new_slug = event.slug.clone();
+        self.remember_event(&new_id, &new_slug);
         self.events.push(event);
         if self.draft.edit_id.as_deref() == Some(old_id) {
             self.draft.edit_id = Some(new_id.clone());
@@ -1445,9 +1470,16 @@ impl MudroomData {
     /// Takes a server wall as the wall: its events newest first, with any not-yet-synced local events kept in front.
     pub fn merge_wall(&mut self, server_events: Vec<MudroomEvent>) {
         let pid = self.player_id.clone();
+        let known = self.known.clone();
         let mut merged: Vec<MudroomEvent> = Vec::new();
         let mut pending: Vec<MudroomEvent> = self.events.iter().filter(|e| e.local).cloned().collect();
         for mut e in server_events {
+            // A private server only answers known references; still drop anything the client does not know (and a
+            // server that lists more can never make unknown events appear in OMC's wall).
+            if !known.iter().any(|k| k == &e.id || k == &e.slug) {
+                continue;
+            }
+            self.remember_event(&e.id, &e.slug);
             for r in &mut e.racers {
                 r.mine = r.id == pid;
             }
@@ -2130,5 +2162,23 @@ mod tests {
         assert_eq!(snow.settings_line(), "8 Trucks · 1 Lap · 3 Attempts · Soft Ghost · Snow");
         let dusk = MudroomRules { condition: "DUSK".into(), ..Default::default() };
         assert_eq!(dusk.settings_line(), "8 Trucks · 1 Lap · 3 Attempts · Soft Ghost · Dusk");
+    }
+
+    #[test]
+    fn only_known_events_survive_a_private_server_wall() {
+        let mut data = MudroomData::default();
+        data.remember_ref("scrapyard");
+        let all = fixtures("Sam", "sam");
+        data.merge_wall(all);
+        assert_eq!(data.events.len(), 1, "server wall only contributes the event the client knows");
+        assert_eq!(data.events[0].id, "scrapyard");
+        assert!(data.known.contains(&"scrapyard-showdown".to_string()), "merge records the known slug too");
+        // Posting an own event counts as knowing it.
+        data.new_draft();
+        data.draft.title = "MY PRIVATE EVENT".into();
+        data.finish_draft_run(99_000, 0);
+        let id = data.save_draft("Sam", 5_000).expect("saved draft");
+        assert!(data.known.iter().any(|k| k == &id), "own saved event is known");
+        assert!(data.known.iter().any(|k| k == &data.draft.title.to_lowercase().replace(' ', "-")));
     }
 }

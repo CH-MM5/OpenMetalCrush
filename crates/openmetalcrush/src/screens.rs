@@ -584,6 +584,7 @@ impl Game {
             if let Some(d) = self.data.as_mut() {
                 d.mudroom.server = server;
                 d.mudroom.refresh = true;
+                d.mudroom.remember_ref(&slug);
                 if let Some(id) = d.mudroom.events.iter().find(|e| e.slug == slug || e.id == slug).map(|e| e.id.clone()) {
                     d.mudroom.open = omc_rules::mudroom::MudroomOpen::Detail { id };
                 }
@@ -839,6 +840,7 @@ impl Game {
             if let Some(d) = self.data.as_mut() {
                 d.mudroom.server = server;
                 d.mudroom.refresh = true;
+                d.mudroom.remember_ref(&slug);
                 if let Some(id) = d.mudroom.events.iter().find(|e| e.slug == slug || e.id == slug).map(|e| e.id.clone()) {
                     d.mudroom.open = omc_rules::mudroom::MudroomOpen::Detail { id };
                 }
@@ -1279,7 +1281,7 @@ impl Game {
                 }
             } else {
                 mud.refresh = false;
-                sync.send(MudroomJob::Wall { base: base.clone() });
+                sync.send(MudroomJob::Wall { base: base.clone(), refs: mud.known.clone() });
             }
         }
         let e2e = std::env::var_os("OMC_MUDROOM_E2E").is_some();

@@ -239,7 +239,9 @@
   post does not mark the whole connection offline. The wall is ordered by latest modification (`updatedMs`, working on the
   server and locally; creation time is the fallback for older events): creating, editing, or racing any poster moves
   it to the front, while the uploaded `posterImage` bytes are still served blindly. `--menu mudroom` opens the screen;
-  `--mudroom <event URL or slug>` opens an event directly. The server's event page has an **Open in OpenMetalCrush**
+  Event links are private: new/edit slugs carry a short random five-digit suffix after the title slug, the server has
+  no all-events index or wall-list route, and OpenMetalCrush remembers the event ids/slugs it posted or opened and
+  asks the server's lookup route only for those, so its wall shows just events this client knows. `--mudroom <event URL or slug>` opens an event directly. The server's event page has an **Open in OpenMetalCrush**
   button that calls OMC's loopback handoff listener at `http://127.0.0.1:47654/open?event=<event URL>` (port 47654,
   distinct from the Mudroom server's 47653), so it works on every platform without URL-scheme registration while OMC
   is running; the old `openmetalcrush://mudroom?event=...` link is still handled on macOS as an Apple Event

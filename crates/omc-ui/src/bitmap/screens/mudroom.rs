@@ -1008,6 +1008,8 @@ impl Mudroom {
         };
         let name = player_name(ctx);
         let pid = ctx.data.mudroom.player_id.clone();
+        // Opening an event's page counts as viewing it, so the private server keeps returning it to this client.
+        ctx.data.mudroom.remember_event(&ev.id, &ev.slug);
         let sheet = Sheet::from_event(&ev);
         draw_sheet(ui, ctx, &sheet, BIG_X, BIG_Y, BIG_SCALE, false, false);
         if ctx.data.mudroom.photo_editing && !ctx.data.mudroom.photo_choices.is_empty() {
