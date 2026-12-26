@@ -16,6 +16,8 @@ pub enum MudroomJob {
     Wall { base: String, refs: Vec<String> },
     Post { base: String, player: String, token: String, temp_id: String, body: Value },
     Attempt { base: String, player: String, token: String, event_id: String, body: Value },
+    /// Cancel an own server event (host only): DELETE /api/mudroom/events/:id.
+    Cancel { base: String, player: String, token: String, event_id: String },
 }
 
 /// What came back, applied on the main thread.
@@ -25,6 +27,7 @@ pub enum MudroomDone {
     Wall(Vec<MudroomEvent>),
     Posted { temp_id: String, event: MudroomEvent },
     Attempt { event: MudroomEvent },
+    Cancelled { event_id: String },
     Failed { what: &'static str, message: String },
 }
 
@@ -52,8 +55,7 @@ fn err_text(e: ureq::Error) -> String {
 }
 
 fn call_json(agent: &ureq::Agent, method: &str, url: &str, body: Option<&Value>, headers: &[(&str, String)]) -> Result<Value, String> {
-    let post = method.eq_ignore_ascii_case("POST");
-    let mut resp = if post {
+    let mut resp = if method.eq_ignore_ascii_case("POST") {
         let mut req = agent.post(url);
         for (k, v) in headers {
             req = req.header(*k, v);
@@ -61,6 +63,12 @@ fn call_json(agent: &ureq::Agent, method: &str, url: &str, body: Option<&Value>,
         req.header("Content-Type", "application/json")
             .send(body.cloned().unwrap_or(Value::Null).to_string())
             .map_err(err_text)?
+    } else if method.eq_ignore_ascii_case("DELETE") {
+        let mut req = agent.delete(url);
+        for (k, v) in headers {
+            req = req.header(*k, v);
+        }
+        req.call().map_err(err_text)?
     } else {
         let mut req = agent.get(url);
         for (k, v) in headers {
@@ -133,6 +141,14 @@ fn run_job(agent: &ureq::Agent, job: MudroomJob) -> MudroomDone {
                     Err(message) => MudroomDone::Failed { what: "attempt", message },
                 },
                 Err(message) => MudroomDone::Failed { what: "attempt", message },
+            }
+        }
+        MudroomJob::Cancel { base, player, token, event_id } => {
+            let headers = [("x-mudroom-player", player), ("x-mudroom-token", token)];
+            let encoded: String = url::form_urlencoded::byte_serialize(event_id.as_bytes()).collect();
+            match call_json(agent, "DELETE", &format!("{base}/api/mudroom/events/{encoded}"), None, &headers) {
+                Ok(_) => MudroomDone::Cancelled { event_id },
+                Err(message) => MudroomDone::Failed { what: "cancel", message },
             }
         }
     }

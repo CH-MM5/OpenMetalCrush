@@ -1233,6 +1233,10 @@ impl Game {
                     mud.online = Some(true);
                     data.dirty.mudroom = true;
                 }
+                MudroomDone::Cancelled { event_id } => {
+                    let _ = event_id;
+                    data.dirty.mudroom = true;
+                }
                 MudroomDone::Failed { what, message } => {
                     if matches!(what, "player" | "wall") || message == "can't reach the Mudroom server" {
                         mud.online = Some(false);
@@ -1245,6 +1249,8 @@ impl Game {
                         mud.toast = Some(format!("Saved on this PC — {message}"));
                     } else if what == "attempt" {
                         mud.request_attempt = None;
+                    } else if what == "cancel" {
+                        mud.toast = Some(format!("Couldn't cancel the event on the server — {message}"));
                     }
                 }
             }
@@ -1282,6 +1288,16 @@ impl Game {
             } else {
                 mud.refresh = false;
                 sync.send(MudroomJob::Wall { base: base.clone(), refs: mud.known.clone() });
+            }
+        }
+        if let Some(event_id) = mud.request_cancel.take() {
+            if !base.is_empty() {
+                sync.send(MudroomJob::Cancel {
+                    base: base.clone(),
+                    player: mud.player_id.clone(),
+                    token: mud.player_token.clone(),
+                    event_id,
+                });
             }
         }
         let e2e = std::env::var_os("OMC_MUDROOM_E2E").is_some();

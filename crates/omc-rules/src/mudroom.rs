@@ -845,6 +845,9 @@ pub struct MudroomData {
     /// The player wants to send their finished/abandoned attempt to the server.
     #[serde(skip)]
     pub request_attempt: Option<MudroomAttemptRequest>,
+    /// The player cancelled their own server-synced event: the app deletes it on the server (runtime).
+    #[serde(skip)]
+    pub request_cancel: Option<String>,
     /// A player-identification request is already in flight (runtime).
     #[serde(skip)]
     pub connecting: bool,
@@ -875,6 +878,7 @@ impl Default for MudroomData {
             refresh: false,
             request_post: false,
             request_attempt: None,
+            request_cancel: None,
             connecting: false,
             photo_choices: Vec::new(),
             photo_editing: false,
@@ -1428,6 +1432,28 @@ impl MudroomData {
     /// Forgets the local race pending flag.
     pub fn clear_pending(&mut self) {
         self.pending_race = None;
+    }
+
+    /// Removes an event from this client's wall and forgets its known reference: cancelling an own event or
+    /// discarding a server poster from this client. Returns the removed event.
+    pub fn forget_event(&mut self, reference: &str) -> Option<MudroomEvent> {
+        let i = self.events.iter().position(|e| e.id == reference || e.slug == reference)?;
+        let ev = self.events.remove(i);
+        self.known.retain(|k| k != &ev.id && k != &ev.slug);
+        if self.draft.edit_id.as_deref() == Some(ev.id.as_str()) {
+            self.draft.edit_id = None;
+        }
+        if self.pending_race.as_ref().is_some_and(|p| p.event_id == ev.id) {
+            self.pending_race = None;
+        }
+        let open_hit = match &self.open {
+            MudroomOpen::Detail { id } | MudroomOpen::Posted { id } => id == &ev.id || id == &ev.slug,
+            _ => false,
+        };
+        if open_hit {
+            self.open = MudroomOpen::Wall;
+        }
+        Some(ev)
     }
 
     /// Replaces an event with a fresher copy from the server (or inserts it at the front when new).
@@ -2180,5 +2206,19 @@ mod tests {
         let id = data.save_draft("Sam", 5_000).expect("saved draft");
         assert!(data.known.iter().any(|k| k == &id), "own saved event is known");
         assert!(data.known.iter().any(|k| k == &data.draft.title.to_lowercase().replace(' ', "-")));
+    }
+
+    #[test]
+    fn forgetting_an_event_removes_it_from_the_wall_and_known_refs() {
+        let mut data = MudroomData::default();
+        data.player_id = "me".into();
+        data.ensure_seeded("Sam");
+        data.remember_ref("scrapyard");
+        data.open = MudroomOpen::Detail { id: "scrapyard".into() };
+        let removed = data.forget_event("scrapyard").expect("removed");
+        assert_eq!(removed.id, "scrapyard");
+        assert!(data.event("scrapyard").is_none());
+        assert!(!data.known.iter().any(|k| k == "scrapyard" || k == "scrapyard-showdown"));
+        assert_eq!(data.open, MudroomOpen::Wall);
     }
 }

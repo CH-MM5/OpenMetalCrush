@@ -44,6 +44,8 @@ const GO_RECT: Rect = [508.0, 410.0, 115.0, 40.0];
 const BACK_RECT: Rect = [9.0, 410.0, 115.0, 40.0];
 /// Share sits just above GO on the event page (and at the bottom-right action spot on the posted page).
 const SHARE_RECT: Rect = [508.0, 342.0, 115.0, 40.0];
+/// Above Share: Cancel Event for the presenter's own poster, or Discard Poster for a server event.
+const EVENT_ACTION_RECT: Rect = [508.0, 294.0, 115.0, 40.0];
 
 #[derive(Debug, Clone, PartialEq)]
 enum View {
@@ -1040,6 +1042,21 @@ impl Mudroom {
             text_center(ui, FontKind::ArialPx(8, true), GO_RECT[0] + GO_RECT[2] / 2.0, GO_RECT[1] + GO_RECT[3] + 3.0, "EVENT FULL", [244, 112, 78, 255]);
         }
         self.share_button(ui, ctx, "mudroom.share", SHARE_RECT, Some(&ev.slug), !ev.local);
+        let mine = ev.host_id == pid;
+        if mine || !ev.local {
+            let (key, label) = if mine { ("mudroom.cancel", "Cancel Event") } else { ("mudroom.discard", "Discard Poster") };
+            if silver_button(ui, ctx, key, EVENT_ACTION_RECT, label, true, "STARTOFF") {
+                let synced = !ev.local;
+                ctx.data.mudroom.forget_event(&ev.id);
+                if mine && synced {
+                    ctx.data.mudroom.request_cancel = Some(ev.id.clone());
+                }
+                ctx.data.dirty.mudroom = true;
+                self.toast(if mine { "Event cancelled." } else { "Poster discarded." }, ctx.now_ms);
+                self.set_view(ctx, View::Wall);
+                return Nav::Stay;
+            }
+        }
         if let Some(m) = toast_msg {
             self.toast(m, ctx.now_ms);
         }
@@ -2232,6 +2249,42 @@ mod tests {
         assert!(h.texts.iter().any(|t| t == "Continue"), "{:?}", h.texts);
         let _ = h.frame(&mut s, &net, Some([565.0, 430.0]), "", vec![]);
         assert!(!h.data.mudroom.photo_editing, "Continue below the 12-shot picker closes it");
+    }
+
+    #[test]
+    fn own_events_cancel_and_server_posters_discard() {
+        let net = NetView::default();
+        let mut h = Harness::new();
+        let (mut s, _) = h.with(&net, |ctx| {
+            let m = Mudroom::new(ctx);
+            let pid = ctx.data.mudroom.player_id.clone();
+            let ev = ctx.data.mudroom.events.first_mut().unwrap();
+            ev.host_id = pid;
+            ev.local = false;
+            let id = ev.id.clone();
+            ctx.data.mudroom.open = MudroomOpen::Detail { id };
+            m
+        });
+        let _ = h.frame(&mut s, &net, None, "", vec![]);
+        assert!(h.texts.iter().any(|t| t == "Cancel Event"), "{:?}", h.texts);
+        let _ = h.frame(&mut s, &net, Some([565.0, 314.0]), "", vec![]);
+        assert_eq!(h.data.mudroom.open, MudroomOpen::Wall);
+        assert_eq!(h.data.mudroom.request_cancel.as_deref(), Some("scrapyard"), "server-synced own event asks the server to cancel");
+        assert!(h.data.mudroom.events.iter().all(|e| e.id != "scrapyard"));
+        assert!(!h.data.mudroom.known.iter().any(|k| k == "scrapyard" || k == "scrapyard-showdown"));
+
+        let mut h2 = Harness::new();
+        let (mut s2, _) = h2.with(&net, |ctx| {
+            let m = Mudroom::new(ctx);
+            ctx.data.mudroom.open = MudroomOpen::Detail { id: "heights".into() };
+            m
+        });
+        let _ = h2.frame(&mut s2, &net, None, "", vec![]);
+        assert!(h2.texts.iter().any(|t| t == "Discard Poster"), "{:?}", h2.texts);
+        let _ = h2.frame(&mut s2, &net, Some([565.0, 314.0]), "", vec![]);
+        assert_eq!(h2.data.mudroom.open, MudroomOpen::Wall);
+        assert!(h2.data.mudroom.request_cancel.is_none(), "discarding a server poster does not delete it for everyone");
+        assert!(h2.data.mudroom.events.iter().all(|e| e.id != "heights"));
     }
 
     #[test]
