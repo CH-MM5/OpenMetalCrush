@@ -2076,6 +2076,9 @@ impl Renderer {
             (Some(_), None) => Some(sky_plane_mesh(&self.device)),
             (None, _) => None,
         };
+        if let Some(r) = self.real_sky.as_mut() {
+            r.set_track_sky(&self.device, sky.track.map(|_| crate::real_sky::TrackSky { view: view.clone(), tones: crate::real_sky::track_tones(sky) }));
+        }
         // The port's water mirrors the new sky (water_surface.rs `set_sky`); the realistic sky's round picture stays in
         // the art's place, made for the new weather each frame.
         if let Some(w) = t.water.as_mut().filter(|_| self.real_sky.is_none()) {

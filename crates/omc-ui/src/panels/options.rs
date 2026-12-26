@@ -12,7 +12,7 @@ use super::widgets::{aligned_slider_u32, button, choose, heading, muted, option_
 use super::{FileFilter, PanelAction, PanelHost, Screen};
 use egui::{Align2, Context, Id, Ui};
 use omc_rules::aa::{AaChoice, AA_HINT};
-use omc_rules::about::{build_kind, resolve_skin};
+use omc_rules::mounts::GameFeatures;
 use omc_rules::cameras::{camera_display_name, short_view_choices, short_views, shortcut_views, CameraMode, CAMERA_SYSTEMS};
 use omc_rules::graphics::{apply_graphics, detect_graphics, GraphicsChoice, Hardware, GRAPHICS_HINT, GRAPHICS_PRESETS, RENDER_SCALES};
 use omc_rules::input::bindings::{code_label, conflict_for, edit_binding, is_fov_action, merge_bindings, ActionGroup, Bindings, ACTIONS};
@@ -136,7 +136,7 @@ pub struct OptionsPanel {
     /// The graphics card traces rays (`PanelHost::ray_tracing_available`).
     ray_tracing: bool,
     loc_files: Vec<String>,
-    exe_version: Option<String>,
+    features: GameFeatures,
     has_videos: bool,
     /// Ray tracing is off because Direct3D 12 draws without dxcompiler.dll (`PanelHost::rt_needs_dxc`).
     rt_needs_dxc: bool,
@@ -174,7 +174,7 @@ impl Default for OptionsPanel {
             detected: GraphicsChoice::High,
             ray_tracing: false,
             loc_files: Vec::new(),
-            exe_version: None,
+            features: GameFeatures::default(),
             has_videos: false,
             rt_needs_dxc: false,
             tournament_ai_speed: None,
@@ -241,7 +241,7 @@ impl OptionsPanel {
         self.detected = detect_graphics(&self.hardware);
         self.ray_tracing = host.ray_tracing_available();
         self.loc_files = host.loc_files();
-        self.exe_version = host.exe_version();
+        self.features = host.features();
         self.has_videos = host.has_videos();
         self.rt_needs_dxc = host.rt_needs_dxc();
         self.tournament_ai_speed = host.tournament_ai_speed();
@@ -536,16 +536,19 @@ impl OptionsPanel {
         toggle_enabled(ui, &t.s("Play intro videos"), &mut s.intro_videos, videos, Some(&t.s("The game's start videos at launch, read from the install's VIDEOS folder")));
         toggle(ui, &t.s("Skip start screen"), &mut s.skip_start_screen, Some(&t.s("At launch, open Driver Check-in instead of the Start screen. Not in the games. From the next start")));
         toggle_enabled(ui, &t.s("Play win / lose videos"), &mut s.result_videos, videos, Some(&t.s("A video after each race for your place: first, last or between")));
-        let exe = self.exe_version.clone();
-        let auto = if resolve_skin("auto", exe.as_deref()) == "classic" { t.s("Automatic (classic)") } else { t.s("Automatic (modern)") };
-        let kind = match build_kind(exe.as_deref()) {
-            "retail" => "retail",
-            "beta" => "beta",
-            "patch" => "community patch",
-            _ => "build not read",
-        };
-        let build = format!("MONSTER.EXE {}, {}.", exe.as_deref().map(String::from).unwrap_or_else(|| t.s("(not found)")), t.s(kind));
-        choose(ui, "opt-skin", &t.s("UI"), &mut s.skin, &[(Skin::Auto, auto), (Skin::Classic, t.s("Classic (game art)")), (Skin::Modern, t.s("Modern"))], Some(&build));
+        // The classic menus need the game's own art (`GameFeatures`): without it Modern is all there is.
+        if self.features.classic_ui {
+            let mut skin = if s.skin == Skin::Modern { Skin::Modern } else { Skin::Classic };
+            let before = skin;
+            choose(ui, "opt-skin", &t.s("UI"), &mut skin, &[(Skin::Classic, t.s("Classic (game art)")), (Skin::Modern, t.s("Modern"))], Some(&t.s("The game's own menus, or OpenMTM2's")));
+            if skin != before {
+                s.skin = skin;
+            }
+        } else {
+            ui.add_enabled_ui(false, |ui| {
+                choose(ui, "opt-skin", &t.s("UI"), &mut Skin::Modern, &[(Skin::Modern, t.s("Modern"))], Some(&t.s("The classic menus need the UI.POD of Monster Truck Madness 2, its official patches or its trial. The mounted archives have no such art")));
+            });
+        }
         ui.add_space(6.0);
         ui.horizontal(|ui| {
             if race_button(ui, t, "Load race...", Some("Start a race saved with Save race in the pause menu, or by Monster Truck Madness 2, where it was left"), ir) {
@@ -1386,7 +1389,13 @@ impl OptionsPanel {
                 toggle(ui, &t.s("Drag split screen"), &mut s.drag_split_screen, h("Community Patch 3's drag split screen: in a drag race against a truck, both lanes at once, side by side, in the same chase view").as_deref());
             }
             3 => {
-                toggle(ui, &t.s("3D cockpit"), &mut s.cockpit3d, h("Community Patch 4's 3D cockpit in the cockpit view, where the install has its cockpit.pod: a modelled cab with moving needles, wheel and shifter, gear lamps and a rear-view mirror. A truck gets it if its TRK names a cockpit or its instrument cluster is powerbig or richford; the others keep the 2D cockpit. From the next race").as_deref());
+                let has_cockpit = self.features.cockpit3d;
+                let cockpit_hint = if has_cockpit {
+                    "Community Patch 4's 3D cockpit in the cockpit view: a modelled cab with moving needles, wheel and shifter, gear lamps and a rear-view mirror. A truck gets it if its TRK names a cockpit or its instrument cluster is powerbig or richford; the others keep the 2D cockpit. From the next race"
+                } else {
+                    "Needs a 3D cockpit among the mounted archives: Community Patch 4's cockpit.pod, or the free pack's"
+                };
+                toggle_enabled(ui, &t.s("3D cockpit"), &mut s.cockpit3d, has_cockpit, h(cockpit_hint).as_deref());
                 toggle(ui, &t.s("Cockpit shadows"), &mut s.cockpit_shadows, h("Community Patch 4's cockpit shadows: in the 3D cockpit the roof and pillars throw the sun's shadow on the dash, and the cab goes dark under a bridge. Enhanced look only").as_deref());
                 choose(ui, "opt-cp4-coll", &t.s("CP4 collisions"), &mut s.cp4_collision, &[(Cp4Collision::Triangles, t.s("Triangles")), (Cp4Collision::Classic, t.s("Classic boxes"))], h("Under the CommPatch4 physics: props meet the trucks by their own shapes, as Community Patch 4 does, or by the boxes round them, as Monster Truck Madness 2 does. From the next race").as_deref());
                 toggle(
@@ -1449,6 +1458,10 @@ impl OptionsPanel {
                 toggle(ui, &t.s("Skip hidden scenery"), &mut s.occlusion_culling, h("Do not draw buildings, objects and ground that are wholly behind something else. Faster on city tracks; turn it off if scenery appears late as you come round a corner. From the next race").as_deref());
                 toggle(ui, &t.s("Saved shader cache"), &mut s.pipeline_cache, h("Vulkan only: the graphics driver's compiled shaders are kept in a file in the settings folder, so the next start builds them faster. Direct3D 12 and Metal drivers keep their own, and the file is not made there. Not in OpenMTM2. From the next start").as_deref());
                 toggle(ui, &t.s("Ground box grain"), &mut s.ground_box_grain, h("With Ground detail on: its grain on the ground boxes too, the walls, buildings and signs built of them. Off, they keep their textures plain. From the next race").as_deref());
+                heading(ui, &t.s("TXV6 Sky and fog settings"));
+                toggle(ui, &t.s("Track sky colors"), &mut s.txv_sky, h("The colors a version 6 track's .TXV gives its sky (skyTopColor, skyBottomColor), in Clear weather. Off, the level's own sky is drawn, or the weather's with Realistic sky. From the next race").as_deref());
+                toggle(ui, &t.s("Track sky image"), &mut s.txv_sky_image, h("The picture a version 6 track's .TXV puts round the horizon (skyImage), in Clear weather. From the next race").as_deref());
+                toggle(ui, &t.s("Track fog"), &mut s.txv_fog, h("The color and distances a version 6 track's .TXV gives the haze (fogColor, fogStartFt, fogEndFt), in Clear weather. Off, the haze is a clear day's. From the next race").as_deref());
             }
             5 => self.computer_trucks(ui, t),
             6 => {
@@ -2032,8 +2045,8 @@ mod tests {
     }
 
     impl PanelHost for Host {
-        fn exe_version(&self) -> Option<String> {
-            Some("2.00.42".into())
+        fn features(&self) -> GameFeatures {
+            GameFeatures { classic_ui: true, cockpit3d: true }
         }
         fn loc_files(&self) -> Vec<String> {
             vec!["MTM2-FUN.LOC".into()]

@@ -336,7 +336,11 @@ impl Loader {
         self.real_sky = None;
         if visuals.sky && sky.is_some() {
             match self.build_real_sky(visuals, &key) {
-                Ok(r) => {
+                Ok(mut r) => {
+                    // The track's own sky in Clear weather's (its .TXV's colours and picture).
+                    if let (Some(s), Some((_, _, view))) = (scene.sky.as_ref().filter(|s| s.track.is_some()), &sky) {
+                        r.set_track_sky(&self.device, Some(crate::real_sky::TrackSky { view: view.clone(), tones: crate::real_sky::track_tones(s) }));
+                    }
                     bytes += r.gpu_bytes() + self.cloud_noise.as_ref().map_or(0, |n| n.bytes);
                     self.real_sky = Some(r);
                 }

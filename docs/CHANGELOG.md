@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v0.8.3
 
 - **Extension Manager** (Options, Extensions), as in OpenMTM2: every extension in one list by name,
   and beside it the chosen one's category, version, author and the game versions it works in, its settings, and a button
@@ -15,7 +15,31 @@
   on give no Hall of Fame entry, Time Attack record or ghost.
 - **MTM Drivetrain**, PR #45 by och-dx as an extension, is the first: a handbrake and seven wheelspin choices.
 - OpenPhotex: an optional wheel hook in the MTM truck step (`wheel_hook.rs`).
-- Awaiting the user's test.
+- **Races screen redone on the modern menus.** A tab for each game with tracks (MTM2 with MTM1's, EVO with both
+  Evolutions, CPR, TV/F3, HB), no header row, and more room for the names. The track's picture has the games' own shape
+  and fills its frame, with "Circuit (MTM2, SI2)", its POD and its location in the corner. Clicking it opens
+  everything known of the track, its `.TXV` included. Mode, laps, weather and Computer Opponents are larger, in one row
+  under it. "Selected" is gone. (`omc-ui` `races.rs`)
+  The game tabs are drawn as folder tabs on one box with the filter and the list, and the labels are Arial, as
+  Driver Check-in's.
+- **Driver Check-in says which truck format a truck is**: MTM2 (Classic), MTM2 (2.1) or MTM2 (2.2).
+- **The game no longer looks at MONSTER.EXE.** What is mounted decides: the classic menus are offered when their
+  pictures are there (the trial, the full game and its official patches), the 3D cockpit when Community Patch 4's or
+  the free pack's default cockpit is. Only the start-up files, sounds and trucks are required, found by their files and
+  not by archive names. The installed version is no longer shown. (`omc-rules` `mounts.rs` `GameFeatures`)
+- **PODs can be dragged to a new place in the POD manager.** Up and Down stay. (`omc-ui` `pod_manager.rs`)
+- **TXV6 sky and fog settings** (Options, Advanced, OMTM2): Track sky colors, Track sky image and Track fog, each on by
+  default, switch a version 6 track's own sky and haze on or off (`txvSky`, `txvSkyImage`, `txvFog`). They apply from
+  the next race. The track's light tint has no switch.
+- **A track's sky picture is drawn at any size.** Only square ones were, so most were left out without a word. One at
+  least 6 times as wide as high goes once round the horizon; any other covers a quarter, four times round. Without sky
+  colours it lies over the level's own sky.
+- **Realistic sky draws a version 6 track's sky colours and picture**, which it left out. The picture stands in front of
+  the clouds and the sun ([SKY.md](SKY.md)).
+- **Ground models no longer look wet with PBR.** Their `.SRF` surface was lost, so dirt was drawn as concrete, and the
+  model's shiny flag lacquered it. That flag now counts on a track only with a normal map or a material record.
+- **A message or the question whether to quit takes every click and key.** The Races, Tournament and drag weekend
+  screens still took them underneath, so Cancel could open the track's details over the question (`ui.rs` `held`).
 
 ## v0.8.2_b2
 

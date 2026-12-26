@@ -640,8 +640,8 @@ mod tests {
     }
 
     impl PanelHost for Host {
-        fn exe_version(&self) -> Option<String> {
-            None
+        fn features(&self) -> omc_rules::mounts::GameFeatures {
+            Default::default()
         }
         fn loc_files(&self) -> Vec<String> {
             Vec::new()

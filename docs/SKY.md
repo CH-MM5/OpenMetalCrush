@@ -23,6 +23,12 @@ spread wide, not tall: their height is still read against the weather's own size
 
 For a run only: `--realistic-sky`, or `--clouds <0-3>`, which turns the sky on too (not stored).
 
+A version 6 track with a sky of its own (its `.TXV`'s `skyTopColor`, `skyBottomColor`, `skyImage`) shows it in Clear:
+its colours take the air's place, the clouds and the lights take their tones from them, and its picture stands on the
+horizon in front of the clouds, the sun and the stars. The texture's alpha tells the shader where the picture is
+(`ambience.rs` `ambient_sky`, sky_model.wgsl `track_seen`). Options, Advanced, OMTM2, "TXV6 Sky and fog settings"
+switches the colours, the picture and the haze off one by one.
+
 A track with a flat sky (MTM1's ceiling, a level's fixed in the world) or none keeps its own, and so does the world in
 the menus' 2D screens. The headset (VR) draws the sky too, its clouds marched once for both eyes (below).
 

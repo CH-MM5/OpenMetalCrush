@@ -152,7 +152,7 @@ pub mod test_support {
                 product: ("OMC", "0"),
                 build: "b0",
                 fullscreen: false,
-                exe_version: None,
+                features: omc_rules::mounts::GameFeatures { classic_ui: true, cockpit3d: false },
                 preview: None,
                 preview_second: None,
                 actions: Vec::new(),

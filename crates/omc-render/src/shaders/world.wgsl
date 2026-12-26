@@ -5,6 +5,8 @@
 #import omc::view::{view, fog_mix, view_depth, sun_shadow_of, cab_sun}
 #ifdef REALISTIC_SKY
 #import omc::view::sky_round_uv
+#else
+#import omc::view::sky_turns
 #endif
 #import omc::light::{lambert_foliage, tone}
 #import omc::gloss::{gloss_round, shine}
@@ -106,7 +108,7 @@ fn pbr_env_sample(way: vec3<f32>, roughness: f32) -> vec3<f32> {
 #else
     let elevation = max(asin(clamp(way.y, 0.0, 1.0)), 0.05);
     let around = atan2(way.x, -way.z) / (2.0 * PBR_WORLD_PI);
-    let uv = vec2<f32>(around * 4.0, (254.0 - 252.0 * clamp(elevation / 1.1780972, 0.0, 1.0)) / 256.0);
+    let uv = vec2<f32>(around * sky_turns(textureDimensions(pbr_sky)), (254.0 - 252.0 * clamp(elevation / 1.1780972, 0.0, 1.0)) / 256.0);
     var sky_c = textureSampleLevel(pbr_sky, pbr_sky_sampler, uv, 0, mip).rgb;
 #endif
     let sky_mean = textureSampleLevel(pbr_sky, pbr_sky_sampler, vec2<f32>(0.5), 0, f32(textureNumLevels(pbr_sky) - 1u)).rgb;

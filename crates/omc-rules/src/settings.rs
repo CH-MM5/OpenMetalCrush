@@ -44,7 +44,7 @@ crate::choice_enum! {
     pub enum Units { Mph = "mph", Kph = "kph" }
 }
 crate::choice_enum! {
-    /// The menus: classic on retail and beta builds, modern on a community patch, unless picked.
+    /// The menus: classic where the archives hold their art (`mounts::GameFeatures`) unless Modern is picked.
     pub enum Skin { Auto = "auto", Classic = "classic", Modern = "modern" }
 }
 crate::choice_enum! {
@@ -241,6 +241,11 @@ pub struct Cp4Normals {
     pub terrain_strength: f64,
     pub water_always: bool,
     pub water_strength: f64,
+}
+
+/// Which parts of a track's own ambience are used (`txvAmbienceOf`; Options, Advanced, OMTM2).
+pub fn txv_ambience_of(s: &Settings) -> crate::ambience::AmbienceParts {
+    crate::ambience::AmbienceParts { sky: s.txv_sky, image: s.txv_sky_image, fog: s.txv_fog }
 }
 
 pub fn cp4_normals_of(s: &Settings) -> Cp4Normals {
@@ -582,6 +587,10 @@ pub struct Settings {
     pub hd_weather: bool,
     pub mtm1_trucks_apart: bool,
     pub mtm1_particles: bool,
+    /// A version 6 track's own sky colours, sky picture and haze (.TXV) in Clear weather (`txv_ambience_of`; Advanced, OMTM2).
+    pub txv_sky: bool,
+    pub txv_sky_image: bool,
+    pub txv_fog: bool,
     pub original_backdrops: bool,
     pub mtm1_sounds: bool,
     /// A `.TR2` truck's own engine and gear change sounds (Advanced, OMTM2).
@@ -880,6 +889,9 @@ impl Default for Settings {
             hd_weather: true,
             mtm1_trucks_apart: true,
             mtm1_particles: false,
+            txv_sky: true,
+            txv_sky_image: true,
+            txv_fog: true,
             original_backdrops: false,
             mtm1_sounds: false,
             truck_engine_sounds: true,

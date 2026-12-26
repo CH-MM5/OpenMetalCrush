@@ -67,8 +67,8 @@ pub struct GameFolder {
 
 /// What the panels ask of the app.
 pub trait PanelHost {
-    /// MONSTER.EXE's version, when the install has one.
-    fn exe_version(&self) -> Option<String>;
+    /// What the mounted archives let the game offer.
+    fn features(&self) -> omc_rules::mounts::GameFeatures;
     /// The install's `.LOC` files.
     fn loc_files(&self) -> Vec<String>;
     /// Whether the install has the game's videos (they are read in place).

@@ -4129,7 +4129,7 @@ impl App {
         // The weather's sky art, and the haze of its colour (race.js `updateSky`).
         if let (Some((vfs, source)), Some(r)) = (self.sky_source.as_ref(), self.run.as_mut()) {
             if let Some(t) = omc_assets::track::weather_sky(vfs, source, w) {
-                let sky = omc_render::Sky { width: t.width, height: t.height, cap_color: crate::track_scene::sky_cap(t.width, t.height, &t.rgba), rgba: t.rgba, flat: None };
+                let sky = omc_render::Sky { width: t.width, height: t.height, cap_color: crate::track_scene::sky_cap(t.width, t.height, &t.rgba), track: crate::track_scene::track_art(&t.name, source.ambience.as_ref()), rgba: t.rgba, flat: None };
                 self.sky_average = omc_render::fog::sky_average(&sky.rgba);
                 r.renderer.set_sky(&sky);
             }
@@ -4261,7 +4261,7 @@ impl App {
         if self.weather != self.load_weather {
             if let Some((vfs, source)) = self.sky_source.as_ref() {
                 if let Some(t) = omc_assets::track::weather_sky(vfs, source, self.weather) {
-                    let sky = omc_render::Sky { width: t.width, height: t.height, cap_color: crate::track_scene::sky_cap(t.width, t.height, &t.rgba), rgba: t.rgba, flat: None };
+                    let sky = omc_render::Sky { width: t.width, height: t.height, cap_color: crate::track_scene::sky_cap(t.width, t.height, &t.rgba), track: crate::track_scene::track_art(&t.name, source.ambience.as_ref()), rgba: t.rgba, flat: None };
                     run.renderer.set_sky(&sky);
                 }
             }

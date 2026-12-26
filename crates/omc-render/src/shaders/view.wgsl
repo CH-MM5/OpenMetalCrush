@@ -252,6 +252,12 @@ fn air_shadow(at: vec3<f32>, depth: f32) -> f32 {
 #endif
 }
 
+// How many times the painted sky's art goes round the horizon: four, or once for a track's own picture of the whole
+// horizon, which is wider than high (omc-rules `ambience::sky_turns`).
+fn sky_turns(size: vec2<u32>) -> f32 {
+    return select(4.0, 1.0, size.x > size.y);
+}
+
 // Where along `way` the realistic sky's round picture is (real_sky.rs `round_view`), read `blur` levels down: in the
 // painted sky's place for what mirrors it. One turn round the horizon; its 128 rows from straight up at the top to the
 // horizon at the bottom, kept to the middles of that level's first and last rows so the top never reads the bottom.

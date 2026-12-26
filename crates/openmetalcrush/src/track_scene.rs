@@ -408,21 +408,7 @@ fn build_pbr_material(
     let resolved = if let Some((res, _)) = p.pbr_cache.get(&key) {
         res.clone()
     } else {
-        let q = MaterialQuery {
-            scope: ctx.scope,
-            track: pbr.track,
-            truck: ctx.truck,
-            model: ctx.model,
-            texture: (!m.texture_name.is_empty()).then_some(m.texture_name.as_str()),
-            cutout: m.cutout,
-            blended: m.blended,
-            shiny: m.shiny,
-            foliage: m.translucency > 0.0,
-            // A surface model's face its .SRF's ground (`ModelMesh::surface`).
-            tty_value: m.surface.filter(|_| ctx.scope == MaterialScope::TrackModel),
-            ..Default::default()
-        };
-        let res = pbr.packs.stack.resolve(&q);
+        let res = pbr.packs.stack.resolve(&omc_assets::materials::mesh_query(ctx.scope, pbr.track, ctx.truck, ctx.model, m));
         let diff = m.texture.and_then(|id| r.textures.get(id)).map(|t| (t.width, t.height, t.rgba.as_slice()));
         let cp3_n = m.normal_texture.and_then(|id| r.textures.get(id)).map(|t| (t.width, t.height, t.rgba.as_slice()));
         let cp3_ao = m.ao_texture.and_then(|id| r.textures.get(id)).map(|t| (t.width, t.height, t.rgba.as_slice()));
@@ -1117,6 +1103,12 @@ fn ground_weather(r: &RenderData, scene: &mut TrackScene) {
     }
 }
 
+/// What a sky texture of `name` brings as the track's own (`ambient_sky`'s), or None for a weather's or a level's.
+pub fn track_art(name: &str, ambience: Option<&omc_rules::ambience::Ambience>) -> Option<omc_render::scene::TrackArt> {
+    let a = ambience.filter(|_| name == omc_rules::ambience::SKY_NAME)?;
+    Some(omc_render::scene::TrackArt { colours: a.sky_top.is_some() || a.sky_bottom.is_some() })
+}
+
 /// The colour of the sky art's top rows (`skyCapColor`).
 pub(crate) fn sky_cap(w: u32, h: u32, rgba: &[u8]) -> [u8; 3] {
     let row = (2.min(h.saturating_sub(1)) * w * 4) as usize;
@@ -1187,19 +1179,7 @@ fn presynthesize_pbr(r: &RenderData, pbr: &PbrAdapt<'_>) -> HashMap<PbrCacheKey,
         }
         let key = pbr_cache_key(ctx, m);
         if seen.insert(key.clone()) {
-            let q = MaterialQuery {
-                scope: ctx.scope,
-                track: pbr.track,
-                truck: ctx.truck,
-                model: ctx.model,
-                texture: (!m.texture_name.is_empty()).then_some(m.texture_name.as_str()),
-                cutout: m.cutout,
-                blended: m.blended,
-                shiny: m.shiny,
-                foliage: m.translucency > 0.0,
-                ..Default::default()
-            };
-            resolved_list.push(pbr.packs.stack.resolve(&q));
+            resolved_list.push(pbr.packs.stack.resolve(&omc_assets::materials::mesh_query(ctx.scope, pbr.track, ctx.truck, ctx.model, m)));
             keys.push(key);
         }
     };
@@ -1630,7 +1610,7 @@ pub fn adapt_with_pbr(r: &RenderData, look: Look, sky_shown: bool, reflections: 
             None => omc_render::fog::sky_average(&s.rgba),
         };
         if r.stadium.is_none() && sky_shown {
-            scene.sky = Some(Sky { width: s.width, height: s.height, rgba: s.rgba.clone(), cap_color: sky_cap(s.width, s.height, &s.rgba), flat });
+            scene.sky = Some(Sky { width: s.width, height: s.height, rgba: s.rgba.clone(), cap_color: sky_cap(s.width, s.height, &s.rgba), flat, track: track_art(&s.name, r.ambience.as_ref()) });
         }
     }
     scene.lamp_colours = r.start_light_colours;

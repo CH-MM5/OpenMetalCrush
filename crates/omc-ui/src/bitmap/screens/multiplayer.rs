@@ -103,7 +103,7 @@ impl Multiplayer {
     /// The pointer's place on the stage, and the wheel's lines when it is over `r`.
     fn wheel_over(ui: &Ui, r: Rect) -> f32 {
         let over = ui.input.pointer.map(|p| ui.map.to_stage(p)).is_some_and(|p| p[0] >= r[0] && p[0] < r[0] + r[2] && p[1] >= r[1] && p[1] < r[1] + r[3]);
-        if over && !ui.blocked {
+        if over && !ui.shut() {
             ui.input.wheel
         } else {
             0.0

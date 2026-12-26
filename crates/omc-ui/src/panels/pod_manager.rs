@@ -3,7 +3,7 @@
 //!
 //! Every archive mounted, in mount order, with the game it was read as and where it came from. Archives are added from
 //! any game without that game being installed, removed again, and moved: among archives of one game, a file is taken
-//! from the first that has it. On the desktop nothing is copied: an added archive is mounted where it lies and only
+//! from the first that has it. A row is dragged to its place, or moved with Up and Down. On the desktop nothing is copied: an added archive is mounted where it lies and only
 //! its path is stored (`omc_rules::mounts`); removing one forgets the path and leaves the file alone. One of the
 //! install's is unmounted until Reload POD.INI; the ones OpenMTM2 needs stay. ZIP and 4x4 Evolution Lite add-ons are
 //! not offered (they would have to be unpacked). The Kpodman lite button (OMC's own, `super::kpodman_lite`) closes it
@@ -35,7 +35,22 @@ pub struct PodManager {
     rows: Vec<PodRow>,
     changed: bool,
     status: String,
+    /// The row being dragged to another place.
+    dragged: Option<usize>,
     out: Vec<PanelAction>,
+}
+
+/// `keys` with the one at `from` put down at `gap`, the space before that row (`keys.len()`: after the last); none when
+/// it stays where it is (`movedKeys`).
+fn moved_keys(keys: &[String], from: usize, gap: usize) -> Option<Vec<String>> {
+    let gap = gap.min(keys.len());
+    if from >= keys.len() || gap == from || gap == from + 1 {
+        return None;
+    }
+    let mut out = keys.to_vec();
+    let key = out.remove(from);
+    out.insert(if gap > from { gap - 1 } else { gap }, key);
+    Some(out)
 }
 
 impl PodManager {
@@ -136,7 +151,8 @@ impl PodManager {
         }
         let screen = ctx.content_rect();
         let size = egui::vec2((screen.width() - 32.0).clamp(320.0, 900.0), (screen.height() - 32.0).clamp(240.0, 560.0));
-        let mut action: Option<(usize, i32)> = None;
+        // The row to move, and the space it goes to (`moved_keys`).
+        let mut action: Option<(usize, usize)> = None;
         let mut remove: Option<usize> = None;
         egui::Window::new(t.s("POD manager"))
             .id(Id::unique("omc-pod-manager"))
@@ -167,9 +183,11 @@ impl PodManager {
                     });
                     return;
                 }
-                muted(ui, &t.s("Mounted archives, first mounted first: among archives of one game, a file is taken from the first that has it."));
+                muted(ui, &t.s("Mounted archives, first mounted first: among archives of one game, a file is taken from the first that has it. Drag a row to move it."));
                 let body_h = (ui.available_height() - 40.0).max(80.0);
                 egui::ScrollArea::both().max_height(body_h).auto_shrink([false, false]).show(ui, |ui| {
+                    // Each mounted row's place up to its buttons, where the pointer takes hold of it.
+                    let mut places: Vec<egui::Rect> = Vec::new();
                     egui::Grid::new("omc-pod-list").striped(true).num_columns(10).show(ui, |ui| {
                         for h in ["#", "Archive", "Game", "From", "Format", "Files", "Tracks", "Trucks", "Size", ""] {
                             ui.strong(if h.is_empty() { String::new() } else { t.s(h) });
@@ -196,7 +214,7 @@ impl PodManager {
                                 ui.end_row();
                                 continue;
                             }
-                            ui.label((i + 1).to_string());
+                            let start = ui.label((i + 1).to_string()).rect;
                             ui.label(&pod.name);
                             ui.label(pod.game.as_deref().unwrap_or("?"));
                             ui.label(t.s(&pod.source));
@@ -204,13 +222,14 @@ impl PodManager {
                             ui.label(pod.entries.to_string());
                             ui.label(pod.tracks.to_string());
                             ui.label(pod.trucks.to_string());
-                            ui.label(megabytes(pod.size));
+                            let end = ui.label(megabytes(pod.size)).rect;
+                            places.push(start.union(end).expand(2.0));
                             ui.horizontal(|ui| {
                                 if ui.add_enabled(i > 0, egui::Button::new(t.s("Up"))).on_hover_text(t.s("Mount earlier")).clicked() {
-                                    action = Some((i, -1));
+                                    action = Some((i, i - 1));
                                 }
                                 if ui.add_enabled(i + 1 < n, egui::Button::new(t.s("Down"))).on_hover_text(t.s("Mount later")).clicked() {
-                                    action = Some((i, 1));
+                                    action = Some((i, i + 2));
                                 }
                                 if pod.removable {
                                     let hint = if pod.install {
@@ -228,6 +247,9 @@ impl PodManager {
                             ui.end_row();
                         }
                     });
+                    if let Some(moved) = drag_rows(ui, &places, &mut self.dragged) {
+                        action = Some(moved);
+                    }
                 });
                 ui.separator();
                 ui.horizontal(|ui| {
@@ -247,9 +269,8 @@ impl PodManager {
                     });
                 });
             });
-        if let Some((i, by)) = action {
-            let mut keys: Vec<String> = self.rows.iter().filter(|r| !r.missing).map(|r| r.key.clone()).collect();
-            keys.swap(i, (i as i32 + by) as usize);
+        let keys: Vec<String> = self.rows.iter().filter(|r| !r.missing).map(|r| r.key.clone()).collect();
+        if let Some(keys) = action.and_then(|(from, gap)| moved_keys(&keys, from, gap)) {
             let mut mounts = self.mounts.clone();
             mounts.set_order(keys);
             self.status.clear();
@@ -270,9 +291,57 @@ impl PodManager {
     }
 }
 
+/// The rows of the list, at `places`, dragged up and down: a line shows where the one held goes, and the list scrolls
+/// when it is held at an end. Its row and the space it was put down in, once let go.
+fn drag_rows(ui: &mut egui::Ui, places: &[egui::Rect], dragged: &mut Option<usize>) -> Option<(usize, usize)> {
+    let mut done = None;
+    for (i, place) in places.iter().enumerate() {
+        let row = ui.interact(*place, ui.scope_id().with(("pod-row", i)), egui::Sense::drag()).on_hover_cursor(egui::CursorIcon::Grab);
+        if row.drag_started() {
+            *dragged = Some(i);
+        }
+    }
+    let from = dragged.filter(|&i| i < places.len())?;
+    let Some(at) = ui.ctx().pointer_interact_pos() else {
+        *dragged = None;
+        return None;
+    };
+    let gap = places.iter().filter(|p| p.center().y < at.y).count();
+    if ui.input(|i| i.pointer.any_released()) {
+        *dragged = None;
+        done = Some((from, gap));
+    } else if !ui.input(|i| i.pointer.any_down()) {
+        *dragged = None;
+    } else {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
+        let accent = ui.visuals().selection.bg_fill;
+        ui.painter().rect_filled(places[from], 2.0, accent.gamma_multiply(0.35));
+        if gap != from && gap != from + 1 {
+            let y = if gap == places.len() { places[gap - 1].bottom() } else { places[gap].top() };
+            ui.painter().hline(places[from].x_range(), y, egui::Stroke::new(2.0, ui.visuals().warn_fg_color));
+        }
+        let view = ui.clip_rect();
+        let pull = (view.top() + 24.0 - at.y).max(0.0) - (at.y - view.bottom() + 24.0).max(0.0);
+        if pull != 0.0 {
+            ui.scroll_with_delta(egui::vec2(0.0, pull.clamp(-24.0, 24.0) * 0.4));
+            ui.ctx().request_repaint();
+        }
+    }
+    done
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_dragged_archive_goes_to_the_space_it_is_dropped_in() {
+        let keys: Vec<String> = ["a", "b", "c", "d"].map(String::from).to_vec();
+        assert_eq!(moved_keys(&keys, 3, 0).unwrap(), ["d", "a", "b", "c"]);
+        assert_eq!(moved_keys(&keys, 0, 4).unwrap(), ["b", "c", "d", "a"]);
+        assert_eq!(moved_keys(&keys, 1, 3).unwrap(), ["a", "c", "b", "d"]);
+        assert!(moved_keys(&keys, 1, 1).is_none() && moved_keys(&keys, 1, 2).is_none());
+    }
     use crate::panels::{FileFilter, GameFolder, InstallCheck};
     use omc_rules::graphics::Hardware;
     use omc_rules::settings::Settings;
@@ -281,8 +350,8 @@ mod tests {
     struct Host;
 
     impl PanelHost for Host {
-        fn exe_version(&self) -> Option<String> {
-            None
+        fn features(&self) -> omc_rules::mounts::GameFeatures {
+            Default::default()
         }
         fn loc_files(&self) -> Vec<String> {
             Vec::new()

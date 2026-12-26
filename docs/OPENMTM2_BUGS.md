@@ -279,8 +279,9 @@ keeps the art's places wherever the art has the control.
   `ui_art::evo_track_picture`, `Art::evo_track_picture`; test `evo_track_picture.rs`).
 - **Races: Computer Opponents centred over the picture.** OpenMTM2: `screens.css` (`.stage-panel-opponents`). OMC:
   the modern stage centres the button on the picture's middle (`races.rs` `opp_r`).
-- **Races: a "SELECT TRACK" heading** over "Selected: <track>", in the gold capitals of Driver Check-in's "SELECT
-  TRUCK" (`races.rs` frame labels).
+- **Races: a "SELECT TRACK" heading** over "Selected: <track>". Gone since both games' Races screens were redone
+  alike (2026-12-26: tabs by game, the large picture, the details dialog, one row of controls); the Type button and
+  Computer Opponents' place above are the same in both now.
 - **Garage: one box per game, each setting in its own box.** OpenMTM2: `src/ui/screens/garage.js` (the rings at the
   art's places, the names centred in 80 px boxes, which on the plain stage look scattered, "TIRE CUT" and "SHALLOW"
   under Options; an Evolution or CPR vehicle's settings in a second panel beside them). OMC, modern stage
@@ -310,12 +311,11 @@ keeps the art's places wherever the art has the control.
   TCP/IP. OpenMTM2: `src/ui/screens/net-connect.js` (`.net-columns`, unboxed).
 - **Multiplayer: the same gap above the bottom buttons as Races.** The connect page and Online rooms end at y 376
   (`net_connect.rs` `MODERN_REGION`), the in-room page's message row too (`multiplayer.rs` `MODERN`).
-- **About: the build on one line with the version; the installed version on up to two lines; the versions said
-  once.** OpenMTM2: `src/ui/screens/about.js` (`aboutText`: the product and version, then the installed version, in
+- **About: the build on one line with the version; the versions said once.** (Since 2026-12-26 neither game shows an
+  installed version.) OpenMTM2: `src/ui/screens/about.js` (`aboutText`: the product and version, then the installed version, in
   the info box and again at the top of the text box). OMC: "OpenMetalCrush  Version 0.7.5, build b10+16" on one line
   (`product::BUILD`, which build.rs reads from the newest `v<version>_b<n>` tag, with the commits since it; "dev"
-  outside git), the installed version under its caption on up to two lines, the text box starting with the
-  product's sentence. `omc_rules::about::about_text` (the untranslated port, used by its test only) is unchanged.
+  outside git), the text box starting with the product's sentence.
   OpenMTM2's build number: its own (`src/app/version.js`).
 - **Spanish** for each new label (`es.json`: "Windowed", "Pod", "Hidden room", "Version <<1>>, build <<2>>",
   "Hood", "POD Manager", "Select Track", "<<1>> setup"; "Fullscreen", "Type" and "All" were there).

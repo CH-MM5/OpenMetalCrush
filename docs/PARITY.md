@@ -321,11 +321,11 @@ Save as `pod.ini`, Save and launch, Save and exit, Fonts & Settings.
   POD.INI does (an archive the POD manager had unmounted comes back, and the confirmation names it); the menus read
   the new catalogue. Don't save drops the changes; Cancel stays. Use This List fills Mounted PODs and is saved the
   same way.
-- The archives OMC needs (`mounts::REQUIRED_PODS` and the trial's names) cannot be removed, and a list without them
-  is not saved.
+- The archives OMC needs (told by the files they hold, `mounts::REQUIRED_ROLES`) cannot be removed, and a list without
+  them is not saved.
 - Tracks and conflicts follow OMC's track rules (Community Patch 4 2.0.52.4's, as `omc-assets` catalog lists tracks):
-  every `.SIT`, `.SI2` and `.SI3` is a track of its own, known by its file name with the extension. MONSTER.EXE's
-  version is shown for information only; there is no 2,048-track warning.
+  every `.SIT`, `.SI2` and `.SI3` is a track of its own, known by its file name with the extension. There is no
+  2,048-track warning, and MONSTER.EXE is not read.
 - Preferences and saved lists are `kpodman-lite.json` in the settings folder; on the first run KPodman's own
   `preferences.json` is imported when there is one.
 - `POD.INI` reading (`omc-assets` `pod_ini`, `install::find_listed`): a file written one path a line keeps a path

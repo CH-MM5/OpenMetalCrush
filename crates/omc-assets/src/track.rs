@@ -86,6 +86,8 @@ pub struct BuildOptions {
     /// Options' "Original backdrops" (`originalBackdrops`): the game's own backdrop over Community Patch 3's HD one,
     /// where an archive still has it (track-build.js `originalBackdrop`).
     pub original_backdrops: bool,
+    /// Which parts of the track's own ambience are used (`txvAmbience`; Options, Advanced, OMTM2).
+    pub txv_ambience: omc_rules::ambience::AmbienceParts,
 }
 
 impl Default for BuildOptions {
@@ -104,6 +106,7 @@ impl Default for BuildOptions {
             waterfalls: true,
             veg_grass: true,
             original_backdrops: false,
+            txv_ambience: Default::default(),
         }
     }
 }
@@ -557,7 +560,8 @@ pub fn build_track(vfs: &PodSet, sit_path: &str, opts: &BuildOptions) -> Result<
             return crate::evo_track::build_evo_track(&vfs, sit_path, b, opts, lite.as_ref(), clock);
         }
     }
-    let level = load_level(&vfs, sit_path, sit_bytes)?;
+    let mut level = load_level(&vfs, sit_path, sit_bytes)?;
+    level.ambience = omc_rules::ambience::chosen_ambience(level.ambience.take(), opts.txv_ambience);
     clock.lap("level");
     build_mtm_track(&vfs, level, opts, clock)
 }
@@ -1664,7 +1668,10 @@ pub fn checkpoint_input(b: &SitBox) -> CheckpointBoxInput {
 /// In Clear weather a track's own sky (its .TXV's gradient and picture, `ambient_sky`) takes the level's place.
 /// PHASE 5: Community Patch 3's HD weather art; MTM1's flat sky (Options' "MTM1 sky", off by default).
 fn load_sky(vfs: &PodSet, level: &Level, weather: i32, textures: &mut Vec<Texture>) -> Option<Sky> {
-    let own = level.ambience.as_ref().filter(|a| weather == 0 && a.sky).map(|a| ambience_sky(vfs, a));
+    let own = level.ambience.as_ref().filter(|a| weather == 0 && a.sky).map(|a| {
+        let source = SkySource { stem: level_sky_stem(level), palette: level.palette.clone().unwrap_or_default(), ambience: None };
+        ambience_sky(vfs, a, &source, weather)
+    });
     let texture = match own {
         Some(t) => t,
         None => weather_sky(vfs, &SkySource { stem: level_sky_stem(level), palette: level.palette.clone()?, ambience: None }, weather)?,
@@ -1688,7 +1695,8 @@ pub fn weather_sky(vfs: &PodSet, source: &SkySource, weather: i32) -> Option<Tex
     // The track's own sky (game/ambience.js: its .TXV's gradient and picture), in Clear weather; the other weathers keep
     // theirs (`loadSky`).
     if let Some(a) = source.ambience.as_ref().filter(|a| weather == 0 && a.sky) {
-        return Some(ambience_sky(vfs, a));
+        let own = SkySource { ambience: None, ..source.clone() };
+        return Some(ambience_sky(vfs, a, &own, weather));
     }
     let stem = weather_sky_stem(weather).map(String::from).or(source.stem.clone())?;
     let palette = &source.palette;
@@ -1723,14 +1731,17 @@ pub fn weather_sky(vfs: &PodSet, source: &SkySource, weather: i32) -> Option<Tex
     Some(Texture { name: stem, width: image.width as u32, height: image.height as u32, rgba: image.rgba, source: ArtSource::Raw, has_alpha: false })
 }
 
-/// A track's own sky texture (`loadSky`): `ambient_sky` with its picture, the HD art `skyImage` names (its file name
-/// without the folder), when an archive has it.
-fn ambience_sky(vfs: &PodSet, ambience: &omc_rules::ambience::Ambience) -> Texture {
+/// A track's own sky texture (`loadSky`): `ambient_sky` with its picture, the PNG or TGA `skyImage` names (its file name
+/// without the folder), when an archive has it: any size, a panorama being no square, which HD art must be. A picture
+/// without sky colours lies over the level's own sky (`level`).
+fn ambience_sky(vfs: &PodSet, ambience: &omc_rules::ambience::Ambience, level: &SkySource, weather: i32) -> Texture {
     let name = ambience.sky_image.as_deref().map(|n| n.rsplit(['\\', '/']).next().unwrap_or(n));
-    let image = name.and_then(|n| load_art_texture(vfs, n, None, ArtOptions { hd_only: true, ..Default::default() }));
-    let picture = image.as_ref().map(|t| omc_rules::ambience::SkyImage { width: t.width as usize, height: t.height as usize, rgba: &t.rgba });
-    let side = omc_rules::ambience::SKY_SIDE as u32;
-    Texture { name: "AMBIENCE".into(), width: side, height: side, rgba: omc_rules::ambience::ambient_sky(ambience, picture), source: ArtSource::Generated, has_alpha: false }
+    let image = name.and_then(|n| crate::art::load_plain_image(vfs, n.rsplit_once('.').map_or(n, |(stem, _)| stem)));
+    let picture = image.as_ref().map(|t| omc_rules::ambience::SkyImage { width: t.width, height: t.height, rgba: &t.rgba });
+    let under = if ambience.sky_top.is_none() && ambience.sky_bottom.is_none() { weather_sky(vfs, level, weather) } else { None };
+    let base = under.as_ref().map(|t| omc_rules::ambience::SkyImage { width: t.width as usize, height: t.height as usize, rgba: &t.rgba });
+    let sky = omc_rules::ambience::ambient_sky(ambience, picture, base);
+    Texture { name: omc_rules::ambience::SKY_NAME.into(), width: sky.width as u32, height: sky.height as u32, rgba: sky.rgba, source: ArtSource::Generated, has_alpha: false }
 }
 
 fn grey(px: &mut [u8], stride: usize) {

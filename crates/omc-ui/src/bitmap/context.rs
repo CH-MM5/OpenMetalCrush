@@ -273,8 +273,8 @@ pub struct MenuContext<'a> {
     pub build: &'a str,
     /// The window fills the screen (the window button shows "restore").
     pub fullscreen: bool,
-    /// The installed game's build, when the exe could be read.
-    pub exe_version: Option<&'a str>,
+    /// What the mounted archives let the game offer.
+    pub features: omc_rules::mounts::GameFeatures,
     /// The truck preview a screen wants drawn this frame.
     pub preview: Option<PreviewRequest>,
     /// A second one beside it (the Winner's Circle's second place, a "still").

@@ -355,6 +355,15 @@ pub struct Sky {
     /// MTM1's own sky or a Terminal Velocity, Fury3 or Hellbender level's (track-scene.js `createFlatSky`): a flat
     /// ceiling with the art fixed to the world, fading into its horizon colour; `None` for the dome.
     pub flat: Option<FlatSky>,
+    /// The track's own sky (omc-rules `ambience::ambient_sky`), which the realistic sky takes too: whether it has
+    /// colours of its own, or its picture alone (the art's alpha says where that is). `None` for any other sky.
+    pub track: Option<TrackArt>,
+}
+
+/// What a track's own sky brings (`Sky::track`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TrackArt {
+    pub colours: bool,
 }
 
 /// A flat sky (track-scene.js `createFlatSky`): the horizon colour it fades into with distance, and the height it is

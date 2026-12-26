@@ -106,7 +106,7 @@ pub fn build_with(
     // What the track is built with for the port's scenery (race.js `trackVisuals`).
     let visuals = omc_rules::visuals::track_visuals(settings, weather, track.weather_mask);
     let detail_level = extension.and_then(|e| e.detail_level).unwrap_or(settings.detail_level);
-    let opts = BuildOptions { truck_files, weather, race_type: req.mode.clone(), detail_level: detail_level as f64, tile_overlap, visuals, hd_texture_limit: settings.texture_size as usize, smooth_tiles: settings.look.as_str() != "classic", waterfalls: settings.cp4_waterfalls, veg_grass: omc_rules::options_lists::grass_level(settings) > 0, original_backdrops: settings.original_backdrops, ..Default::default() };
+    let opts = BuildOptions { truck_files, weather, race_type: req.mode.clone(), detail_level: detail_level as f64, tile_overlap, visuals, hd_texture_limit: settings.texture_size as usize, smooth_tiles: settings.look.as_str() != "classic", waterfalls: settings.cp4_waterfalls, veg_grass: omc_rules::options_lists::grass_level(settings) > 0, original_backdrops: settings.original_backdrops, txv_ambience: omc_rules::settings::txv_ambience_of(settings), ..Default::default() };
     let mut build = build_track(&home, &sit, &opts).map_err(|e| format!("{sit}: {e}"))?;
     // Community Patch 4's 3D cockpits (worker/cockpit3d.js), where the install has them and the Options want them.
     if settings.cockpit3d {

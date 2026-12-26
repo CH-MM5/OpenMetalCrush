@@ -455,8 +455,7 @@ impl Game {
             eprintln!("{p}");
         }
         self.fonts = load_fonts(&vfs);
-        // What Options and the skin "auto" read of the install: the game the menus just mounted, the default folder
-        // too (OpenMTM2's `context.exeVersion`).
+        // What the menus and Options go by: what the archives just mounted hold (OpenMTM2's `context.features`).
         let info = crate::panels::InstallInfo::of_install(Some(&install_folder(&panels.settings)), &vfs);
         if let Some(ui) = self.panels.as_mut().and_then(|p| p.ui.as_mut()) {
             ui.info = info;
@@ -556,7 +555,7 @@ impl Game {
         self.catalog.keep_mtm1_apart(panels.settings.mtm1_trucks_apart);
         let data = self.data.as_mut().expect("the player's data");
         data.settings = std::mem::take(&mut panels.settings);
-        let exe = panels.ui.as_ref().and_then(|u| u.info.exe_version.clone());
+        let features = panels.ui.as_ref().map(|u| u.info.features).unwrap_or_default();
         let today = crate::storage::iso_now()[..10].to_string();
         let mut rng = self.rng;
         let mut random = move || xorshift(&mut rng);
@@ -571,7 +570,7 @@ impl Game {
             product: (crate::product::NAME, crate::product::VERSION),
             build: crate::product::BUILD,
             fullscreen: self.window.as_ref().is_some_and(|w| w.fullscreen().is_some()),
-            exe_version: exe.as_deref(),
+            features,
             preview: None,
             preview_second: None,
             actions: Vec::new(),
@@ -733,9 +732,9 @@ impl Game {
             ui.finish();
         } else {
             let skin = {
-                let s = self.panels.as_ref().map(|p| p.settings.skin.as_str()).unwrap_or("auto");
-                let exe = self.panels.as_ref().and_then(|p| p.ui.as_ref()).and_then(|u| u.info.exe_version.clone());
-                if omc_rules::about::resolve_skin(s, exe.as_deref()) == "classic" {
+                let panels = self.panels.as_ref();
+                let features = panels.and_then(|p| p.ui.as_ref()).map(|u| u.info.features).unwrap_or_default();
+                if features.classic_menus(panels.map(|p| p.settings.skin).unwrap_or_default()) {
                     Skin::Classic
                 } else {
                     Skin::Modern

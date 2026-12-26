@@ -410,6 +410,7 @@ mod tests {
             level: String::new(),
             hidden: false,
             format_version: None,
+            txv: Vec::new(),
         }
     }
 

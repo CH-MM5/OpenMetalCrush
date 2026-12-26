@@ -58,7 +58,7 @@ pub fn build(vfs: &PodSet, settings: &Settings, track: &omc_rules::catalog::Cata
         evo_life: settings.evo_life,
         droplets: settings.cp4_waterfall_droplets,
         race_line: settings.race_line,
-        original_backdrops: settings.original_backdrops,
+        original_backdrops: settings.original_backdrops, txv_ambience: omc_rules::settings::txv_ambience_of(settings),
         system_font: settings.system_font,
         pbr: settings.pbr_materials.then(|| {
             let install = crate::game_folder::game_folder(&settings.mounts);
