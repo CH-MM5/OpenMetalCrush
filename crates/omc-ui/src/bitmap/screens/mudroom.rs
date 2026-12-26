@@ -47,6 +47,16 @@ const SHARE_RECT: Rect = [508.0, 342.0, 115.0, 40.0];
 /// Small upper-right action key (far from Share/GO): Cancel Event for the presenter's own poster, or Discard
 /// Poster for a server event.
 const EVENT_ACTION_RECT: Rect = [520.0, 68.0, 112.0, 26.0];
+/// The photo chooser's side panel beside the big poster (above the lower-right Continue key).
+const PICKER_X: f32 = 506.0;
+const PICKER_TOP: f32 = 80.0;
+const PICKER_W: f32 = 130.0;
+const PICKER_GRID_X: f32 = 510.0;
+const PICKER_GRID_W: f32 = 122.0;
+const PICKER_GRID_Y: f32 = 108.0;
+const PICKER_COLS: usize = 2;
+const PICKER_GAP: f32 = 4.0;
+const PHOTO_ZOOM_MAX: f32 = 4.0;
 
 #[derive(Debug, Clone, PartialEq)]
 enum View {
@@ -69,11 +79,13 @@ pub struct Mudroom {
     wall_scroll: f32,
     toast: Option<(String, f64)>,
     confirm: Option<EventAction>,
+    /// Photo-chooser zoom (1.0 = fitted cover; wheel up on the poster photo or picker raises it to 4x).
+    photo_zoom: f32,
 }
 
 impl Default for Mudroom {
     fn default() -> Mudroom {
-        Mudroom { view: View::Wall, wall_scroll: 0.0, toast: None, confirm: None }
+        Mudroom { view: View::Wall, wall_scroll: 0.0, toast: None, confirm: None, photo_zoom: 1.0 }
     }
 }
 
@@ -154,6 +166,7 @@ impl Mudroom {
 
     fn set_view(&mut self, ctx: &mut MenuContext, view: View) {
         ctx.data.mudroom.photo_editing = false;
+        self.photo_zoom = 1.0;
         // Leaving the editor with a recorded time saves the event (and any edits) before switching away.
         if self.view == View::Make && ctx.data.mudroom.draft.has_time() {
             let name = player_name(ctx);
@@ -223,6 +236,7 @@ impl Mudroom {
             ctx.data.mudroom.save_draft(&name, now_unix_ms());
         }
         ctx.data.mudroom.photo_editing = false;
+        self.photo_zoom = 1.0;
         ctx.data.dirty.mudroom = true;
     }
 
@@ -390,7 +404,7 @@ fn draw_landscape(ui: &mut Ui, r: Rect, condition: &str, seed: usize) {
     }
 }
 
-fn draw_photo(ui: &mut Ui, ctx: &mut MenuContext, r: Rect, shot: &MudroomShot, rules: &MudroomRules, smooth: bool) {
+fn draw_photo(ui: &mut Ui, ctx: &mut MenuContext, r: Rect, shot: &MudroomShot, rules: &MudroomRules, smooth: bool, zoom: f32) {
     let old_clip = ui.clip_push(r);
     let stem = {
         let file = rules.resolved_track_file();
@@ -403,12 +417,9 @@ fn draw_photo(ui: &mut Ui, ctx: &mut MenuContext, r: Rect, shot: &MudroomShot, r
     let mut real = false;
     if let Some(img) = img {
         real = true;
-        // Cover: centre-crop the picture to the frame's aspect.
+        // Cover: centre-crop the picture to the frame's aspect (and zoom into the centre while choosing a photo).
         let target = r[2] / r[3].max(1.0);
-        let src_aspect = img.width as f32 / img.height.max(1) as f32;
-        let (sw, sh) = if src_aspect > target { (img.height as f32 * target, img.height as f32) } else { (img.width as f32, img.width as f32 / target) };
-        let sx = (img.width as f32 - sw) / 2.0;
-        let sy = (img.height as f32 - sh) / 2.0;
+        let (sx, sy, sw, sh) = cover_source(img.width as f32, img.height.max(1) as f32, target, zoom);
         ui.image(&img, [sx, sy, sw, sh], r, smooth);
     } else {
         draw_landscape(ui, r, &shot.condition, (rules.track.len() + shot.cam as usize) % 7);
@@ -496,15 +507,40 @@ fn draw_helmet(ui: &mut Ui, r: Rect, name: &str, shot: Option<&MudroomShot>, dar
     ui.fill([cx - rad * 0.10, cy - rad * 0.95, rad * 0.20, rad * 0.70], [250, 250, 250, 220]);
 }
 
-fn draw_image_cover(ui: &mut Ui, img: &crate::bitmap::draw::Image, r: Rect, smooth: bool) {
+/// The source rectangle that covers a box of `target` aspect at `zoom` (1 = fitted cover, >1 = centre zoom).
+fn cover_source(img_w: f32, img_h: f32, target: f32, zoom: f32) -> (f32, f32, f32, f32) {
+    let src_aspect = img_w / img_h.max(1.0);
+    let (sw, sh) = if src_aspect > target { (img_h * target, img_h) } else { (img_w, img_w / target) };
+    let zoom = zoom.max(1.0);
+    let (sw, sh) = (sw / zoom, sh / zoom);
+    ((img_w - sw) / 2.0, (img_h - sh) / 2.0, sw, sh)
+}
+
+fn draw_image_cover(ui: &mut Ui, img: &crate::bitmap::draw::Image, r: Rect, smooth: bool, zoom: f32) {
     let old = ui.clip_push(r);
     let target = r[2] / r[3].max(1.0);
-    let src_aspect = img.width as f32 / img.height.max(1) as f32;
-    let (sw, sh) = if src_aspect > target { (img.height as f32 * target, img.height as f32) } else { (img.width as f32, img.width as f32 / target) };
-    let sx = (img.width as f32 - sw) / 2.0;
-    let sy = (img.height as f32 - sh) / 2.0;
+    let (sx, sy, sw, sh) = cover_source(img.width as f32, img.height.max(1) as f32, target, zoom);
     ui.image(img, [sx, sy, sw, sh], r, smooth);
     ui.clip_pop(old);
+}
+
+/// The photo chooser's tile size and panel height for `n` choices (two columns, all fitting above Continue).
+fn picker_metrics(n: usize) -> (f32, f32, f32) {
+    let rows = ((n + PICKER_COLS - 1) / PICKER_COLS).max(1);
+    let avail_h = (402.0 - 8.0 - PICKER_GRID_Y).max(24.0);
+    let max_w = (PICKER_GRID_W - PICKER_GAP * (PICKER_COLS as f32 - 1.0)) / PICKER_COLS as f32;
+    let max_h = (avail_h - PICKER_GAP * (rows as f32 - 1.0)) / rows as f32;
+    let tw = max_w.min(max_h * 4.0 / 3.0);
+    let th = tw * 0.75;
+    let grid_h = rows as f32 * th + (rows as f32 - 1.0) * PICKER_GAP;
+    (tw, th, PICKER_GRID_Y + grid_h + 8.0 - PICKER_TOP)
+}
+
+/// The big poster's hero photo rectangle on the stage (where wheel scrolling zooms the chosen photo).
+fn big_hero_rect() -> Rect {
+    let lx = |v: f32| BIG_X + v * BIG_SCALE;
+    let ly = |v: f32| BIG_Y + v * BIG_SCALE;
+    [lx(12.0), ly(22.0), 203.0 * BIG_SCALE, 102.0 * BIG_SCALE]
 }
 
 /// The draft/event title as typed: upper-case and at most 24 characters (the server and poster rule).
@@ -573,7 +609,7 @@ impl Sheet {
 }
 
 /// Draws a flyer sheet at `(ox, oy)` scaled by `scale`; `compact` omits lineup times/wheels for the wall summary.
-fn draw_sheet(ui: &mut Ui, ctx: &mut MenuContext, s: &Sheet, ox: f32, oy: f32, scale: f32, _compact: bool, placeholder_title: bool) -> Rect {
+fn draw_sheet(ui: &mut Ui, ctx: &mut MenuContext, s: &Sheet, ox: f32, oy: f32, scale: f32, _compact: bool, placeholder_title: bool, photo_zoom: f32) -> Rect {
     let rect = [ox, oy, SHEET_W * scale, SHEET_H * scale];
     let lx = |v: f32| ox + v * scale;
     let ly = |v: f32| oy + v * scale;
@@ -593,9 +629,9 @@ fn draw_sheet(ui: &mut Ui, ctx: &mut MenuContext, s: &Sheet, ox: f32, oy: f32, s
     if s.has_photo {
         let replay_photo = s.photo_image.as_deref().and_then(|data| ctx.art.decode_photo(data));
         if let Some(img) = replay_photo.as_ref() {
-            draw_image_cover(ui, img, hero, scale > 1.1);
+            draw_image_cover(ui, img, hero, scale > 1.1, photo_zoom);
         } else {
-            draw_photo(ui, ctx, hero, &s.photo, &s.rules, scale > 1.1);
+            draw_photo(ui, ctx, hero, &s.photo, &s.rules, scale > 1.1, photo_zoom);
         }
         draw_ghost_badge(ui, ctx, [lx(12.0), ly(22.0), 50.0 * scale, 45.0 * scale]);
         draw_badge_tag(ui, ctx, [lx(139.0), ly(21.0), 76.0 * scale, 22.0 * scale], s.full());
@@ -682,7 +718,7 @@ fn draw_sheet(ui: &mut Ui, ctx: &mut MenuContext, s: &Sheet, ox: f32, oy: f32, s
         let racer = s.racers.get(1 + i);
         if let Some(r) = racer {
             match r.shot_image.as_deref().and_then(|data| ctx.art.decode_photo(data)) {
-                Some(img) => draw_image_cover(ui, &img, image, scale > 1.1),
+                Some(img) => draw_image_cover(ui, &img, image, scale > 1.1, 1.0),
                 None => draw_helmet(ui, image, &r.name, r.shot.as_ref(), false),
             }
             ui.fill(footer, [246, 237, 216, 255]);
@@ -870,7 +906,7 @@ impl Mudroom {
             let hit = [clipped_x, WALL_TOP, clipped_w, WALL_SHEET_H];
             let hovered = ui.hovered_rect(hit);
             let sheet = Sheet::from_event(ev);
-            draw_sheet(ui, ctx, &sheet, x, WALL_TOP, WALL_SCALE, true, false);
+            draw_sheet(ui, ctx, &sheet, x, WALL_TOP, WALL_SCALE, true, false, 1.0);
             if hovered {
                 ui.frame_rect([x + 1.0, WALL_TOP + 1.0, WALL_SHEET_W - 2.0, WALL_SHEET_H - 2.0], [255, 222, 96, 200]);
             }
@@ -950,26 +986,26 @@ impl Mudroom {
             MudroomOpen::Wall => None,
         };
         let n = choices.len();
-        let cols = 2usize;
-        let rows = ((n + cols - 1) / cols).max(1);
-        let gap = 4.0;
-        let (panel_x, panel_w) = (506.0, 130.0);
-        let (px, pw) = (510.0, 122.0);
+        let cols = PICKER_COLS;
+        let gap = PICKER_GAP;
+        let (panel_x, panel_w) = (PICKER_X, PICKER_W);
+        let (px, pw) = (PICKER_GRID_X, PICKER_GRID_W);
         // The side panel sits above the lower-right Continue key (top 410); keep its bottom at 402.
-        let panel_top = 80.0;
-        let grid_y: f32 = 108.0;
-        let avail_h = (402.0 - 8.0 - grid_y).max(24.0);
-        let max_w = (pw - gap * (cols as f32 - 1.0)) / cols as f32;
-        let max_h = (avail_h - gap * (rows as f32 - 1.0)) / rows as f32;
-        let tw = max_w.min(max_h * 4.0 / 3.0);
-        let th = tw * 0.75;
-        let grid_h = rows as f32 * th + (rows as f32 - 1.0) * gap;
-        ui.round_box([panel_x, panel_top, panel_w, grid_y + grid_h + 8.0 - panel_top], 6.0, 1.0, [18, 16, 14, 242], [10, 9, 8, 248], GOLD, None);
+        let panel_top = PICKER_TOP;
+        let grid_y = PICKER_GRID_Y;
+        let (tw, th, panel_h) = picker_metrics(n);
+        ui.round_box([panel_x, panel_top, panel_w, panel_h], 6.0, 1.0, [18, 16, 14, 242], [10, 9, 8, 248], GOLD, None);
         let header = [px, panel_top + 5.0, pw, 18.0];
         ui.round_box(header, 3.0, 0.0, GOLD, [232, 172, 5, 255], GOLD, None);
         let hf = FontKind::ArialPx(10, true);
         let hlh = ui.line_height(hf);
         text_center(ui, hf, header[0] + header[2] / 2.0, (header[1] + (header[3] - hlh) / 2.0).round(), "PHOTO", INK);
+        if self.photo_zoom > 1.001 {
+            let z = format!("{:.1}×", self.photo_zoom);
+            let zf = FontKind::ArialPx(8, true);
+            let zw = ui.text_width(zf, &z);
+            ui.text_clipped(zf, header[0] + header[2] - zw - 3.0, header[1] + 6.0, &z, INK, Some(header));
+        }
         let mut picked: Option<MudroomPhotoChoice> = None;
         if n == 0 {
             text_center(ui, FontKind::ArialPx(8, true), px + pw / 2.0, grid_y + 16.0, "NO PHOTO", [190, 186, 176, 255]);
@@ -983,7 +1019,7 @@ impl Mudroom {
             let ry = grid_y + row as f32 * (th + gap);
             let rect = [rx, ry, tw, th];
             if let Some(img) = ctx.art.decode_photo(&c.image) {
-                draw_image_cover(ui, &img, rect, true);
+                draw_image_cover(ui, &img, rect, true, self.photo_zoom);
             } else {
                 ui.fill(rect, [30, 30, 34, 255]);
             }
@@ -1010,6 +1046,21 @@ impl Mudroom {
         }
     }
 
+    /// Scroll up on the big poster's photo or in the photo chooser to zoom in, down to zoom back out (1x to 4x).
+    fn zoom_photo_wheel(&mut self, ui: &Ui, choices: usize) {
+        let (_, _, panel_h) = picker_metrics(choices);
+        let picker = [PICKER_X, PICKER_TOP, PICKER_W, panel_h];
+        let hero = big_hero_rect();
+        let mut wheel = ui.wheel_over(hero);
+        if wheel == 0.0 {
+            wheel = ui.wheel_over(picker);
+        }
+        if wheel != 0.0 {
+            let step = (-wheel).clamp(-6.0, 6.0);
+            self.photo_zoom = (self.photo_zoom * 1.18_f32.powf(step)).clamp(1.0, PHOTO_ZOOM_MAX);
+        }
+    }
+
     fn detail(&mut self, ui: &mut Ui, ctx: &mut MenuContext, id: &str) -> Nav {
         let out = frame(ui, ctx, &FrameSpec { title: "Mudroom Events", backdrop: Some("MUDROOM"), bar: Bar::None, current: None, ..Default::default() });
         if let Some(a) = out.action {
@@ -1033,7 +1084,7 @@ impl Mudroom {
         // Opening an event's page counts as viewing it, so the private server keeps returning it to this client.
         ctx.data.mudroom.remember_event(&ev.id, &ev.slug);
         let sheet = Sheet::from_event(&ev);
-        draw_sheet(ui, ctx, &sheet, BIG_X, BIG_Y, BIG_SCALE, false, false);
+        draw_sheet(ui, ctx, &sheet, BIG_X, BIG_Y, BIG_SCALE, false, false, self.photo_zoom);
         if ctx.data.mudroom.photo_editing && !ctx.data.mudroom.photo_choices.is_empty() {
             self.photo_picker(ui, ctx);
             self.continue_button(ui, ctx);
@@ -1290,7 +1341,7 @@ impl Mudroom {
             cancelled: false,
             racers,
         };
-        draw_sheet(ui, ctx, &preview, BIG_X, BIG_Y, BIG_SCALE, false, true);
+        draw_sheet(ui, ctx, &preview, BIG_X, BIG_Y, BIG_SCALE, false, true, self.photo_zoom);
         if ctx.data.mudroom.photo_editing && !ctx.data.mudroom.photo_choices.is_empty() {
             self.photo_picker(ui, ctx);
             self.continue_button(ui, ctx);
@@ -1419,7 +1470,7 @@ impl Mudroom {
             return Nav::Stay;
         };
         let sheet = Sheet::from_event(&ev);
-        draw_sheet(ui, ctx, &sheet, BIG_X, BIG_Y, BIG_SCALE, false, false);
+        draw_sheet(ui, ctx, &sheet, BIG_X, BIG_Y, BIG_SCALE, false, false, self.photo_zoom);
         if ctx.data.mudroom.photo_editing && !ctx.data.mudroom.photo_choices.is_empty() {
             self.photo_picker(ui, ctx);
             self.continue_button(ui, ctx);
@@ -1542,6 +1593,14 @@ impl Screen for Mudroom {
         }
         let modal = self.confirm.is_some();
         ui.blocked = modal;
+        let picking = !matches!(self.view, View::Wall)
+            && ctx.data.mudroom.photo_editing
+            && !ctx.data.mudroom.photo_choices.is_empty();
+        if picking {
+            self.zoom_photo_wheel(ui, ctx.data.mudroom.photo_choices.len());
+        } else {
+            self.photo_zoom = 1.0;
+        }
         let nav = match self.view.clone() {
             View::Wall => self.wall(ui, ctx),
             View::Detail(id) => self.detail(ui, ctx, &id),
@@ -1762,6 +1821,60 @@ mod tests {
         assert!(h.texts.iter().any(|t| t == "Best Time"), "{:?}", h.texts);
         assert!(!h.texts.iter().any(|t| t == "Time to Beat"), "{:?}", h.texts);
         assert!(!h.texts.iter().any(|t| t == "Fastest, for now"), "{:?}", h.texts);
+    }
+
+    #[test]
+    fn cover_source_zooms_into_the_image_centre() {
+        let (sx, sy, sw, sh) = cover_source(480.0, 360.0, 4.0 / 3.0, 1.0);
+        assert!((sx - 0.0).abs() < 0.01 && (sy - 0.0).abs() < 0.01 && (sw - 480.0).abs() < 0.01 && (sh - 360.0).abs() < 0.01);
+        let (sx, sy, sw, sh) = cover_source(480.0, 360.0, 4.0 / 3.0, 2.0);
+        assert!((sx - 120.0).abs() < 0.01 && (sy - 90.0).abs() < 0.01 && (sw - 240.0).abs() < 0.01 && (sh - 180.0).abs() < 0.01);
+        // A square crop zoomed four times keeps its centre and never goes past 1x.
+        let (sx, sy, sw, _) = cover_source(480.0, 360.0, 1.0, 0.25);
+        assert!((sx - 60.0).abs() < 0.01 && (sy - 0.0).abs() < 0.01 && (sw - 360.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn scrolling_on_the_poster_or_picker_zooms_the_photo() {
+        let mut h = Harness::new();
+        let net = NetView::default();
+        let (mut s, _) = h.with(&net, |ctx| {
+            let mud = &mut ctx.data.mudroom;
+            mud.new_draft();
+            mud.draft.title = "ZOOM TIME".into();
+            mud.finish_draft_run(99_000, 0);
+            mud.photo_choices = (0..3)
+                .map(|c| MudroomPhotoChoice {
+                    camera: c,
+                    time_ms: 1_000 + u32::from(c) * 500,
+                    image: format!("data:image/png;base64,{}", ["AAAA", "BBBB", "CCCC"][c as usize]),
+                })
+                .collect();
+            mud.photo_editing = true;
+            Mudroom::new(ctx)
+        });
+        let _ = h.frame(&mut s, &net, None, "", vec![]);
+        // Wheel up over the big poster's photo zooms in; the picker zooms further.
+        let _ = h.frame_scroll(&mut s, &net, Some([325.0, 113.0]), -1.0, 0.0);
+        let hero_zoom = s.photo_zoom;
+        assert!(hero_zoom > 1.05, "wheel up over the poster photo zooms in: {hero_zoom}");
+        let _ = h.frame_scroll(&mut s, &net, Some([550.0, 130.0]), -1.0, 0.0);
+        assert!(s.photo_zoom > hero_zoom, "wheel up over the picker zooms in too: {}", s.photo_zoom);
+        // Wheel down zooms back out, clamped at 1x; scrolling elsewhere does nothing.
+        for _ in 0..40 {
+            let _ = h.frame_scroll(&mut s, &net, Some([550.0, 130.0]), 2.0, 0.0);
+        }
+        assert_eq!(s.photo_zoom, 1.0);
+        for _ in 0..40 {
+            let _ = h.frame_scroll(&mut s, &net, Some([325.0, 113.0]), -2.0, 0.0);
+        }
+        assert_eq!(s.photo_zoom, PHOTO_ZOOM_MAX);
+        let _ = h.frame_scroll(&mut s, &net, Some([50.0, 250.0]), -1.0, 0.0);
+        assert_eq!(s.photo_zoom, PHOTO_ZOOM_MAX, "scrolling outside the photo and picker leaves the zoom alone");
+        // Continue closes the chooser and resets the zoom for next time.
+        let _ = h.frame(&mut s, &net, Some([565.0, 430.0]), "", vec![]);
+        assert!(!h.data.mudroom.photo_editing);
+        assert_eq!(s.photo_zoom, 1.0);
     }
 
     #[test]

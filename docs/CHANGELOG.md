@@ -265,7 +265,9 @@
   FRONT` and `RACE CAM` (the `COCKPIT` and `BLIMP` views are gone; a locked competitor captures only the presenter's
   camera; `RACE CAM` crops 1.3x tighter around the centered truck so it fills the photo like the chase cameras). The presenter's camera at the middle moment is used automatically, and the big poster's photo chooser then
   lets the player click any pre-generated screenshot to update the poster instantly without replaying or re-rendering
-  the race (`USE THIS PHOTO` closes the chooser). The flyer's main picture and lineup cells draw the chosen replay
+  the race (`USE THIS PHOTO` closes the chooser). Scrolling up over the poster's photo or the picker zooms the photos
+  in (up to 4x, scrolling down zooms back out to 1x) so a shot can be inspected before choosing; the picker header
+  shows the zoom factor. The flyer's main picture and lineup cells draw the chosen replay
   photos; the game also renders the complete 456 x 620 poster PNG (with those photos) and uploads it as
   `posterImage`. The poster PNG keeps its sheet/tape margin transparent so the tape shows on the server's green
   wall or any page embedding it (the server's poster shadow follows the alpha shape). The server stores and serves those bytes blindly, with a static placeholder fallback, and never draws
