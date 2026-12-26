@@ -33,6 +33,10 @@ def mac_app():
         'CFBundleExecutable': name,
         'CFBundlePackageType': 'APPL',
         'CFBundleIdentifier': 'local.openmetalcrush.dev',
+        'CFBundleURLTypes': [{
+            'CFBundleURLName': 'OpenMetalCrush Mudroom event links',
+            'CFBundleURLSchemes': ['openmetalcrush'],
+        }],
         'NSHighResolutionCapable': True,
     }
     if icon.is_file():

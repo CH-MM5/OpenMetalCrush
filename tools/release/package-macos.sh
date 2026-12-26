@@ -79,6 +79,17 @@ $ICON_KEY
   <string>$BUNDLE_ID</string>
   <key>CFBundleInfoDictionaryVersion</key>
   <string>6.0</string>
+  <key>CFBundleURLTypes</key>
+  <array>
+    <dict>
+      <key>CFBundleURLName</key>
+      <string>OpenMetalCrush Mudroom event links</string>
+      <key>CFBundleURLSchemes</key>
+      <array>
+        <string>openmetalcrush</string>
+      </array>
+    </dict>
+  </array>
   <key>CFBundleName</key>
   <string>$NAME</string>
   <key>CFBundlePackageType</key>

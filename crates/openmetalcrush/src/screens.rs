@@ -349,6 +349,9 @@ pub struct Game {
     /// The message table the screen on show was made with (`Shell::strings_generation`).
     strings_seen: u64,
     first: Route,
+    /// A Mudroom event link (`--mudroom` or `openmetalcrush://...`): its server base and event slug/id, opened once
+    /// the wall arrives.
+    mudroom_target: Option<(String, String)>,
     last_frame: Option<Instant>,
     alerts: Vec<String>,
     /// The race side's hand-overs (`RaceSide`): a loaded race's state, the overlap, the last race's replay.
@@ -447,9 +450,12 @@ fn xorshift(s: &mut u64) -> f64 {
 
 /// The first screen (`main.js`): an invite link goes to its room, `--menu` picks one, then Options' "Skip start screen"
 /// opens Driver Check-in instead of the Start screen.
-fn opening_route(invite: Option<(String, String)>, menu: Option<&str>, skip_start_screen: bool) -> Route {
+fn opening_route(invite: Option<(String, String)>, menu: Option<&str>, skip_start_screen: bool, mudroom_open: bool) -> Route {
     if let Some(i) = invite {
         return Route::Rooms { invite: Some(i) };
+    }
+    if mudroom_open {
+        return Route::Mudroom;
     }
     if let Some(route) = menu.and_then(route_named) {
         return route;
@@ -465,8 +471,9 @@ impl Game {
     pub fn new(args: Args, launched: Instant) -> Game {
         // An invite link (`?room=CODE&server=address`, app/net.js `inviteLink`) goes straight to that room (main.js).
         let invite = args.invite.as_deref().and_then(crate::cli::invite_of);
+        let mudroom_target = args.mudroom.as_deref().and_then(crate::cli::mudroom_link_of);
         let panels = crate::panels::Shell::load();
-        let first = opening_route(invite, args.menu.as_deref(), panels.settings.skip_start_screen);
+        let first = opening_route(invite, args.menu.as_deref(), panels.settings.skip_start_screen, mudroom_target.is_some());
         let seed = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos() as u64).unwrap_or(1) | 1;
         let vr_available = args.vr_mock || omc_render::xr::probe_xr().is_available();
         Game {
@@ -501,6 +508,7 @@ impl Game {
             frames: 0,
             strings_seen: 0,
             first,
+            mudroom_target,
             last_frame: None,
             alerts: Vec::new(),
             side: RaceSide::default(),
@@ -568,6 +576,15 @@ impl Game {
             // truck for this run only, never saved (the profiles are not marked changed).
             if let (Some(t), Some(d)) = (std::env::var("OMC_SHOT_TRUCK").ok(), self.data.as_mut()) {
                 d.profiles.current_driver_mut().last_truck = Some(t);
+            }
+        }
+        if let Some((server, slug)) = self.mudroom_target.clone() {
+            if let Some(d) = self.data.as_mut() {
+                d.mudroom.server = server;
+                d.mudroom.refresh = true;
+                if let Some(id) = d.mudroom.events.iter().find(|e| e.slug == slug || e.id == slug).map(|e| e.id.clone()) {
+                    d.mudroom.open = omc_rules::mudroom::MudroomOpen::Detail { id };
+                }
             }
         }
         self.art = Some(ArtCache::new(vfs.clone()));
@@ -1129,6 +1146,8 @@ impl Game {
             Some(s) => std::iter::from_fn(|| s.try_recv()).collect(),
             None => return,
         };
+        let target = self.mudroom_target.clone();
+        let mut opened_target = false;
         let Some(data) = self.data.as_mut() else { return };
         for d in done {
             let mud = &mut data.mudroom;
@@ -1156,6 +1175,12 @@ impl Game {
                         let n = events.len();
                         mud.merge_wall(events);
                         mud.status = format!("MUDROOM SERVER · {} EVENTS", n);
+                        if let Some((_, slug)) = target.as_ref() {
+                            if let Some(id) = mud.events.iter().find(|e| e.slug == *slug || e.id == *slug).map(|e| e.id.clone()) {
+                                mud.open = omc_rules::mudroom::MudroomOpen::Detail { id };
+                                opened_target = true;
+                            }
+                        }
                     }
                     data.dirty.mudroom = true;
                 }
@@ -1175,8 +1200,9 @@ impl Game {
                     data.dirty.mudroom = true;
                 }
                 MudroomDone::Failed { what, message } => {
-                    mud.online = Some(false);
-                    // The server line under the shelf shows the failure (where CONNECTING… was).
+                    if matches!(what, "player" | "wall") || message == "can't reach the Mudroom server" {
+                        mud.online = Some(false);
+                    }
                     mud.status = message.clone();
                     if what == "player" {
                         mud.connecting = false;
@@ -1188,6 +1214,9 @@ impl Game {
                     }
                 }
             }
+        }
+        if opened_target {
+            self.mudroom_target = None;
         }
         let Some(sync) = self.mudroom_sync.as_ref() else { return };
         let pname = {
@@ -2915,11 +2944,12 @@ mod tests {
         assert_eq!(route_named("race-select"), Some(Route::Races));
         assert_eq!(route_named("hall"), Some(Route::Hall { track: None, selected: None }));
         assert_eq!(route_named("nope"), None);
-        assert_eq!(opening_route(None, None, false), Route::Start);
-        assert_eq!(opening_route(None, None, true), Route::Drivers, "Skip start screen opens Driver Check-in");
-        assert_eq!(opening_route(None, Some("start"), true), Route::Start, "--menu still picks the screen");
-        assert_eq!(opening_route(None, Some("races"), true), Route::Races);
-        assert_eq!(opening_route(Some(("ABC123".into(), "host".into())), Some("start"), true), Route::Rooms { invite: Some(("ABC123".into(), "host".into())) });
+        assert_eq!(opening_route(None, None, false, false), Route::Start);
+        assert_eq!(opening_route(None, None, true, false), Route::Drivers, "Skip start screen opens Driver Check-in");
+        assert_eq!(opening_route(None, Some("start"), true, false), Route::Start, "--menu still picks the screen");
+        assert_eq!(opening_route(None, Some("races"), true, false), Route::Races);
+        assert_eq!(opening_route(None, Some("races"), true, true), Route::Mudroom, "a Mudroom event link wins over --menu");
+        assert_eq!(opening_route(Some(("ABC123".into(), "host".into())), Some("start"), true, false), Route::Rooms { invite: Some(("ABC123".into(), "host".into())) });
         assert!(matches!(menu_key(KeyCode::Escape, false), Some(Key::Escape)));
         assert_eq!(menu_key(KeyCode::Tab, true), Some(Key::ShiftTab));
     }

@@ -69,6 +69,7 @@ pub const USAGE: &str = "Usage: openmetalcrush [--menu <screen>] [options]      
   --panel <name>         with --menu, a panel opened over the screen (a dev check; with --shot, its hidden picture):
                          pod-manager, kpodman-lite, kpodman-lite:lists, kpodman-lite:prefs, kpodman-lite:about, extensions[:<id>]
   --invite <link>        an online room's invite link (...?room=CODE&server=address): the room joined at once
+  --mudroom <link>       a Mudroom event URL (or openmetalcrush://mudroom?event=... link): open its event page at once
   --vr                   start in VR headset mode through OpenXR (PCVR via Vulkan)
   --vr-mock              start in simulated stereo VR mode on the desktop window (for testing without a headset)
   --vr-view <view>       starting VR view for this run: cab, chase-near or chase-far (not stored)";
@@ -200,6 +201,8 @@ pub fn parse(mut it: impl Iterator<Item = String>) -> Result<Args, String> {
             "--replay" => a.replay = Some(it.next().ok_or("--replay needs a file")?),
             "--menu" => a.menu = Some(it.next().ok_or("--menu needs a screen")?),
             "--invite" => a.invite = Some(it.next().ok_or("--invite needs a link")?),
+            "--mudroom" => a.mudroom = Some(it.next().ok_or("--mudroom needs an event link")?),
+            other if other.starts_with("openmetalcrush://") => a.mudroom = Some(other.to_string()),
             "--graphics" => a.graphics = Some(omc_rules::graphics::GraphicsChoice::parse(&it.next().unwrap_or_default()).ok_or("--graphics is auto, off, low, high, max or custom")?),
             "--aa" => a.aa = Some(omc_rules::aa::AaChoice::parse(&it.next().unwrap_or_default()).ok_or("--aa is auto, off, msaa, fxaa, smaa or taa")?),
             "--scale" => a.scale = Some(num(it.next(), "--scale")?),
@@ -324,6 +327,37 @@ pub fn invite_of(link: &str) -> Option<(String, String)> {
     room.filter(|r| !r.is_empty()).map(|r| (r, server))
 }
 
+/// A Mudroom event link's server base and event slug/id: `http(s)://host/e/<slug>`,
+/// `http(s)://host/api/mudroom/events/<id>`, an `openmetalcrush://mudroom?event=<url>` link, or a bare slug on the
+/// default server.
+pub fn mudroom_link_of(link: &str) -> Option<(String, String)> {
+    let link = link.trim();
+    if link.starts_with("openmetalcrush://") {
+        let query = link.split_once('?').map_or("", |(_, q)| q);
+        let inner = url::form_urlencoded::parse(query.as_bytes())
+            .find_map(|(k, v)| matches!(k.as_ref(), "event" | "url" | "mudroom").then(|| v.trim().to_string()))?;
+        return mudroom_link_of(&inner);
+    }
+    if !link.starts_with("http://") && !link.starts_with("https://") {
+        let slug = link.trim_matches('/');
+        return (!slug.is_empty() && slug.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_')))
+            .then(|| (omc_rules::mudroom::DEFAULT_SERVER.to_string(), slug.to_string()));
+    }
+    let (scheme, rest) = link.split_once("://")?;
+    let (host, path) = rest.split_once('/')?;
+    let host = host.trim();
+    if host.is_empty() {
+        return None;
+    }
+    let path = path.split(['?', '#']).next().unwrap_or("");
+    let target = path
+        .strip_prefix("e/")
+        .or_else(|| path.strip_prefix("api/mudroom/events/"))
+        .and_then(|s| s.split('/').next())
+        .filter(|s| !s.is_empty())?;
+    Some((format!("{scheme}://{host}"), target.to_string()))
+}
+
 #[cfg(test)]
 mod tests {
     #[test]
@@ -331,6 +365,18 @@ mod tests {
         assert_eq!(super::invite_of("https://juanputrerasm.github.io/OpenMTM2/?room=abc123&server=rooms.example.org"), Some(("ABC123".into(), "rooms.example.org".into())));
         assert_eq!(super::invite_of("room=XYZ"), Some(("XYZ".into(), String::new())));
         assert_eq!(super::invite_of("https://x/?server=a"), None);
+    }
+
+    #[test]
+    fn a_mudroom_event_link_s_server_and_slug() {
+        assert_eq!(super::mudroom_link_of("http://127.0.0.1:47653/e/mudroom-event-15"), Some(("http://127.0.0.1:47653".into(), "mudroom-event-15".into())));
+        assert_eq!(super::mudroom_link_of("https://mud.example/api/mudroom/events/heights"), Some(("https://mud.example".into(), "heights".into())));
+        assert_eq!(
+            super::mudroom_link_of("openmetalcrush://mudroom?event=http%3A%2F%2F127.0.0.1%3A47653%2Fe%2Fmudroom-event-15"),
+            Some(("http://127.0.0.1:47653".into(), "mudroom-event-15".into()))
+        );
+        assert_eq!(super::mudroom_link_of("mudroom-event-15"), Some((omc_rules::mudroom::DEFAULT_SERVER.into(), "mudroom-event-15".into())));
+        assert_eq!(super::mudroom_link_of("https://x/not-an-event"), None);
     }
 
     #[test]

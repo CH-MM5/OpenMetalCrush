@@ -235,9 +235,12 @@
   server or an unreachable one it says `Connect to a server to share events on the internet.`, otherwise `Using
   <host> mudroom server for sharing`. Share appears on the event page, editor and posted page as a silver
   key; while no Mudroom server is connected it is disabled and a `Connect to a Mudroom server to share` prompt sits
-  above it; it is also held disabled until the event has been synced to that server. The wall is ordered by latest modification (`updatedMs`, working on the
+  above it; it is also held disabled until the event has been synced to that server. A server error on an attempt or
+  post does not mark the whole connection offline. The wall is ordered by latest modification (`updatedMs`, working on the
   server and locally; creation time is the fallback for older events): creating, editing, or racing any poster moves
-  it to the front, while the uploaded `posterImage` bytes are still served blindly. `--menu mudroom` opens the screen.
+  it to the front, while the uploaded `posterImage` bytes are still served blindly. `--menu mudroom` opens the screen;
+  `--mudroom <event URL or slug>` and the `openmetalcrush://mudroom?event=<event URL>` scheme open that event's page
+  directly (the server's event page has an **Open in OpenMetalCrush** button).
 - **Poster photos from the race replay** (`photo.rs`, `replay_bar::PHOTO_CAMERAS`): after a Mudroom race finishes, the
   race replay is stepped silently through the replay (no race music or FPS overlay) and pre-generates a selection of
   4:3 whole-view screenshots (`480 x 360`): four moments between the green light and the player's finish (never the
