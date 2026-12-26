@@ -29,4 +29,4 @@ game does; this repository only ports it.
 - Units are the game's: feet, seconds, radians. Only the renderer converts to scene units.
 - The product name and version come only from `crates/openmetalcrush/src/product.rs`.
 - No em dashes in docs or comments.
-- UI repetition: show a status or fact once per screen; do not duplicate it in a plate, a badge and a control label. Prefer a compact tag on the relevant control (for example the Share status tag), and use a poster tag only where no such control is present (the wall flyers).
+- UI repetition: show a status or fact once per screen; do not duplicate it in a plate, a badge and a control label. Prefer a compact tag on the relevant control (for example the Share status tag), and use a poster tag only where no such control is present (the wall flyers). Label only the exceptional state (for example `SHARED`); absence of the tag means the default (local).

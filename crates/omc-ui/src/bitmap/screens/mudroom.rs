@@ -259,12 +259,14 @@ impl Mudroom {
             (t, true)
         } else if posting {
             ("SHARING…".to_string(), false)
-        } else if local {
-            ("LOCAL · NOT SHARED YET".to_string(), false)
-        } else {
+        } else if !local {
             ("SHARED".to_string(), false)
+        } else {
+            (String::new(), false)
         };
-        draw_share_status_tag(ui, rect, &tag, copied, local);
+        if !tag.is_empty() {
+            draw_share_status_tag(ui, rect, &tag, copied);
+        }
         let enabled = connected && event_id.is_some() && slug.is_some() && !posting;
         if silver_button(ui, ctx, key, rect, "Share", enabled, "STARTOFF") {
             if let (Some(id), Some(slug)) = (event_id, slug) {
@@ -651,21 +653,17 @@ impl Sheet {
     }
 }
 
-/// A tiny tag at the bottom of a wall flyer saying whether the event is local-only or shared on the server.
-fn draw_origin_badge(ui: &mut Ui, r: Rect, scale: f32, local: bool) {
-    let (bg, fg, edge) = if local {
-        ([42, 31, 7, 245], [255, 214, 90, 255], [242, 183, 5, 255])
-    } else {
-        ([18, 30, 42, 245], [210, 232, 252, 255], [135, 175, 215, 255])
-    };
-    ui.round_box(r, 2.0, 1.0, bg, bg, edge, None);
-    let font = FontKind::ArialPx((8.0 * scale).round().clamp(6.0, 14.0) as u8, true);
+/// A small tape-like SHARED tag on a wall flyer's top-left tape corner. Local flyers carry no tag; absence of SHARED
+/// means local.
+fn draw_shared_tape_tag(ui: &mut Ui, r: Rect, scale: f32) {
+    ui.round_box(r, 1.0, 1.0, [236, 200, 88, 245], [236, 200, 88, 245], [176, 138, 54, 220], None);
+    let font = FontKind::ArialPx((6.5 * scale).round().clamp(6.0, 10.0) as u8, true);
     let lh = ui.line_height(font);
-    text_center(ui, font, r[0] + r[2] / 2.0, (r[1] + (r[3] - lh) / 2.0).round(), if local { "LOCAL" } else { "SHARED" }, fg);
+    text_center(ui, font, r[0] + r[2] / 2.0, (r[1] + (r[3] - lh) / 2.0).round(), "SHARED", [58, 44, 16, 255]);
 }
 
-/// A small, subtle status tag sitting on top of the Share key (not a button): LOCAL / SHARED / SHARING / Link Copied.
-fn draw_share_status_tag(ui: &mut Ui, button: Rect, text: &str, copied: bool, local: bool) {
+/// A small, subtle status tag sitting on top of the Share key (not a button): SHARED / SHARING / Link Copied.
+fn draw_share_status_tag(ui: &mut Ui, button: Rect, text: &str, copied: bool) {
     let font = FontKind::ArialPx(8, true);
     let w = (ui.text_width(font, text) + 14.0).min(180.0);
     let h = 15.0;
@@ -673,8 +671,6 @@ fn draw_share_status_tag(ui: &mut Ui, button: Rect, text: &str, copied: bool, lo
     let y = (button[1] - h - 2.0).max(4.0);
     let (bg, fg, edge) = if copied {
         ([20, 44, 25, 235], [190, 255, 204, 255], [110, 200, 130, 190])
-    } else if local {
-        ([42, 31, 7, 225], [255, 214, 90, 255], [180, 138, 20, 170])
     } else {
         ([18, 30, 42, 225], [210, 232, 252, 255], [110, 150, 190, 170])
     };
@@ -833,8 +829,8 @@ fn draw_sheet(
             tile_border(ui, tile, [150, 132, 106, 255], (1.2 * scale).max(1.0));
         }
     }
-    if compact {
-        draw_origin_badge(ui, [lx(78.0), ly(291.0), 72.0 * scale, 13.0 * scale], scale, s.local);
+    if compact && !s.local {
+        draw_shared_tape_tag(ui, [lx(4.0), ly(4.0), 30.0 * scale, 12.0 * scale], scale);
     }
     if s.cancelled {
         let band = [lx(18.0), ly(68.0), 192.0 * scale, 30.0 * scale];
@@ -2604,8 +2600,7 @@ mod tests {
             m
         });
         let _ = h.frame(&mut s, &net, None, "", vec![]);
-        assert!(h.texts.iter().any(|t| t == "LOCAL · NOT SHARED YET"), "the status tag sits above Share: {:?}", h.texts);
-        assert!(!h.texts.iter().any(|t| t == "LOCAL EVENT" || t == "LOCAL"), "no duplicate plate/poster tag on the event page");
+        assert!(!h.texts.iter().any(|t| t == "SHARED" || t.contains("LOCAL")), "local events carry no status label at all: {:?}", h.texts);
         assert!(h.texts.iter().any(|t| t == "Share"));
         // Clicking Share uploads the local event instead of copying a non-server URL yet.
         let (_, actions) = h.frame(&mut s, &net, Some([565.0, 362.0]), "", vec![]);
@@ -2627,12 +2622,12 @@ mod tests {
         let _ = h2.frame(&mut s2, &net, None, "", vec![]);
         assert!(h2.texts.iter().any(|t| t == "SHARED"), "the event page tags its Share key SHARED: {:?}", h2.texts);
         assert!(!h2.texts.iter().any(|t| t == "SERVER EVENT" || t == "SERVER"));
-        // The wall's small posters carry the compact LOCAL / SHARED tag at the bottom.
+        // The wall's shared small posters carry the compact SHARED tape-corner tag; local flyers carry none.
         h2.data.mudroom.events.first_mut().unwrap().local = true;
         h2.data.mudroom.open = MudroomOpen::Wall;
         let _ = h2.frame(&mut s2, &net, None, "", vec![]);
-        assert!(h2.texts.iter().any(|t| t == "LOCAL"), "a local wall flyer is tagged LOCAL: {:?}", h2.texts);
-        assert!(h2.texts.iter().any(|t| t == "SHARED"), "server wall flyers are tagged SHARED: {:?}", h2.texts);
+        assert!(!h2.texts.iter().any(|t| t.contains("LOCAL")), "local wall flyers carry no tag: {:?}", h2.texts);
+        assert!(h2.texts.iter().any(|t| t == "SHARED"), "shared wall flyers are tagged SHARED: {:?}", h2.texts);
     }
 
     #[test]

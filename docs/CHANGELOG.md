@@ -233,10 +233,10 @@
   (`OpenMTM2-Server`, `mudroomd`): identify the device, fetch the wall, post events and attempts, keeping the local
   fixtures and own events when offline. The wall's server line sits at the bottom under the menu buttons: with no
   server or an unreachable one it says `Connect to a server to share events on the internet.`, otherwise `Using
-  <host> mudroom server for sharing`. Every event is **local until Share is clicked**: wall flyers carry a compact `LOCAL` or `SHARED` tag at the bottom,
-  while event/editor/posted pages show a single small status tag on top of the Share key (`LOCAL · NOT SHARED YET` or
-  `SHARED`, momentarily `SHARING…` / `Link Copied`); no duplicate badge or left-hand plate is drawn. Share appears on
-  the event page, editor and posted page as a silver key. With a connected server, clicking Share on a local event (including
+  <host> mudroom server for sharing`. Every event is **local until Share is clicked**: local events carry no label at all; shared wall flyers show a tiny
+  tape-coloured `SHARED` tag on the top-left tape corner, while event/editor/posted pages show a subtle `SHARED` tag on
+  top of the Share key (momentarily `SHARING…` / `Link Copied`); no duplicate badge or left-hand plate is drawn.
+  Share appears on the event page, editor and posted page as a silver key. With a connected server, clicking Share on a local event (including
   old local events from before Share-upload) generates its poster PNG, uploads it to the Mudroom server and copies the
   resulting server link once posted; clicking Share on an already-shared event copies its link with a fresh `?v=`
   cache-buster. While no Mudroom server is connected Share is disabled with a `Connect to a Mudroom server to share`
