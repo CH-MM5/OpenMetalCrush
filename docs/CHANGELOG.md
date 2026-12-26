@@ -235,7 +235,7 @@
   server or an unreachable one it says `Connect to a server to share events on the internet.`, otherwise `Using
   <host> mudroom server for sharing`. Share appears on the event page, editor and posted page as a silver
   key; while no Mudroom server is connected it is disabled and a `Connect to a Mudroom server to share` prompt sits
-  above it. The wall is ordered by latest modification (`updatedMs`, working on the
+  above it; it is also held disabled until the event has been synced to that server. The wall is ordered by latest modification (`updatedMs`, working on the
   server and locally; creation time is the fallback for older events): creating, editing, or racing any poster moves
   it to the front, while the uploaded `posterImage` bytes are still served blindly. `--menu mudroom` opens the screen.
 - **Poster photos from the race replay** (`photo.rs`, `replay_bar::PHOTO_CAMERAS`): after a Mudroom race finishes, the
@@ -305,8 +305,8 @@
   when the player cannot join a full event). The editor shows the same attempts-left line above its GO key. The event page's Share sits just above GO (and at the bottom-right
   action spot on the posted page) on the same silver key as Back. The modern skin draws its GO key. The photo chooser offers 12
   pre-generated shots to every player (4 moments across 3 cameras for the presenter; 12 moments of the presenter's
-  camera for a locked competitor) in a 2-column column beside the poster (never over it) while the hero photo and
-  whole flyer stay visible and update on every click; there is no separate Use This Photo button (clicking a shot
+  camera for a locked competitor) in a 2-column column beside the poster (never over it, and kept above the
+  lower-right Continue key) while the hero photo and whole flyer stay visible and update on every click; there is no separate Use This Photo button (clicking a shot
   uses it and the lower-right Continue key closes the chooser). A slower attempt keeps the better time and the better run's screenshot/camera: the
   toast says `NOT FASTER`, the poster keeps the old photo, and that stored photo is included as one of the chooser's
   options (selected by default) alongside the new race's shots, so clicking any shot (including the old one again)

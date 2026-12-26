@@ -214,10 +214,10 @@ impl Mudroom {
 
     /// The silver Share key, enabled only when a Mudroom server is connected and there is a posted slug to share.
     /// While offline it sits disabled with a short prompt above it.
-    fn share_button(&mut self, ui: &mut Ui, ctx: &mut MenuContext, key: &str, rect: Rect, slug: Option<&str>) {
+    fn share_button(&mut self, ui: &mut Ui, ctx: &mut MenuContext, key: &str, rect: Rect, slug: Option<&str>, synced: bool) {
         let server = ctx.data.mudroom.server.trim().to_string();
         let connected = !server.is_empty() && ctx.data.mudroom.online == Some(true);
-        let enabled = connected && slug.is_some();
+        let enabled = connected && slug.is_some() && synced;
         if silver_button(ui, ctx, key, rect, "Share", enabled, "STARTOFF") {
             if let Some(slug) = slug {
                 self.share(ctx, slug);
@@ -930,15 +930,17 @@ impl Mudroom {
         let gap = 4.0;
         let (panel_x, panel_w) = (506.0, 130.0);
         let (px, pw) = (510.0, 122.0);
-        let grid_y: f32 = 132.0;
-        let avail_h = (452.0 - grid_y).max(24.0);
+        // The side panel sits above the lower-right Continue key (top 410); keep its bottom at 402.
+        let panel_top = 80.0;
+        let grid_y: f32 = 108.0;
+        let avail_h = (402.0 - 8.0 - grid_y).max(24.0);
         let max_w = (pw - gap * (cols as f32 - 1.0)) / cols as f32;
         let max_h = (avail_h - gap * (rows as f32 - 1.0)) / rows as f32;
         let tw = max_w.min(max_h * 4.0 / 3.0);
         let th = tw * 0.75;
         let grid_h = rows as f32 * th + (rows as f32 - 1.0) * gap;
-        ui.round_box([panel_x, 104.0, panel_w, grid_y + grid_h + 8.0 - 104.0], 6.0, 1.0, [18, 16, 14, 242], [10, 9, 8, 248], GOLD, None);
-        let header = [px, 109.0, pw, 18.0];
+        ui.round_box([panel_x, panel_top, panel_w, grid_y + grid_h + 8.0 - panel_top], 6.0, 1.0, [18, 16, 14, 242], [10, 9, 8, 248], GOLD, None);
+        let header = [px, panel_top + 5.0, pw, 18.0];
         ui.round_box(header, 3.0, 0.0, GOLD, [232, 172, 5, 255], GOLD, None);
         let hf = FontKind::ArialPx(10, true);
         let hlh = ui.line_height(hf);
@@ -1032,7 +1034,7 @@ impl Mudroom {
             let _ = action_button(ui, ctx, "mudroom.race", GO_RECT, "GO", false, "GOOFF");
             text_center(ui, FontKind::ArialPx(8, true), GO_RECT[0] + GO_RECT[2] / 2.0, GO_RECT[1] + GO_RECT[3] + 3.0, "EVENT FULL", [244, 112, 78, 255]);
         }
-        self.share_button(ui, ctx, "mudroom.share", SHARE_RECT, Some(&ev.slug));
+        self.share_button(ui, ctx, "mudroom.share", SHARE_RECT, Some(&ev.slug), !ev.local);
         if let Some(m) = toast_msg {
             self.toast(m, ctx.now_ms);
         }
@@ -1236,17 +1238,14 @@ impl Mudroom {
         let has_time = draft.has_time();
         let field_x = px + 2.0;
         let field_w = pw - 4.0;
-        let make_slug = draft
-            .edit_id
-            .as_deref()
-            .and_then(|id| ctx.data.mudroom.event(id))
-            .map(|e| e.slug.clone())
-            .or_else(|| {
-                draft.has_time().then(|| {
-                    let title = if draft.title.trim().chars().count() < 2 { "MUDROOM EVENT" } else { draft.title.trim() };
-                    slugify(title)
-                })
-            });
+        let make_event = draft.edit_id.as_deref().and_then(|id| ctx.data.mudroom.event(id));
+        let make_synced = make_event.is_some_and(|e| !e.local);
+        let make_slug = make_event.map(|e| e.slug.clone()).or_else(|| {
+            draft.has_time().then(|| {
+                let title = if draft.title.trim().chars().count() < 2 { "MUDROOM EVENT" } else { draft.title.trim() };
+                slugify(title)
+            })
+        });
         // Roomier left column: event name, photo row, then full-width stacked TRUCKS / ATTEMPTS / GHOST selects.
         let mud = &mut ctx.data.mudroom;
         let title_r = [field_x, py + 14.0, field_w, 26.0];
@@ -1326,7 +1325,7 @@ impl Mudroom {
         if let Some(m) = toast_msg {
             self.toast(m, ctx.now_ms);
         }
-        self.share_button(ui, ctx, "mudroom.make.share", SHARE_RECT, make_slug.as_deref());
+        self.share_button(ui, ctx, "mudroom.make.share", SHARE_RECT, make_slug.as_deref(), make_synced);
         // Mark changed fields dirty.
         ctx.data.dirty.mudroom = true;
         self.back_button(ui, ctx);
@@ -1362,7 +1361,7 @@ impl Mudroom {
         ui.fill(flag, GOLD);
         ui.text_in(FontKind::ArialPx(9, true), flag, "MINE", INK, Align::Centre);
         // Controls only: Share at the usual bottom-right action spot and Back under the boots; the poster carries the event.
-        self.share_button(ui, ctx, "mudroom.posted.share", GO_RECT, Some(&ev.slug));
+        self.share_button(ui, ctx, "mudroom.posted.share", GO_RECT, Some(&ev.slug), !ev.local);
         self.back_button(ui, ctx);
         Nav::Stay
     }
@@ -1700,7 +1699,7 @@ mod tests {
         assert!(!h.texts.iter().any(|t| t.contains("USE THIS PHOTO")), "the chooser has no Use This Photo button: {:?}", h.texts);
         assert!(h.texts.iter().any(|t| t == "Continue"), "after a race the lower-right button says Continue: {:?}", h.texts);
         // Second tile (BIG FRONT): choosing it updates the draft camera and photo without leaving the chooser.
-        let _ = h.frame(&mut s, &net, Some([602.0, 154.0]), "", vec![]);
+        let _ = h.frame(&mut s, &net, Some([602.0, 130.0]), "", vec![]);
         assert_eq!(h.data.mudroom.draft.cam, 1);
         assert_eq!(h.data.mudroom.draft.photo_image.as_deref(), Some("data:image/png;base64,BBBB"));
         assert!(h.data.mudroom.photo_editing);
@@ -1743,9 +1742,9 @@ mod tests {
         assert!(!h.texts.iter().any(|t| t.contains("KEEP") || t.contains("NEW SHOTS") || t.contains("CLICK")), "no keep button or descriptive copy: {:?}", h.texts);
         // The stored best photo is current by default; choosing another applies it, and the old option remains.
         assert_eq!(h.data.mudroom.draft.photo_image.as_deref(), Some("data:image/png;base64,OLD"));
-        let _ = h.frame(&mut s, &net, Some([602.0, 154.0]), "", vec![]);
+        let _ = h.frame(&mut s, &net, Some([602.0, 130.0]), "", vec![]);
         assert_eq!(h.data.mudroom.draft.photo_image.as_deref(), Some("data:image/png;base64,NEW0"));
-        let _ = h.frame(&mut s, &net, Some([539.0, 154.0]), "", vec![]);
+        let _ = h.frame(&mut s, &net, Some([539.0, 130.0]), "", vec![]);
         assert_eq!(h.data.mudroom.draft.photo_image.as_deref(), Some("data:image/png;base64,OLD"));
         // Continue closes the chooser keeping the stored photo; the editor uses the same one-word PHOTO button.
         let _ = h.frame(&mut s, &net, Some([565.0, 430.0]), "", vec![]);
@@ -2163,6 +2162,31 @@ mod tests {
         let _ = h.frame(&mut s2, &net, Some([200.0, 274.0]), "", vec![]);
         let (_, actions) = h.frame(&mut s2, &net, Some([565.0, 362.0]), "", vec![]);
         assert!(actions.iter().any(|a| matches!(a, MenuAction::CopyText(_))), "connected Share copies the event link");
+    }
+
+    #[test]
+    fn the_photo_picker_clears_the_lower_right_continue_key() {
+        let mut h = Harness::new();
+        let net = NetView::default();
+        let (mut s, _) = h.with(&net, |ctx| {
+            let mud = &mut ctx.data.mudroom;
+            mud.new_draft();
+            mud.draft.title = "FULL CHOOSER".into();
+            mud.finish_draft_run(99_000, 0);
+            mud.photo_choices = (0..12)
+                .map(|c| MudroomPhotoChoice {
+                    camera: c % 3,
+                    time_ms: 1_000 + c as u32 * 100,
+                    image: format!("data:image/png;base64,{}", "A".repeat(8 + c as usize)),
+                })
+                .collect();
+            mud.photo_editing = true;
+            Mudroom::new(ctx)
+        });
+        let _ = h.frame(&mut s, &net, None, "", vec![]);
+        assert!(h.texts.iter().any(|t| t == "Continue"), "{:?}", h.texts);
+        let _ = h.frame(&mut s, &net, Some([565.0, 430.0]), "", vec![]);
+        assert!(!h.data.mudroom.photo_editing, "Continue below the 12-shot picker closes it");
     }
 
     #[test]
