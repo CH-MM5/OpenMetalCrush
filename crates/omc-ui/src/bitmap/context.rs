@@ -149,6 +149,17 @@ pub struct GhostRaceParams {
     pub replay_text: Option<String>,
     /// More ghosts raced alongside the first (Mudroom: every submitted racer except the player).
     pub extra: Vec<GhostRaceRun>,
+    /// Mudroom HARD or FIRM all-ghosts mode: every ghost is a solid, physical truck in the live race (real MTM2
+    /// contact), not a see-through visual. HARD keeps each ghost on its recorded replay line; FIRM lets a collision
+    /// knock it off that line and off course. Official recorded times never change.
+    pub hard: bool,
+    /// FIRM mode: a touched hard ghost goes loose and is no longer held to its replay, so it can be smashed off course;
+    /// its return drops it 6 ft above the track under the helicopter for a second before setting it down.
+    pub firm: bool,
+    /// All-ghosts lineup grid slot for the live player, in event racer order (first racer slot 0, next slot 1...).
+    pub live_slot: Option<usize>,
+    /// All-ghosts lineup grid slot for each ghost, in the same order as the primary ghost followed by `extra`.
+    pub grid_slots: Vec<usize>,
 }
 
 /// What the Races screen chose (`setRaceConfig`): the bar's GO starts it from any screen.

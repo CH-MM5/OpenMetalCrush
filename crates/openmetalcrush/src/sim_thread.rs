@@ -38,6 +38,8 @@ pub enum SimCommand {
     HeliPathMode(HeliPathMode),
     /// The race is over: run the trucks still racing on fast for their times (`finish`).
     Finish,
+    /// Set the Mudroom HARD/FIRM ghost trucks: replay-driven real session trucks appended after the normal entrants.
+    HardGhosts(Vec<HardGhost>),
     /// Record the race for its instant replay from now on, every reply (`crate::replay`).
     Record(Box<omc_rules::replay::ReplayRecorder>),
     /// The recording so far, `last_seconds` of it or all, sent back (the pause menu's instant replay, the results').
@@ -48,6 +50,307 @@ pub enum SimCommand {
     /// sent here (race.js `netTick(r, now)` after each `sim.call("tick")`).
     NetReplies(Sender<NetReply>),
     Quit,
+}
+
+/// One Mudroom HARD/FIRM ghost: the appended session truck index and the recording that drives it. The ghost's
+/// recorded line is the replay; its local truck is a normal MTM2 body, so the live truck's collisions with it use the
+/// stock truck-truck solver. HARD keeps this body on the replay; FIRM releases it to real physics on first contact so
+/// it can be knocked off course. Recorded times and splits never change in either mode.
+pub struct HardGhost {
+    pub truck: usize,
+    pub playback: omc_rules::replay::Playback,
+    pub firm: bool,
+}
+
+#[derive(Debug, Clone)]
+enum FirmPhase {
+    /// Following the recorded replay (also the only phase a HARD ghost has).
+    Solid,
+    /// FIRM ghost released to real physics after a bump; it stays a free truck for `FIRM_LOOSE_S`.
+    Loose { since: f64 },
+    /// FIRM ghost being carried by the helicopter to its recorded place and time at `land_time`.
+    Returning {
+        since: f64,
+        land_time: f64,
+        from_euler: [f64; 3],
+        to_euler: [f64; 3],
+        path: omc_sim::heli_flight::RescuePath,
+    },
+    /// FIRM ghost following its recorded place, time and velocity `FIRM_FOLLOW_CLEARANCE_FT` above the track with
+    /// the helicopter overhead, still intangible, until `until` so the live driver can get clear.
+    Following { until: f64 },
+}
+
+struct HardGhostState {
+    truck: usize,
+    playback: omc_rules::replay::Playback,
+    /// The lineup grid offset from the replay's first pose; decays to zero over the launch blend window.
+    grid_offset: [f64; 3],
+    /// FIRM: a touched ghost is released from its replay, then flown back to it.
+    firm: bool,
+    phase: FirmPhase,
+    /// The recovery helicopter drawn over this ghost (published through the truck's frame for the renderer).
+    heli_prev: Option<omc_sim::heli_flight::HeliVisual>,
+    heli_now: Option<omc_sim::heli_flight::HeliVisual>,
+}
+
+/// How long a solid ghost blends from its new grid slot onto its recorded replay line after the green.
+const HARD_GHOST_GRID_BLEND_S: f64 = 0.8;
+/// FIRM: how long a bumped ghost stays a loose physical truck before the helicopter starts carrying it back.
+const FIRM_LOOSE_S: f64 = 2.0;
+/// FIRM: how long the helicopter takes to bring a loose ghost back to its recorded place and time.
+const FIRM_RETURN_S: f64 = 5.0;
+/// FIRM: how high the return flight lifts the ghost truck, in feet.
+const FIRM_RETURN_ARC_FT: f64 = 24.0;
+/// FIRM: after the return flight, how long the helicopter follows the ghost's recorded line just above the track
+/// while it stays intangible, so the live driver has time to move.
+const FIRM_FOLLOW_S: f64 = 1.0;
+/// FIRM: how high above the recorded track the ghost is carried during that follow.
+const FIRM_FOLLOW_CLEARANCE_FT: f64 = 6.0;
+
+/// The distance threshold at which a ghost that overlapped the player at the start/reset can become solid.
+const HARD_GHOST_ARM_DIST: f64 = 14.0;
+/// After the green (or after the player's rescue), how long before a hard ghost may turn solid.
+const HARD_GHOST_ARM_DELAY: f64 = 0.75;
+
+/// Puts a hard ghost's local truck on its recorded pose and velocity at `sim_time`, lifted `y_lift` feet above the
+/// recorded track (and optionally forcing its collider state). Returns the placed position and heading, or None
+/// once the recording has ended (the ghost is parked and disarmed). The truck is real: pair tests read its mass,
+/// hull and velocity.
+fn place_ghost_on_replay(
+    session: &mut omc_sim::Session, ghost: &HardGhostState, sim_time: f64, grid_blend: f64, y_lift: f64,
+    collidable: Option<bool>,
+) -> Option<([f64; 3], f64)> {
+    let t_rel = sim_time - ghost.playback.start_time();
+    if t_rel > ghost.playback.duration {
+        if let Some(t) = session.trucks.get_mut(ghost.truck) {
+            t.collidable = false;
+        }
+        return None;
+    }
+    let frame = ghost.playback.at(t_rel);
+    let Some(Some(p)) = frame.trucks.first() else {
+        if let Some(t) = session.trucks.get_mut(ghost.truck) {
+            t.collidable = false;
+        }
+        return None;
+    };
+    let world_ft = session.world.world_ft;
+    let player_pos = session.trucks.first().map_or(p.pos, |t| t.state.pos);
+    let on_line = omc_rules::replay::nearest_copy(p.pos, player_pos, world_ft);
+    let pos = [
+        on_line[0] + ghost.grid_offset[0] * grid_blend,
+        on_line[1] + ghost.grid_offset[1] * grid_blend + y_lift,
+        on_line[2] + ghost.grid_offset[2] * grid_blend,
+    ];
+    if let Some(t) = session.trucks.get_mut(ghost.truck) {
+        t.autopilot = false;
+        t.remote = false;
+        if let Some(c) = collidable {
+            t.collidable = c;
+        }
+        t.state.pos = pos;
+        t.state.prev_pos = pos;
+        t.state.euler = p.euler;
+        t.state.matrix = p.matrix;
+        t.state.prev_matrix = p.matrix;
+        t.state.rates = [0.0; 3];
+        t.state.bvel = [0.0, 0.0, p.forward];
+        t.state.ext_force = [0.0; 3];
+        t.state.ext_moment = [0.0; 3];
+        t.state.heli_timer = 0.0;
+        t.state.controls.throttle = 0.0;
+        t.state.controls.brake_front = 0.0;
+        t.state.controls.brake_rear = 0.0;
+        t.state.controls.steer = 0.0;
+        t.state.controls.rear_steer = 0.0;
+        t.state.controls.gear = openphotex_sim::mtm2::constants::gear::FIRST;
+    }
+    Some((pos, p.euler[2]))
+}
+
+/// Puts a hard ghost's local truck exactly on its recorded pose and velocity at `sim_time`; false once the recording
+/// has ended.
+fn place_hard_ghost(session: &mut omc_sim::Session, ghost: &HardGhostState, sim_time: f64, grid_blend: f64) -> bool {
+    place_ghost_on_replay(session, ghost, sim_time, grid_blend, 0.0, None).is_some()
+}
+
+/// Places the FIRM ghost on its recorded line at `sim_time`, `FIRM_FOLLOW_CLEARANCE_FT` above the track, holding it
+/// intangible; returns its position and heading for the helicopter that follows right above it.
+fn place_following_ghost(session: &mut omc_sim::Session, ghost: &HardGhostState, sim_time: f64) -> Option<([f64; 3], f64)> {
+    place_ghost_on_replay(session, ghost, sim_time, 0.0, FIRM_FOLLOW_CLEARANCE_FT, Some(false))
+}
+
+/// The recorded pose at `sim_time`, clamped to the recording so a landing can always be aimed at the last pose.
+fn replay_truck_at_clamped(ghost: &HardGhostState, sim_time: f64) -> Option<omc_rules::replay::PlayedTruck> {
+    let t_rel = (sim_time - ghost.playback.start_time()).clamp(0.0, ghost.playback.duration);
+    ghost.playback.at(t_rel).trucks.first().copied().flatten()
+}
+
+/// Puts a returning ghost truck at `pos` facing `euler`, soft and out of the way; it lands at zero local speed
+/// while the return flight is under way. The final landing sets the recorded speed and heading.
+fn place_returning_ghost(truck: &mut omc_sim::session::Truck, pos: [f64; 3], euler: [f64; 3]) {
+    let mut matrix = [0.0; 9];
+    openphotex_sim::mtm2::euler_to_matrix(euler[0], euler[1], euler[2], &mut matrix);
+    truck.autopilot = false;
+    truck.remote = false;
+    truck.collidable = false;
+    truck.state.pos = pos;
+    truck.state.prev_pos = pos;
+    truck.state.euler = euler;
+    truck.state.matrix = matrix;
+    truck.state.prev_matrix = matrix;
+    truck.state.rates = [0.0; 3];
+    truck.state.bvel = [0.0; 3];
+    truck.state.ext_force = [0.0; 3];
+    truck.state.ext_moment = [0.0; 3];
+    truck.state.heli_timer = 0.0;
+    truck.state.controls.throttle = 0.0;
+    truck.state.controls.brake_front = 0.0;
+    truck.state.controls.brake_rear = 0.0;
+    truck.state.controls.steer = 0.0;
+    truck.state.controls.rear_steer = 0.0;
+    truck.state.controls.gear = openphotex_sim::mtm2::constants::gear::FIRST;
+}
+
+/// Runs each ghost's pre-step state machine: HARD stays on its replay; FIRM can be loose for 2 s, then is flown
+/// back over 5 s to its recorded place and time, follows six feet above the track under the helicopter for 1 s
+/// while intangible, and is set down and becomes solid again when clear. Also arms/disarms colliders: a ghost is
+/// intangible until the race has run briefly and it is clear of the player, and during a player rescue.
+fn sync_hard_ghosts(session: &mut omc_sim::Session, ghosts: &mut [HardGhostState], arm_at: &mut f64) {
+    let view = session.race_view();
+    let started = view.as_ref().is_some_and(|v| v.started);
+    let clock = view.as_ref().map_or(0.0, |v| v.clock);
+    let player_heli = session.trucks.first().is_some_and(|t| t.state.heli_timer > 0.0);
+    if !started || player_heli {
+        *arm_at = clock.max(0.0) + HARD_GHOST_ARM_DELAY;
+    }
+    let sim_time = session.sim_time();
+    let grid_blend = if started { (1.0 - clock / HARD_GHOST_GRID_BLEND_S).clamp(0.0, 1.0) } else { 1.0 };
+    let world_ft = session.world.world_ft;
+    let player_pos = session.trucks.first().map(|t| t.state.pos);
+    for g in ghosts.iter_mut() {
+        g.heli_prev = g.heli_now;
+        g.heli_now = None;
+        let phase = g.phase.clone();
+        match phase {
+            FirmPhase::Loose { since } => {
+                // Real physics owns the bumped ghost. It stays solid to the live truck while it tumbles.
+                if let Some(t) = session.trucks.get_mut(g.truck) {
+                    t.collidable = true;
+                }
+                if sim_time >= since + FIRM_LOOSE_S {
+                    if let Some(t) = session.trucks.get(g.truck) {
+                        let from_pos = t.state.pos;
+                        let from_euler = t.state.euler;
+                        let land_time = sim_time + FIRM_RETURN_S;
+                        let target = replay_truck_at_clamped(g, land_time);
+                        let (target_pos, to_euler) = match target {
+                            Some(p) => (omc_rules::replay::nearest_copy(p.pos, from_pos, world_ft), p.euler),
+                            None => (from_pos, from_euler),
+                        };
+                        // The same flight planner the recovery helicopter uses: start at the loose truck, drop at the
+                        // recorded place and heading it will have when the flight ends.
+                        let path = omc_sim::heli_flight::create_flight(&t.state, target_pos, to_euler[2], false).path;
+                        g.phase = FirmPhase::Returning { since: sim_time, land_time, from_euler, to_euler, path };
+                    }
+                    if let Some(t) = session.trucks.get_mut(g.truck) {
+                        t.collidable = false;
+                    }
+                }
+                continue;
+            }
+            FirmPhase::Returning { since, land_time, from_euler, to_euler, path } => {
+                let duration = (land_time - since).max(0.001);
+                let u = ((sim_time - since) / duration).clamp(0.0, 1.0);
+                let s = u * u * (3.0 - 2.0 * u);
+                if u < 1.0 {
+                    let mut pos = path.travel(s);
+                    // The rescue path lets go eight feet above the drop; subtract that so the carry itself arrives at
+                    // the recorded altitude and add the helicopter's lift arc over the middle of the flight.
+                    pos[1] += 4.0 * u * (1.0 - u) * FIRM_RETURN_ARC_FT - omc_sim::heli_flight::CLEARANCE_FT * s;
+                    let euler = [
+                        from_euler[0] + (to_euler[0] - from_euler[0]) * s,
+                        from_euler[1] + (to_euler[1] - from_euler[1]) * s,
+                        from_euler[2] + omc_sim::heli_flight::wrap_pi(to_euler[2] - from_euler[2]) * s,
+                    ];
+                    if let Some(t) = session.trucks.get_mut(g.truck) {
+                        place_returning_ghost(t, pos, euler);
+                    }
+                    g.heli_now = Some(omc_sim::heli_flight::HeliVisual {
+                        pos: [pos[0], pos[1] + omc_sim::heli_flight::HANG_FT, pos[2]],
+                        heading: euler[2],
+                        teryl: false,
+                    });
+                } else {
+                    // The drop: hold the ghost on its recorded place, time and velocity six feet above the track
+                    // with the helicopter right above it for a second, still intangible, so the live driver can get
+                    // out of the way before it is put down.
+                    let until = land_time + FIRM_FOLLOW_S;
+                    if let Some((pos, heading)) = place_following_ghost(session, g, sim_time) {
+                        g.phase = FirmPhase::Following { until };
+                        g.heli_now = Some(omc_sim::heli_flight::HeliVisual {
+                            pos: [pos[0], pos[1] + omc_sim::heli_flight::HANG_FT, pos[2]],
+                            heading,
+                            teryl: false,
+                        });
+                    } else {
+                        g.phase = FirmPhase::Solid;
+                        let _ = place_hard_ghost(session, g, sim_time, 0.0);
+                        if let Some(t) = session.trucks.get_mut(g.truck) {
+                            t.collidable = false;
+                        }
+                    }
+                }
+                continue;
+            }
+            FirmPhase::Following { until } => {
+                if sim_time < until {
+                    if let Some((pos, heading)) = place_following_ghost(session, g, sim_time) {
+                        g.heli_now = Some(omc_sim::heli_flight::HeliVisual {
+                            pos: [pos[0], pos[1] + omc_sim::heli_flight::HANG_FT, pos[2]],
+                            heading,
+                            teryl: false,
+                        });
+                    } else {
+                        g.phase = FirmPhase::Solid;
+                        let _ = place_hard_ghost(session, g, sim_time, 0.0);
+                        if let Some(t) = session.trucks.get_mut(g.truck) {
+                            t.collidable = false;
+                        }
+                    }
+                    continue;
+                }
+                // Set down: recorded pose, speed and heading on the track. It becomes solid as soon as it is clear
+                // of the live truck (the Solid phase arms it past HARD_GHOST_ARM_DIST).
+                let live = place_hard_ghost(session, g, sim_time, 0.0);
+                let local_finished = view.as_ref().and_then(|v| v.trucks.get(g.truck)).is_some_and(|t| t.finished);
+                let Some(player_pos) = player_pos else {
+                    g.phase = FirmPhase::Solid;
+                    continue;
+                };
+                let Some(t) = session.trucks.get_mut(g.truck) else {
+                    g.phase = FirmPhase::Solid;
+                    continue;
+                };
+                let dist = ((t.state.pos[0] - player_pos[0]).powi(2) + (t.state.pos[2] - player_pos[2]).powi(2)).sqrt();
+                g.phase = FirmPhase::Solid;
+                t.collidable = live && started && !player_heli && !local_finished && dist > HARD_GHOST_ARM_DIST;
+                continue;
+            }
+            FirmPhase::Solid => {}
+        }
+        let live = place_hard_ghost(session, g, sim_time, grid_blend);
+        let local_finished = view.as_ref().and_then(|v| v.trucks.get(g.truck)).is_some_and(|t| t.finished);
+        let Some(player_pos) = player_pos else { continue };
+        let Some(t) = session.trucks.get_mut(g.truck) else { continue };
+        let dist = ((t.state.pos[0] - player_pos[0]).powi(2) + (t.state.pos[2] - player_pos[2]).powi(2)).sqrt();
+        if !live || !started || player_heli || local_finished {
+            t.collidable = false;
+        } else if !t.collidable {
+            t.collidable = clock >= *arm_at && dist > HARD_GHOST_ARM_DIST;
+        }
+    }
 }
 
 /// One truck in a published tick.
@@ -277,6 +580,21 @@ fn run(mut session: Session, rx: Receiver<SimCommand>, mut out: Writer<SimFrame>
                         results = session.finish_race(|n| progress.store(n, std::sync::atomic::Ordering::Relaxed));
                     }
                 }
+                SimCommand::HardGhosts(list) => {
+                    let world_ft = session.world.world_ft;
+                    for g in list {
+                        // The lineup grid slot the session truck was placed on, relative to its replay's first pose.
+                        let grid_offset = match (g.playback.at(0.0).trucks.first().copied().flatten(), session.trucks.get(g.truck)) {
+                            (Some(first), Some(truck)) => {
+                                let start = truck.state.pos;
+                                let first_near = omc_rules::replay::nearest_copy(first.pos, start, world_ft);
+                                [start[0] - first_near[0], start[1] - first_near[1], start[2] - first_near[2]]
+                            }
+                            _ => [0.0; 3],
+                        };
+                        hard_ghosts.push(HardGhostState { truck: g.truck, playback: g.playback, grid_offset, firm: g.firm, phase: FirmPhase::Solid, heli_prev: None, heli_now: None });
+                    }
+                }
                 SimCommand::Record(r) => recorder = Some(r),
                 SimCommand::TakeReplay(last, reply) => {
                     if let Some(r) = &recorder {
@@ -309,7 +627,22 @@ fn run(mut session: Session, rx: Receiver<SimCommand>, mut out: Writer<SimFrame>
             let o = origin_ms.unwrap_or(t_ms - session.now() * 1000.0);
             let o = omc_sim::session::catch_up_origin(o, t_ms, session.now());
             origin_ms = Some(o);
+            if !hard_ghosts.is_empty() {
+                sync_hard_ghosts(&mut session, &mut hard_ghosts, &mut ghost_arm_at);
+            }
             let adv = session.advance((t_ms - o) / 1000.0, &mut input, Some(t_ms / 1000.0));
+            // FIRM hard ghosts: the first solid contact with the live truck releases the ghost from its replay. The
+            // same step's truck-truck response has already given it real velocity and spin, so it keeps that momentum
+            // and tumbles for a couple of seconds; the return flight brings it back to its recorded place and time.
+            let now = session.sim_time();
+            for g in hard_ghosts.iter_mut() {
+                if g.firm && matches!(g.phase, FirmPhase::Solid) && adv.poses.get(g.truck).is_some_and(|p| p.touch.is_some()) {
+                    g.phase = FirmPhase::Loose { since: now };
+                    if let Some(t) = session.trucks.get_mut(g.truck) {
+                        t.collidable = true;
+                    }
+                }
+            }
             // The presses went in; the session keeps any no step took.
             if let Some(k) = input.keys.as_mut() {
                 k.shift_up = false;
@@ -373,6 +706,16 @@ fn run(mut session: Session, rx: Receiver<SimCommand>, mut out: Writer<SimFrame>
                 previous_heli: p.previous.heli,
                 heli: p.current.heli,
             }));
+            // FIRM ghosts: the return helicopter is published on the ghost truck's own frame slot, so the renderer draws
+            // the stock recovery helicopter carrying it and interpolates it between ticks like every other one.
+            for g in &hard_ghosts {
+                if g.heli_prev.is_some() || g.heli_now.is_some() {
+                    if let Some(tf) = f.trucks.get_mut(g.truck) {
+                        tf.previous_heli = g.heli_prev;
+                        tf.heli = g.heli_now;
+                    }
+                }
+            }
             f.moved.clear();
             f.moved.extend(moved.values().copied());
             f.keyframe_clock = adv.keyframe_clock;
@@ -426,5 +769,97 @@ fn run(mut session: Session, rx: Receiver<SimCommand>, mut out: Writer<SimFrame>
         if let Ok(c) = rx.recv_timeout(Duration::from_secs_f64(wait / 1000.0)) {
             first = Some(c);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use omc_rules::replay::{Playback, RecorderConfig, ReplayRecorder, TruckSnap};
+    use openphotex::mtm::replay::MtmReplayVehicle;
+
+    fn two_truck_session() -> omc_sim::Session {
+        let init = serde_json::json!({
+            "heights": vec![50u8; 65536], "clr": vec![0u16; 65536], "textureValues": vec![0i32; 64],
+            "weather": 0, "difficulty": 1,
+            "trucks": [
+                { "truck": {}, "start": { "pos": [100.0, 60.0, 100.0], "heading": 0.0 }, "autopilot": false },
+                { "truck": {}, "start": { "pos": [300.0, 60.0, 300.0], "heading": 0.0 }, "autopilot": false },
+            ],
+        });
+        omc_sim::Session::new(serde_json::from_value(init).unwrap()).unwrap()
+    }
+
+    fn ghost_following(session: &omc_sim::Session) -> HardGhostState {
+        let mut rec = ReplayRecorder::new(RecorderConfig {
+            level: "tpark.sit".into(),
+            vehicles: vec![MtmReplayVehicle { truck: "BIGFOOT.TRK".into(), driver: "Ghost".into() }],
+            ..Default::default()
+        });
+        for k in 0..=180 {
+            let t = k as f64 / 60.0;
+            rec.update(t, &[TruckSnap {
+                pos: [500.0 + t * 20.0, 110.0, 600.0 + t * 10.0],
+                euler: [0.0, 0.0, 0.5],
+                bvel: [0.0, 0.0, 20.0],
+                ..Default::default()
+            }], &[], &|_| 0, None, None);
+        }
+        let playback = Playback::new(&rec.build(None), None, session.world.world_ft);
+        HardGhostState {
+            truck: 1,
+            playback,
+            grid_offset: [0.0; 3],
+            firm: true,
+            phase: FirmPhase::Following { until: 1.0 },
+            heli_prev: None,
+            heli_now: None,
+        }
+    }
+
+    #[test]
+    fn a_firm_drop_follows_six_feet_above_the_track_for_a_second_before_setting_down() {
+        let mut session = two_truck_session();
+        let mut ghost = ghost_following(&session);
+        let at = ghost.playback.start_time() + 0.5;
+        let expected = ghost.playback.at(at - ghost.playback.start_time()).trucks[0].unwrap();
+        let (pos, heading) = place_following_ghost(&mut session, &ghost, at).expect("following ghost");
+        assert!((pos[0] - expected.pos[0]).abs() < 1e-6);
+        assert!((pos[1] - (expected.pos[1] + FIRM_FOLLOW_CLEARANCE_FT)).abs() < 1e-6, "six feet above the recorded track");
+        assert!((pos[2] - expected.pos[2]).abs() < 1e-6);
+        assert!((heading - expected.euler[2]).abs() < 1e-6);
+        assert!((session.trucks[1].state.bvel[2] - expected.forward).abs() < 0.01, "recorded forward velocity");
+        assert!(!session.trucks[1].collidable, "intangible during the follow second");
+
+        // While the follow runs, the helicopter rides right above the ghost and the ghost stays six feet up.
+        let mut input = StepInput::default();
+        while session.sim_time() < 0.5 {
+            let mut arm_at = 0.0;
+            let mut ghosts = [ghost];
+            sync_hard_ghosts(&mut session, &mut ghosts, &mut arm_at);
+            ghost = ghosts.into_iter().next().unwrap();
+            session.step(&mut input);
+        }
+        let t = &session.trucks[1];
+        let heli = ghost.heli_now.expect("the helicopter follows the ghost");
+        assert!((t.state.pos[1] - (110.0 + FIRM_FOLLOW_CLEARANCE_FT)).abs() < 1.0, "still above the track: {:?}", t.state.pos);
+        assert!((heli.pos[1] - (t.state.pos[1] + omc_sim::heli_flight::HANG_FT)).abs() < 0.01, "helicopter right above the ghost");
+        assert!(!t.collidable);
+
+        // After the full second it is set down on the recorded track and the helicopter lets go.
+        while session.sim_time() < 1.05 {
+            let mut arm_at = 0.0;
+            let mut ghosts = [ghost];
+            sync_hard_ghosts(&mut session, &mut ghosts, &mut arm_at);
+            ghost = ghosts.into_iter().next().unwrap();
+            session.step(&mut input);
+        }
+        let mut arm_at = 0.0;
+        let mut ghosts = [ghost];
+        sync_hard_ghosts(&mut session, &mut ghosts, &mut arm_at);
+        ghost = ghosts.into_iter().next().unwrap();
+        assert!(matches!(ghost.phase, FirmPhase::Solid), "the follow phase ends");
+        assert!(ghost.heli_now.is_none(), "the helicopter is gone after the drop");
+        assert!((session.trucks[1].state.pos[1] - 110.0).abs() < 1.0, "set back on the track: {:?}", session.trucks[1].state.pos);
     }
 }

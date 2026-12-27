@@ -313,6 +313,8 @@ pub struct App {
     pane_was_up: bool,
     /// Recorded runs raced against live as see-through ghosts: Hall of Fame recordings and Mudroom events (OMC only).
     ghosts: Vec<crate::ghost_race::LiveGhost>,
+    /// Mudroom HARD/FIRM all-ghosts trucks waiting for the sim thread (sent when the race attaches).
+    pending_hard_ghosts: Vec<crate::sim_thread::HardGhost>,
     /// The settings the race reads (`race_settings`), fixed at its start as race.js reads them at mount.
     pad_settings: crate::race_settings::PadSettings,
     /// The pause menu, the console's desk, GOLD, the free camera and the GOLD prompt.
@@ -518,6 +520,7 @@ impl App {
             pane_lasers: crate::vr_pane::PaneLasers::default(),
             pane_was_up: false,
             ghosts: Vec::new(),
+            pending_hard_ghosts: Vec::new(),
             pad_settings: crate::race_settings::PadSettings::of(&omc_rules::settings::Settings::default()),
             pause_menu: Default::default(),
             pause_pad: Default::default(),
@@ -1232,6 +1235,19 @@ impl App {
         self.ghosts.push(crate::ghost_race::LiveGhost::new(replay, model, world_ft).with_truck_name(truck_name));
     }
 
+    /// Adds a Mudroom HARD or FIRM hard ghost: its session truck is already in the race (built from the recorded truck);
+    /// the sim thread drives that real truck from the recording and collides it with the live truck using stock MTM2
+    /// physics. HARD keeps it on its recorded line; FIRM releases it when hit so it can be knocked off course, and
+    /// the return helicopter follows it 6 ft above the track for a second before setting it down. Its
+    /// recorded time stays the replay's in both modes.
+    pub(crate) fn add_hard_ghost(&mut self, replay: &openphotex::mtm::replay::MtmReplay, truck: usize, world_ft: f64, firm: bool) {
+        self.pending_hard_ghosts.push(crate::sim_thread::HardGhost {
+            truck,
+            playback: omc_rules::replay::Playback::new(replay, None, world_ft),
+            firm,
+        });
+    }
+
     /// The race's track and what it draws besides onto the GPU, on a thread of the renderer's (`Renderer::begin_race_load`)
     /// while the window that is already open (the menus', `screens`) goes on drawing its loading board; `attach` starts
     /// the race once it is in. The settings are the race's: the graphics Auto picks and a stored preset's switches are
@@ -1417,6 +1433,9 @@ impl App {
         self.extension_messages_seen = 0;
         self.lamps = vec![omc_rules::truck_lights::lamps_at_start(omc_rules::truck_lights::weather_lamps(self.weather)); self.truck_count];
         let sim = sim_thread::spawn(race.session);
+        if !self.pending_hard_ghosts.is_empty() {
+            sim.send(SimCommand::HardGhosts(std::mem::take(&mut self.pending_hard_ghosts)));
+        }
         // A mode that owns the Crash Damage key (Combat) has damage always on (race.js `createCrashDamage`'s `enabled`).
         let damage_key = self.mode.as_ref().is_some_and(|m| m.manifest.damage_key.is_some());
         sim.send(SimCommand::CrashDamage(crate::truck_damage::CrashCommand::Enable((damage_key || self.shell.settings.crash_damage) && self.crash_physics)));
