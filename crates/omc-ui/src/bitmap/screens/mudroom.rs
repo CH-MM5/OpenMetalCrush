@@ -903,7 +903,6 @@ impl Mudroom {
             ui.text_shadowed(FontKind::ArialPx(34, true), 18.0, 28.0, "MUDROOM", [255, 236, 190, 255], crate::bitmap::ui::HARD_SHADOW);
             ui.text_shadowed(FontKind::ArialPx(26, true), 60.0, 62.0, "EVENTS", [255, 236, 190, 255], crate::bitmap::ui::HARD_SHADOW);
         }
-        let now = ctx.now_ms;
         let name = player_name(ctx);
         let mud = &mut ctx.data.mudroom;
         mud.sync_identity(&name);
@@ -1596,8 +1595,6 @@ impl Mudroom {
             // No saved event yet (a blank new draft) is local/empty, never SHARED.
             make_share.as_ref().is_none_or(|s| s.2),
         );
-        // Mark changed fields dirty.
-        ctx.data.dirty.mudroom = true;
         self.back_button(ui, ctx);
         Nav::Stay
     }
