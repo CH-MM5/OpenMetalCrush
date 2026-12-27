@@ -2135,7 +2135,7 @@ impl Game {
         }
         // Ghost races (Hall of Fame recordings and Mudroom events): each recorded run follows the race's session
         // clock as a see-through (soft) ghost. The player's own run is left out by the caller.
-        if let Some(g) = request.ghost.as_ref().filter(|_| !replay_only) {
+        if let Some(g) = request.ghost.as_ref().filter(|g| !replay_only && (g.replay_text.is_some() || !g.extra.is_empty() || !g.replay_id.is_empty())) {
             let model_for = |truck: &str| {
                 built
                     .ghost_models
@@ -2144,10 +2144,20 @@ impl Game {
                     .or_else(|| built.ghost_models.first())
                     .map_or(0, |(_, m)| *m)
             };
+            let hard = g.hard;
+            let mut ghost_no = 0usize;
             let mut add = |replay: openphotex::mtm::replay::MtmReplay, truck: &str| {
-                let file = replay.vehicles.first().map(|v| v.truck.clone()).filter(|s| !s.is_empty()).unwrap_or_else(|| truck.to_string());
-                let truck_name = self.catalog.truck_name(&file);
-                app.add_ghost(&replay, model_for(truck), world_ft, truck_name);
+                let index = ghost_no;
+                ghost_no += 1;
+                if hard {
+                    if let Some(&truck_i) = built.ghost_trucks.get(index) {
+                        app.add_hard_ghost(&replay, truck_i, world_ft);
+                    }
+                } else {
+                    let file = replay.vehicles.first().map(|v| v.truck.clone()).filter(|s| !s.is_empty()).unwrap_or_else(|| truck.to_string());
+                    let truck_name = self.catalog.truck_name(&file);
+                    app.add_ghost(&replay, model_for(truck), world_ft, truck_name);
+                }
             };
             let primary = if let Some(text) = &g.replay_text {
                 crate::replay::read_replay(text.as_bytes()).ok().map(|(r, _)| r)
@@ -2638,7 +2648,7 @@ impl Game {
             drag: None,
             net: None,
             game_mode,
-            ghost: Some(GhostRaceParams { replay_id: id.to_string(), truck: ghost_truck, conditions, replay_text: None, extra: Vec::new() }),
+            ghost: Some(GhostRaceParams { replay_id: id.to_string(), truck: ghost_truck, conditions, replay_text: None, extra: Vec::new(), hard: false, live_slot: None, grid_slots: Vec::new() }),
             conditions: None,
         };
         // A ghost race starts outside the normal Races flow: leave Hall off the stack beneath the Winner's Circle, or

@@ -24,7 +24,7 @@ pub const POSTER_H: f32 = 310.0;
 pub const BIG_POSTER_X: f32 = 150.0;
 pub const BIG_POSTER_Y: f32 = 0.0;
 pub const BIG_POSTER_SCALE: f32 = 480.0 / POSTER_H;
-pub const GHOSTS: [&str; 2] = ["soft", "hard"];
+pub const GHOSTS: [&str; 3] = ["soft", "hard", "pack"];
 pub const SLOT_OPTS: [u8; 7] = [2, 3, 4, 5, 6, 7, 8];
 pub const LAP_OPTS: u8 = 99;
 /// The first fixture event's id (used by the event-flow dev checks: race an existing event, then build a poster).
@@ -97,7 +97,7 @@ pub struct MudroomRules {
     /// The selected track's file (`TPARK.SIT`, or a custom track's file), taken from the Races screen.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub track_file: Option<String>,
-    /// `soft` or `hard`.
+    /// `soft`, `hard`, or `pack` (PACK RACE: every submitted ghost is hard in every racer's attempt).
     pub ghost: String,
     /// The Races screen's weather (`CONDITIONS`: `CLEAR`, `CLOUDY`, ..., `SNOW`, `DUSK`, ...).
     pub condition: String,
@@ -118,7 +118,7 @@ impl MudroomRules {
         self.track = if track.is_empty() { TRACKS[0].into() } else { track };
         self.track_file = self.track_file.as_deref().map(str::trim).filter(|f| !f.is_empty()).map(str::to_uppercase);
         let ghost = self.ghost.to_lowercase();
-        self.ghost = if ghost == "hard" { "hard".into() } else { "soft".into() };
+        self.ghost = match ghost.as_str() { "hard" => "hard".into(), "pack" => "pack".into(), _ => "soft".into() };
         self.condition = clean_condition(&self.condition);
         self
     }
@@ -166,7 +166,7 @@ impl MudroomRules {
     pub fn settings_line(&self) -> String {
         let laps = if self.laps == 1 { "1 Lap".into() } else { format!("{} Laps", self.laps) };
         let attempts = if self.attempts < 0 { "Unlimited Attempts".into() } else if self.attempts == 1 { "1 Attempt".into() } else { format!("{} Attempts", self.attempts) };
-        let ghost = match self.ghost.as_str() { "hard" => "Hard Ghost", _ => "Soft Ghost" };
+        let ghost = match self.ghost.as_str() { "hard" => "Hard Ghost", "pack" => "Pack Race", _ => "Soft Ghost" };
         let weather = crate::weather::weather_name(weather_index(&self.condition) as i32);
         format!("{} Trucks · {} · {} · {} · {}", self.slots, laps, attempts, ghost, weather)
     }
@@ -230,6 +230,16 @@ impl Default for MudroomAttempt {
     fn default() -> MudroomAttempt {
         MudroomAttempt { time_ms: 0, wheels_lost: 0, shot: None, shot_image: None, replay_text: None, truck_file: None, abandoned: false, at_ms: 0 }
     }
+}
+
+/// One ghost entry for a racer's attempt, with the grid slot that racer owns in the event lineup (`racers` order: the
+/// presenter is slot 0, the next racer slot 1, and so on). PACK races start each racer's live truck on their own slot
+/// and every ghost on its owner's slot.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MudroomGhostEntry {
+    pub truck: String,
+    pub replay: String,
+    pub grid_slot: usize,
 }
 
 /// A racer on an event: slot 0 is the presenter (host), the rest fill `THE LINEUP`.
@@ -1134,19 +1144,20 @@ impl MudroomData {
         }
     }
 
-    /// The soft ghosts of an event: every racer who submitted a replay, except `player_id`'s own (their own run is
-    /// set aside while choosing a new one). Each is `(truck, replay_text)`.
-    pub fn event_ghosts(&self, event_id: &str, player_id: &str) -> Vec<(String, String)> {
+    /// The ghosts of an event with the grid slot each racer owns in racer/lineup order: every racer who submitted a
+    /// replay, except `player_id`'s own (their own run is set aside while choosing a new one).
+    pub fn event_ghost_entries(&self, event_id: &str, player_id: &str) -> Vec<MudroomGhostEntry> {
         let Some(ev) = self.event(event_id) else { return Vec::new() };
-        let mut out: Vec<(String, String)> = Vec::new();
-        for r in &ev.racers {
+        let max_slot = ev.rules.slots.saturating_sub(1) as usize;
+        let mut out: Vec<MudroomGhostEntry> = Vec::new();
+        for (i, r) in ev.racers.iter().enumerate() {
             if r.id == player_id {
                 continue;
             }
             if let Some(text) = r.ghost_replay.as_ref().filter(|t| !t.is_empty()) {
                 let truck = r.ghost_truck.clone().or_else(|| ev.ghost_truck.clone()).unwrap_or_else(|| "BIGFOOT.TRK".into());
-                if !out.iter().any(|(_, t)| t == text) {
-                    out.push((truck, text.clone()));
+                if !out.iter().any(|g| g.replay == *text) {
+                    out.push(MudroomGhostEntry { truck, replay: text.clone(), grid_slot: i.min(max_slot) });
                 }
             }
         }
@@ -1154,11 +1165,16 @@ impl MudroomData {
             if let Some(text) = ev.ghost_replay.as_ref().filter(|t| !t.is_empty()) {
                 if ev.host_id != player_id {
                     let truck = ev.ghost_truck.clone().unwrap_or_else(|| "BIGFOOT.TRK".into());
-                    out.push((truck, text.clone()));
+                    out.push(MudroomGhostEntry { truck, replay: text.clone(), grid_slot: 0 });
                 }
             }
         }
         out
+    }
+
+    /// The ghosts of an event as `(truck, replay_text)`, every racer who submitted a replay except `player_id`'s own.
+    pub fn event_ghosts(&self, event_id: &str, player_id: &str) -> Vec<(String, String)> {
+        self.event_ghost_entries(event_id, player_id).into_iter().map(|g| (g.truck, g.replay)).collect()
     }
 
     /// Copies an own event back into the draft (COPY EVENT).
@@ -1482,7 +1498,8 @@ impl MudroomData {
         } else if self.event(event_id).is_some_and(|e| e.racers.iter().find(|r| r.id == pid).is_some_and(|r| r.attempts > 1)) {
             format!("TIME POSTED · {}", fmt_time(time_ms))
         } else {
-            format!("YOU’RE IN! Slot {} of {}.", slot, slots)
+            // Just joined an open slot: no toast is needed for the normal joining flow.
+            String::new()
         }
     }
 
@@ -1940,6 +1957,8 @@ mod tests {
         // My own ghost is left out while I choose a new run.
         let ghosts = data.event_ghosts(FIRST_EVENT_ID, "me");
         assert_eq!(ghosts, vec![("BIGFOOT.TRK".to_string(), "HOST REPLAY".to_string()), ("RABBIT.TRK".to_string(), "RABBIT REPLAY".to_string())]);
+        let entries = data.event_ghost_entries(FIRST_EVENT_ID, "me");
+        assert_eq!(entries.iter().map(|g| g.grid_slot).collect::<Vec<_>>(), vec![0, 1], "ghosts keep their owners' lineup grid slots");
         // For someone else my ghost is included and theirs is left out.
         let other = data.event_ghosts(FIRST_EVENT_ID, "rabbit");
         assert!(other.iter().any(|(_, r)| r == "HOST REPLAY"));
@@ -2331,7 +2350,7 @@ mod tests {
         fresh.ensure_seeded("Newbie");
         fresh.player_id = "newbie".into();
         let toast = fresh.record_event_run(FIRST_EVENT_ID, "Newbie", 101_000, 0);
-        assert_eq!(toast, "YOU’RE IN! Slot 5 of 8.");
+        assert!(toast.is_empty(), "joining an open slot shows no slot toast");
         assert_eq!(fresh.open, MudroomOpen::Detail { id: FIRST_EVENT_ID.into() });
         assert_eq!(fresh.draft.time_ms, None);
         assert_eq!(fresh.event(FIRST_EVENT_ID).unwrap().racer("newbie").unwrap().attempts, 1);
@@ -2526,5 +2545,19 @@ mod tests {
         let ev = data.event("scrapyard").unwrap();
         assert!(ev.cancelled);
         assert!(ev.host().is_some());
+    }
+
+    #[test]
+    fn pack_race_is_a_ghost_rule_and_keeps_its_name_through_a_draft() {
+        let rules = MudroomRules { ghost: "PACK".into(), ..Default::default() }.clamped();
+        assert_eq!(rules.ghost, "pack");
+        assert_eq!(rules.settings_line(), "8 Trucks · 1 Lap · 3 Attempts · Pack Race · Clear");
+        // Unknown ghost names still fall back to soft.
+        assert_eq!(MudroomRules { ghost: "turbo".into(), ..Default::default() }.clamped().ghost, "soft");
+        let mut data = MudroomData::default();
+        data.player_id = "me".into();
+        data.new_draft();
+        data.draft.ghost = "pack".into();
+        assert_eq!(data.draft.rules().ghost, "pack");
     }
 }
