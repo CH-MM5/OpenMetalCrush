@@ -1445,9 +1445,7 @@ impl MudroomData {
         let prev_best = self.event(event_id).and_then(|e| e.racer(&pid)).map_or(0, |r| r.best_ms);
         let mut member = false;
         let mut slot = 0usize;
-        let mut slots = 8usize;
         if let Some(ev) = self.event_mut(event_id) {
-            slots = ev.rules.slots.max(2) as usize;
             let pos = ev.racers.iter().position(|r| r.id == pid);
             match pos {
                 Some(i) => {
