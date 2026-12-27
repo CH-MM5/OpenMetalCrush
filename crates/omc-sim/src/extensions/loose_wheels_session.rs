@@ -62,7 +62,9 @@ fn clock(s: &Session) -> f64 {
 
 impl LooseWheelsRuntime {
     fn judged(s: &Session, i: usize) -> bool {
-        s.trucks.get(i).is_some_and(|t| !t.remote)
+        // Replay ghost trucks are driven from their recording, not from this race's wear/hits: a live bump must not
+        // pop a ghost's wheels off and leave it stuck on its stubs.
+        s.trucks.get(i).is_some_and(|t| !t.remote && !t.ghost)
     }
 
     fn wait_of(&self, s: &Session, i: usize) -> f64 {
@@ -185,7 +187,7 @@ impl ExtensionRuntime for LooseWheelsRuntime {
 
     /// Before each truck's step: a lost wheel has no grip and a stub drags; the pit crew holds the truck still.
     fn after_truck_step(&mut self, s: &mut Session, i: usize) {
-        if s.trucks[i].remote {
+        if s.trucks[i].remote || s.trucks[i].ghost {
             return;
         }
         let step = s.world.step;
