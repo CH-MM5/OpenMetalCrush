@@ -1299,17 +1299,15 @@ impl Mudroom {
             return Err("No truck is available to race.".into());
         };
         let driver = ctx.data.profiles.current_driver().clone();
-        let pid = ctx.data.mudroom.player_id.clone();
-        let ghosts = ctx.data.mudroom.event_ghost_entries(&ev.id, &pid);
-        let pack = rules.ghost == "pack";
-        // PACK race: every racer owns a grid slot in lineup order (host 0, next racer 1...). This live runner starts
-        // on their own slot (the next open slot when they are about to join) and every ghost on its owner's slot.
-        let live_slot = pack.then(|| {
-            let joined = ev.racers.iter().position(|r| r.id == pid).unwrap_or(ev.racers.len());
-            joined.min(ev.rules.slots.saturating_sub(1) as usize)
-        });
-        let grid_slots: Vec<usize> = if pack { ghosts.iter().map(|g| g.grid_slot).collect() } else { Vec::new() };
-        let ghost = if ghosts.is_empty() && !pack {
+        let ghosts = ctx.data.mudroom.event_ghost_entries(event_id, &pid);
+        let lineup = matches!(rules.ghost.as_str(), "hard" | "firm");
+        let firm = rules.ghost == "firm";
+        let elastic = rules.ghost == "elastic";
+        // HARD/FIRM: every racer owns a grid slot in lineup order (host 0, next racer 1...). This live runner starts on
+        // their own slot (the next open slot when they are about to join) and every ghost on its owner's slot.
+        let live_slot = lineup.then(|| joined_index.min(rules.slots.saturating_sub(1) as usize));
+        let grid_slots: Vec<usize> = if lineup { ghosts.iter().map(|g| g.grid_slot).collect() } else { Vec::new() };
+        let ghost = if ghosts.is_empty() && !lineup {
             None
         } else {
             let extra = ghosts.iter().skip(1).map(|g| GhostRaceRun { truck: g.truck.clone(), replay_text: g.replay.clone() }).collect();
@@ -1319,12 +1317,13 @@ impl Mudroom {
                 conditions: None,
                 replay_text: ghosts.first().map(|g| g.replay.clone()),
                 extra,
-                hard: pack,
+                hard: lineup,
+                firm,
+                elastic,
                 live_slot,
                 grid_slots,
             })
         };
-        let conditions = ev.conditions.clone();
         let req = RaceRequest {
             track: track.file.clone(),
             mode: if track.race_type.is_empty() { "circuit".into() } else { track.race_type.clone() },
@@ -1373,11 +1372,12 @@ impl Mudroom {
             return Err("No truck is available to race.".into());
         };
         let driver = ctx.data.profiles.current_driver().clone();
-        // A PACK draft qualifies from grid slot 0: the host owns slot 0 in the new event, so the recorded replay that
-        // becomes the host's ghost starts there.
-        let pack = rules.ghost == "pack";
+        // A HARD or FIRM draft qualifies from grid slot 0: the host owns slot 0 in the new event, so the recorded
+        // replay that becomes the host's ghost starts there.
+        let lineup = matches!(rules.ghost.as_str(), "hard" | "firm");
+        let elastic = rules.ghost == "elastic";
         let ghost_text = ctx.data.mudroom.draft.ghost_replay.clone().filter(|r| !r.is_empty() && ctx.data.mudroom.draft.runs > 0);
-        let ghost = if ghost_text.is_some() || pack {
+        let ghost = if ghost_text.is_some() || lineup {
             Some(GhostRaceParams {
                 replay_id: String::new(),
                 truck: ctx.data.mudroom.draft.ghost_truck.clone().unwrap_or_else(|| truck.clone()),
@@ -1385,7 +1385,9 @@ impl Mudroom {
                 replay_text: ghost_text,
                 extra: Vec::new(),
                 hard: false,
-                live_slot: pack.then_some(0),
+                firm: false,
+                elastic,
+                live_slot: lineup.then_some(0),
                 grid_slots: Vec::new(),
             })
         } else {
@@ -2281,32 +2283,40 @@ mod tests {
     }
 
     #[test]
-    fn a_pack_event_asks_for_hard_ghosts_in_the_race() {
+    fn hard_and_firm_events_send_solid_ghosts_with_their_modes() {
         let mut h = Harness::new();
         h.catalog.tracks.push(omc_rules::catalog::CatalogTrack { file: "JUNK.SIT".into(), name: "Farm Road 29".into(), race_type: "circuit".into(), ..Default::default() });
         h.catalog.trucks.push(omc_rules::catalog::CatalogTruck { file: "BIGFOOT.TRK".into(), name: "Bigfoot".into(), ..Default::default() });
         h.catalog.tracks.push(omc_rules::catalog::CatalogTrack { file: "JUNK2.SIT".into(), name: "Scrapyard Run".into(), race_type: "circuit".into(), ..Default::default() });
         let net = NetView::default();
         let (mut s, _) = h.with(&net, |ctx| Mudroom::new(ctx));
-        {
-            let ev = h.data.mudroom.event_mut(FIRST_EVENT_ID).unwrap();
-            ev.rules.track = "FARM ROAD 29".into();
-            ev.rules.track_file = Some("JUNK.SIT".into());
-            ev.rules.ghost = "pack".into();
-            ev.racers[0].ghost_replay = Some("HOST GHOST".into());
-            ev.racers[0].ghost_truck = Some("BIGFOOT.TRK".into());
+        for (mode, firm_expected, hard_expected, elastic_expected) in [
+            ("hard", false, true, false),
+            ("firm", true, true, false),
+            ("elastic", false, false, true),
+        ] {
+            {
+                let ev = h.data.mudroom.event_mut(FIRST_EVENT_ID).unwrap();
+                ev.rules.track = "FARM ROAD 29".into();
+                ev.rules.track_file = Some("JUNK.SIT".into());
+                ev.rules.ghost = mode.into();
+                ev.racers[0].ghost_replay = Some("HOST GHOST".into());
+                ev.racers[0].ghost_truck = Some("BIGFOOT.TRK".into());
+            }
+            let _ = h.frame(&mut s, &net, Some([200.0, 274.0]), "", vec![]);
+            let (_, actions) = h.frame(&mut s, &net, Some([567.0, 430.0]), "", vec![]);
+            let req = actions.iter().find_map(|a| match a {
+                MenuAction::StartRace(req) => Some(req),
+                _ => None,
+            }).unwrap_or_else(|| panic!("GO starts a {mode} race"));
+            let ghost = req.ghost.as_ref().expect("ghosts from the event");
+            assert_eq!(ghost.hard, hard_expected, "only HARD and FIRM send solid ghosts: {mode}");
+            assert_eq!(ghost.firm, firm_expected, "only FIRM ghosts are knockable off course");
+            assert_eq!(ghost.elastic, elastic_expected, "ELASTIC sends elastic recorded ghosts");
+            assert_eq!(ghost.replay_text.as_deref(), Some("HOST GHOST"));
+            assert_eq!(ghost.live_slot.is_some(), hard_expected, "{mode} live-slot behavior");
+            assert_eq!(ghost.grid_slots, if hard_expected { vec![0] } else { Vec::new() }, "{mode} ghost grid");
         }
-        let _ = h.frame(&mut s, &net, Some([200.0, 274.0]), "", vec![]);
-        let (_, actions) = h.frame(&mut s, &net, Some([567.0, 430.0]), "", vec![]);
-        let req = actions.iter().find_map(|a| match a {
-            MenuAction::StartRace(req) => Some(req),
-            _ => None,
-        }).expect("GO starts a pack race");
-        let ghost = req.ghost.as_ref().expect("ghosts from the event");
-        assert!(ghost.hard, "a PACK event sends hard ghosts");
-        assert_eq!(ghost.replay_text.as_deref(), Some("HOST GHOST"));
-        assert!(ghost.live_slot.is_some(), "PACK starts the live racer on their lineup slot");
-        assert_eq!(ghost.grid_slots, vec![0], "the host ghost starts on the host's own slot");
     }
 
     #[test]

@@ -2151,12 +2151,12 @@ impl Game {
                 ghost_no += 1;
                 if hard {
                     if let Some(&truck_i) = built.ghost_trucks.get(index) {
-                        app.add_hard_ghost(&replay, truck_i, world_ft);
+                        app.add_hard_ghost(&replay, truck_i, world_ft, g.firm);
                     }
                 } else {
                     let file = replay.vehicles.first().map(|v| v.truck.clone()).filter(|s| !s.is_empty()).unwrap_or_else(|| truck.to_string());
                     let truck_name = self.catalog.truck_name(&file);
-                    app.add_ghost(&replay, model_for(truck), world_ft, truck_name);
+                    app.add_ghost(&replay, model_for(truck), world_ft, truck_name, g.elastic);
                 }
             };
             let primary = if let Some(text) = &g.replay_text {
@@ -2648,7 +2648,7 @@ impl Game {
             drag: None,
             net: None,
             game_mode,
-            ghost: Some(GhostRaceParams { replay_id: id.to_string(), truck: ghost_truck, conditions, replay_text: None, extra: Vec::new(), hard: false, live_slot: None, grid_slots: Vec::new() }),
+            ghost: Some(GhostRaceParams { replay_id: id.to_string(), truck: ghost_truck, conditions, replay_text: None, extra: Vec::new(), hard: false, firm: false, elastic: false, live_slot: None, grid_slots: Vec::new() }),
             conditions: None,
         };
         // A ghost race starts outside the normal Races flow: leave Hall off the stack beneath the Winner's Circle, or

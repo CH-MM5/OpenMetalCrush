@@ -361,8 +361,13 @@ fn poster_canvas(event: &MudroomEvent) -> Canvas {
     );
     let weather = omc_rules::weather::weather_name(omc_rules::mudroom::weather_index(&event.rules.condition) as i32).to_uppercase();
     let second = format!(
-        "{} GHOST · {}",
-        if event.rules.ghost == "hard" { "HARD" } else { "SOFT" },
+        "{} · {}",
+        match event.rules.ghost.as_str() {
+            "hard" => "HARD GHOST",
+            "firm" => "FIRM GHOST",
+            "elastic" => "ELASTIC GHOST",
+            _ => "SOFT GHOST",
+        },
         weather
     );
     let mut f1 = 15.0f32;

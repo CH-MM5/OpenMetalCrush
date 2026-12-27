@@ -24,7 +24,7 @@ pub const POSTER_H: f32 = 310.0;
 pub const BIG_POSTER_X: f32 = 150.0;
 pub const BIG_POSTER_Y: f32 = 0.0;
 pub const BIG_POSTER_SCALE: f32 = 480.0 / POSTER_H;
-pub const GHOSTS: [&str; 3] = ["soft", "hard", "pack"];
+pub const GHOSTS: [&str; 4] = ["soft", "hard", "firm", "elastic"];
 pub const SLOT_OPTS: [u8; 7] = [2, 3, 4, 5, 6, 7, 8];
 pub const LAP_OPTS: u8 = 99;
 /// The first fixture event's id (used by the event-flow dev checks: race an existing event, then build a poster).
@@ -97,7 +97,8 @@ pub struct MudroomRules {
     /// The selected track's file (`TPARK.SIT`, or a custom track's file), taken from the Races screen.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub track_file: Option<String>,
-    /// `soft`, `hard`, or `pack` (PACK RACE: every submitted ghost is hard in every racer's attempt).
+    /// `soft`, `hard` (all ghosts solid, kept on their recorded line), or `firm` (all ghosts solid and knockable off
+    /// course).
     pub ghost: String,
     /// The Races screen's weather (`CONDITIONS`: `CLEAR`, `CLOUDY`, ..., `SNOW`, `DUSK`, ...).
     pub condition: String,
@@ -118,7 +119,12 @@ impl MudroomRules {
         self.track = if track.is_empty() { TRACKS[0].into() } else { track };
         self.track_file = self.track_file.as_deref().map(str::trim).filter(|f| !f.is_empty()).map(str::to_uppercase);
         let ghost = self.ghost.to_lowercase();
-        self.ghost = match ghost.as_str() { "hard" => "hard".into(), "pack" => "pack".into(), _ => "soft".into() };
+        self.ghost = match ghost.as_str() {
+            "hard" => "hard".into(),
+            "firm" => "firm".into(),
+            "elastic" => "elastic".into(),
+            _ => "soft".into(),
+        };
         self.condition = clean_condition(&self.condition);
         self
     }
@@ -166,7 +172,12 @@ impl MudroomRules {
     pub fn settings_line(&self) -> String {
         let laps = if self.laps == 1 { "1 Lap".into() } else { format!("{} Laps", self.laps) };
         let attempts = if self.attempts < 0 { "Unlimited Attempts".into() } else if self.attempts == 1 { "1 Attempt".into() } else { format!("{} Attempts", self.attempts) };
-        let ghost = match self.ghost.as_str() { "hard" => "Hard Ghost", "pack" => "Pack Race", _ => "Soft Ghost" };
+        let ghost = match self.ghost.as_str() {
+            "hard" => "Hard Ghost",
+            "firm" => "Firm Ghost",
+            "elastic" => "Elastic Ghost",
+            _ => "Soft Ghost",
+        };
         let weather = crate::weather::weather_name(weather_index(&self.condition) as i32);
         format!("{} Trucks · {} · {} · {} · {}", self.slots, laps, attempts, ghost, weather)
     }
@@ -233,8 +244,8 @@ impl Default for MudroomAttempt {
 }
 
 /// One ghost entry for a racer's attempt, with the grid slot that racer owns in the event lineup (`racers` order: the
-/// presenter is slot 0, the next racer slot 1, and so on). PACK races start each racer's live truck on their own slot
-/// and every ghost on its owner's slot.
+/// presenter is slot 0, the next racer slot 1, and so on). HARD and FIRM races start each racer's live truck on their
+/// own slot and every ghost on its owner's slot.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MudroomGhostEntry {
     pub truck: String,
@@ -2546,16 +2557,28 @@ mod tests {
     }
 
     #[test]
-    fn pack_race_is_a_ghost_rule_and_keeps_its_name_through_a_draft() {
-        let rules = MudroomRules { ghost: "PACK".into(), ..Default::default() }.clamped();
-        assert_eq!(rules.ghost, "pack");
-        assert_eq!(rules.settings_line(), "8 Trucks · 1 Lap · 3 Attempts · Pack Race · Clear");
-        // Unknown ghost names still fall back to soft.
+    fn hard_and_firm_are_ghost_rules_and_keep_their_names_through_a_draft() {
+        let hard = MudroomRules { ghost: "HARD".into(), ..Default::default() }.clamped();
+        assert_eq!(hard.ghost, "hard");
+        assert_eq!(hard.settings_line(), "8 Trucks · 1 Lap · 3 Attempts · Hard Ghost · Clear");
+        let firm = MudroomRules { ghost: "FIRM".into(), ..Default::default() }.clamped();
+        assert_eq!(firm.ghost, "firm");
+        assert_eq!(firm.settings_line(), "8 Trucks · 1 Lap · 3 Attempts · Firm Ghost · Clear");
+        let elastic = MudroomRules { ghost: "ELASTIC".into(), ..Default::default() }.clamped();
+        assert_eq!(elastic.ghost, "elastic");
+        assert_eq!(elastic.settings_line(), "8 Trucks · 1 Lap · 3 Attempts · Elastic Ghost · Clear");
+        assert_eq!(GHOSTS, ["soft", "hard", "firm", "elastic"]);
+        // Unknown ghost names (including the old working name) fall back to soft; there is no pack alias.
+        assert_eq!(MudroomRules { ghost: "pack".into(), ..Default::default() }.clamped().ghost, "soft");
         assert_eq!(MudroomRules { ghost: "turbo".into(), ..Default::default() }.clamped().ghost, "soft");
         let mut data = MudroomData::default();
         data.player_id = "me".into();
         data.new_draft();
-        data.draft.ghost = "pack".into();
-        assert_eq!(data.draft.rules().ghost, "pack");
+        data.draft.ghost = "hard".into();
+        assert_eq!(data.draft.rules().ghost, "hard");
+        data.draft.ghost = "firm".into();
+        assert_eq!(data.draft.rules().ghost, "firm");
+        data.draft.ghost = "elastic".into();
+        assert_eq!(data.draft.rules().ghost, "elastic");
     }
 }

@@ -1231,8 +1231,8 @@ impl App {
 
     /// Adds a recorded run to race against as a see-through ghost, with its truck's model index among the race's built
     /// trucks and name.
-    pub(crate) fn add_ghost(&mut self, replay: &openphotex::mtm::replay::MtmReplay, model: usize, world_ft: f64, truck_name: String) {
-        self.ghosts.push(crate::ghost_race::LiveGhost::new(replay, model, world_ft).with_truck_name(truck_name));
+    pub(crate) fn add_ghost(&mut self, replay: &openphotex::mtm::replay::MtmReplay, model: usize, world_ft: f64, truck_name: String, elastic: bool) {
+        self.ghosts.push(crate::ghost_race::LiveGhost::new(replay, model, world_ft).with_truck_name(truck_name).with_elastic(elastic));
     }
 
     /// Adds a Mudroom HARD or FIRM hard ghost: its session truck is already in the race (built from the recorded truck);
@@ -2503,11 +2503,13 @@ impl App {
         // best lap. Their pose uses the trucks' drawn time, not the last tick's time, or they step at tick cadence.
         let ghost_time = omc_rules::draw_time::drawn_time(frame.time, alpha, STEP);
         let human_driver = self.names.first().map(String::as_str).unwrap_or("");
+        let race_started = frame.race.as_ref().is_some_and(|r| r.started);
+        let player_at = shown.first().map(|p| p.pos);
         let mut ghost_list: Vec<(usize, omc_rules::extensions::time_attack::GhostFrame)> = Vec::new();
         let mut map_ghosts: Vec<crate::race_hud::MapGhost> = Vec::new();
         let mut ghost_huds: Vec<race_hud::HudTruck> = Vec::new();
-        for g in &self.ghosts {
-            if let Some(mut f) = g.frame(ghost_time) {
+        for g in &mut self.ghosts {
+            if let Some(mut f) = g.frame(ghost_time, player_at, race_started) {
                 if let (Some(ground), Some(seat)) = (self.ground.as_deref(), self.seats.get(g.model())) {
                     f = crate::ghost_race::seat_frame(f, ground, seat, ground.ice_level_ft(self.weather));
                 }

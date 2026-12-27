@@ -12,6 +12,32 @@ use openphotex::mtm::replay::MtmReplay;
 /// The axles' travel a replay draws them at (`createPlayback`'s `restTravel`; the ghost has no suspension history).
 const REST_TRAVEL: f64 = -4.0;
 
+/// ELASTIC ghosts: within this distance of the live truck they run at recorded speed.
+const ELASTIC_START_FT: f64 = 20.0;
+/// ELASTIC ghosts: by this distance ahead or behind they reach their slowest/fastest playback rate.
+const ELASTIC_FULL_FT: f64 = 180.0;
+/// ELASTIC ghosts: slowest recorded-speed share when far ahead.
+const ELASTIC_MIN_RATE: f64 = 0.5;
+/// ELASTIC ghosts: fastest recorded-speed multiple when far behind.
+const ELASTIC_MAX_RATE: f64 = 1.8;
+/// ELASTIC ghosts: seconds for the playback rate to ease toward its distance target (no jolts).
+const ELASTIC_RATE_SMOOTH_S: f64 = 0.35;
+
+fn smoothstep01(u: f64) -> f64 {
+    let u = u.clamp(0.0, 1.0);
+    u * u * (3.0 - 2.0 * u)
+}
+
+/// Playback speed multiple for an elastic ghost a signed distance ahead of the live truck (negative means behind).
+pub(crate) fn elastic_rate_for_gap(gap_ft: f64) -> f64 {
+    let blend = smoothstep01((gap_ft.abs() - ELASTIC_START_FT) / (ELASTIC_FULL_FT - ELASTIC_START_FT));
+    if gap_ft >= 0.0 {
+        1.0 - (1.0 - ELASTIC_MIN_RATE) * blend
+    } else {
+        1.0 + (ELASTIC_MAX_RATE - 1.0) * blend
+    }
+}
+
 /// A recorded run played live as a ghost, and the model of its truck in the race's built tracks.
 pub struct LiveGhost {
     playback: Playback,
@@ -19,6 +45,12 @@ pub struct LiveGhost {
     /// The recorded human driver's name and the recorded truck's catalogue name (for the course map).
     driver: String,
     truck_name: String,
+    world_ft: f64,
+    /// ELASTIC mode: warp the playback clock smoothly to stay near the live truck.
+    elastic: bool,
+    elastic_offset: f64,
+    elastic_rate: f64,
+    elastic_prev_time: Option<f64>,
 }
 
 impl LiveGhost {
@@ -30,6 +62,11 @@ impl LiveGhost {
             model,
             driver: vehicle.map(|v| v.driver.clone()).unwrap_or_default(),
             truck_name: vehicle.map(|v| v.truck.clone()).unwrap_or_default(),
+            world_ft,
+            elastic: false,
+            elastic_offset: 0.0,
+            elastic_rate: 1.0,
+            elastic_prev_time: None,
         }
     }
 
@@ -41,15 +78,57 @@ impl LiveGhost {
         self
     }
 
+    /// ELASTIC mode: the ghost speeds up when behind and slows down when ahead, easing between its recorded speed
+    /// near the live truck and its bounds far away, while staying on the recorded racing line.
+    pub fn with_elastic(mut self, elastic: bool) -> Self {
+        self.elastic = elastic;
+        self
+    }
+
     /// The model the ghost is drawn with.
     pub fn model(&self) -> usize {
         self.model
     }
 
     /// The ghost's pose at the race's session time (`SimFrame::time`), aligned with the recording's first frame.
-    /// Before the recording starts it holds the first pose; after it ends it holds the last.
-    pub fn frame(&self, session_time: f64) -> Option<GhostFrame> {
-        let t = session_time - self.playback.start_time();
+    /// Before the recording starts it holds the first pose; after it ends it holds the last. In ELASTIC mode
+    /// `player_at` is the live truck's position and `race_started` gates the playback-speed adjustment.
+    pub fn frame(&mut self, session_time: f64, player_at: Option<[f64; 3]>, race_started: bool) -> Option<GhostFrame> {
+        if self.elastic {
+            let start = self.playback.start_time();
+            let prev = self.elastic_prev_time.replace(session_time);
+            if !race_started || session_time < start {
+                self.elastic_offset = 0.0;
+                self.elastic_rate = 1.0;
+            } else if let Some(prev) = prev {
+                let dt = (session_time - prev).clamp(0.0, 0.1);
+                if session_time < prev - 0.05 {
+                    self.elastic_offset = 0.0;
+                    self.elastic_rate = 1.0;
+                } else if dt > 0.0 {
+                    let play_rel = (session_time + self.elastic_offset - start).clamp(0.0, self.playback.duration);
+                    if let (Some(p), Some(player)) = (
+                        self.playback.at(play_rel).trucks.first().copied().flatten(),
+                        player_at,
+                    ) {
+                        let ghost_at = omc_rules::replay::nearest_copy(p.pos, player, self.world_ft);
+                        let (dx, dz) = (player[0] - ghost_at[0], player[2] - ghost_at[2]);
+                        let (hx, hz) = (p.matrix[2], p.matrix[8]);
+                        let hl = (hx * hx + hz * hz).sqrt().max(1e-9);
+                        let ahead = -(dx * hx + dz * hz) / hl;
+                        let target = elastic_rate_for_gap(ahead);
+                        let k = 1.0 - (-dt / ELASTIC_RATE_SMOOTH_S).exp();
+                        self.elastic_rate += (target - self.elastic_rate) * k;
+                    }
+                    self.elastic_offset += (self.elastic_rate - 1.0) * dt;
+                    let min_off = start - session_time;
+                    let max_off = start + self.playback.duration - session_time;
+                    self.elastic_offset = self.elastic_offset.clamp(min_off, max_off);
+                }
+            }
+        }
+        let play_time = session_time + if self.elastic { self.elastic_offset } else { 0.0 };
+        let t = play_time - self.playback.start_time();
         let played = self.playback.at(t).trucks.first().copied().flatten()?;
         Some(frame_from_played(&played))
     }
@@ -131,9 +210,9 @@ mod tests {
     #[test]
     fn ghost_follows_the_recording_on_the_race_session_clock() {
         let replay = recorded();
-        let ghost = LiveGhost::new(&replay, 2, 8192.0);
+        let mut ghost = LiveGhost::new(&replay, 2, 8192.0);
         assert_eq!(ghost.model(), 2);
-        let x = |t: f64| ghost.frame(t).expect("a ghost frame").pose.pos[0];
+        let mut x = |t: f64| ghost.frame(t, None, false).expect("a ghost frame").pose.pos[0];
         // The recording's first frame is at 0.25 s session time (its countdown); before it the ghost holds that pose.
         assert!((x(0.0) - 10.0).abs() < 1e-6, "before the first frame: {}", x(0.0));
         assert!((x(0.25) - 10.0).abs() < 1e-6, "first frame: {}", x(0.25));
@@ -146,12 +225,80 @@ mod tests {
     #[test]
     fn the_map_ghost_is_named_after_its_driver_and_prefixed_when_it_matches_the_human() {
         let replay = recorded();
-        let ghost = LiveGhost::new(&replay, 2, 8192.0).with_truck_name("Bigfoot".into());
-        let frame = ghost.frame(0.25).unwrap();
+        let mut ghost = LiveGhost::new(&replay, 2, 8192.0).with_truck_name("Bigfoot".into());
+        let frame = ghost.frame(0.25, None, false).unwrap();
         let same = ghost.map_ghost(frame, "Ann");
         assert_eq!((same.driver.as_str(), same.truck_name.as_str()), ("Ghost Ann", "Bigfoot"));
         assert_eq!((same.pos, same.heading), (frame.pose.pos, frame.pose.euler[2]));
         let other = ghost.map_ghost(frame, "Bob");
         assert_eq!(other.driver, "Ann", "a recorded driver with another name is left as recorded");
+    }
+
+    fn recorded_line() -> MtmReplay {
+        let mut r = ReplayRecorder::new(RecorderConfig {
+            level: "tpark.sit".into(),
+            vehicles: vec![MtmReplayVehicle { truck: "BIGFOOT.TRK".into(), driver: "Ann".into() }],
+            ..Default::default()
+        });
+        for k in 0..=40 {
+            let t = k as f64 * 0.25;
+            r.update(t, &[TruckSnap { pos: [0.0, 10.0, 100.0 + t * 80.0], euler: [0.0, 0.0, 0.0], bvel: [0.0, 0.0, 80.0], gear: 4, ..Default::default() }], &[], &|_| 0, None, None);
+        }
+        r.build(None)
+    }
+
+    #[test]
+    fn elastic_rate_is_actual_speed_nearby_and_smoothly_bounded_far_away() {
+        assert_eq!(elastic_rate_for_gap(0.0), 1.0);
+        assert_eq!(elastic_rate_for_gap(ELASTIC_START_FT - 1.0), 1.0);
+        assert_eq!(elastic_rate_for_gap(-(ELASTIC_START_FT - 1.0)), 1.0);
+        assert!((elastic_rate_for_gap(ELASTIC_FULL_FT) - ELASTIC_MIN_RATE).abs() < 1e-9);
+        assert!((elastic_rate_for_gap(-ELASTIC_FULL_FT) - ELASTIC_MAX_RATE).abs() < 1e-9);
+        assert!(elastic_rate_for_gap(100.0) < 1.0 && elastic_rate_for_gap(100.0) > ELASTIC_MIN_RATE);
+        assert!(elastic_rate_for_gap(-100.0) > 1.0 && elastic_rate_for_gap(-100.0) < ELASTIC_MAX_RATE);
+        // No jump across the nearby-to-far distance range.
+        let mut prev = elastic_rate_for_gap(0.0);
+        for step in 1..=300 {
+            let r = elastic_rate_for_gap(step as f64 * 2.0);
+            assert!((r - prev).abs() < 0.02, "rate jumped at {step}: {prev} -> {r}");
+            prev = r;
+        }
+    }
+
+    #[test]
+    fn elastic_ghost_slows_when_ahead_speeds_up_when_behind_and_eases_between() {
+        let replay = recorded_line();
+        let z = |g: &mut LiveGhost, t: f64, player: Option<[f64; 3]>| g.frame(t, player, true).unwrap().pose.pos[2];
+        // Player far ahead: the ghost is behind and speeds up, gradually (not a jump on the first frame).
+        let mut behind = LiveGhost::new(&replay, 0, 8192.0).with_elastic(true);
+        let mut normal = LiveGhost::new(&replay, 0, 8192.0);
+        let player_ahead = Some([0.0, 10.0, 10_000.0]);
+        let first = z(&mut behind, 0.30, player_ahead);
+        let first_normal = z(&mut normal, 0.30, None);
+        assert!((first - first_normal).abs() < 2.0, "nearby speed starts from actual speed, not a jump");
+        for k in 1..=90 {
+            let t = 0.30 + k as f64 / 60.0;
+            let _ = z(&mut behind, t, player_ahead);
+            let _ = z(&mut normal, t, None);
+        }
+        let t = 0.30 + 90.0 / 60.0;
+        let fast = z(&mut behind, t, player_ahead);
+        let base = z(&mut normal, t, None);
+        assert!(fast > base + 5.0, "behind ghost speeds up: {fast} vs {base}");
+        assert!(behind.elastic_rate > 1.0 && behind.elastic_rate <= ELASTIC_MAX_RATE);
+
+        // Player far behind: the ghost is ahead and slows down.
+        let mut ahead = LiveGhost::new(&replay, 0, 8192.0).with_elastic(true);
+        let mut normal2 = LiveGhost::new(&replay, 0, 8192.0);
+        let player_behind = Some([0.0, 10.0, -10_000.0]);
+        for k in 0..=90 {
+            let t = 0.30 + k as f64 / 60.0;
+            let _ = z(&mut ahead, t, player_behind);
+            let _ = z(&mut normal2, t, None);
+        }
+        let slow = z(&mut ahead, t, player_behind);
+        let base2 = z(&mut normal2, t, None);
+        assert!(slow < base2 - 5.0, "ahead ghost slows down: {slow} vs {base2}");
+        assert!(ahead.elastic_rate < 1.0 && ahead.elastic_rate >= ELASTIC_MIN_RATE);
     }
 }

@@ -156,6 +156,9 @@ pub struct GhostRaceParams {
     /// FIRM mode: a touched hard ghost goes loose and is no longer held to its replay, so it can be smashed off course;
     /// its return drops it 6 ft above the track under the helicopter for a second before setting it down.
     pub firm: bool,
+    /// ELASTIC mode: soft see-through ghosts adjust their playback speed smoothly to stay near the live truck while
+    /// still following their recorded racing line.
+    pub elastic: bool,
     /// All-ghosts lineup grid slot for the live player, in event racer order (first racer slot 0, next slot 1...).
     pub live_slot: Option<usize>,
     /// All-ghosts lineup grid slot for each ghost, in the same order as the primary ghost followed by `extra`.
