@@ -304,6 +304,8 @@ pub struct Game {
     vr_mouse_held: bool,
     /// The controllers' lasers on the menus' pane in the headset (`vr_pane`).
     pane_lasers: crate::vr_pane::PaneLasers,
+    /// `omc watch`'s restart marker (`OMC_WATCH_RESTART`), when the watcher launched this run.
+    watch_restart: Option<PathBuf>,
 }
 
 /// The idle menus' rate, frames a second (OMC only, user 2026-12-07: a laptop ran hot on a still menu redrawn at
@@ -442,6 +444,7 @@ impl Game {
             vr_available,
             vr_mouse_held: false,
             pane_lasers: crate::vr_pane::PaneLasers::default(),
+            watch_restart: std::env::var_os("OMC_WATCH_RESTART").filter(|v| !v.is_empty()).map(PathBuf::from),
         }
     }
 
@@ -785,10 +788,25 @@ impl Game {
             });
             crate::hud_draw::watermark(&mut mark, [size.width as f64, size.height as f64], window.scale_factor(), font.as_ref(), 0.0);
         }
+        let restart_visible = matches!(self.phase, Phase::Menus)
+            && omc_ui::panels::restart::marker_ready(self.args.hidden(), self.watch_restart.as_deref());
+        let mut restart_clicked = false;
         let panel_actions = {
             let (Some(panels), Some(renderer)) = (self.panels.as_mut(), self.renderer.as_mut()) else { return };
-            panels.frame(&window, renderer, &mut self.pads, &mark)
+            if restart_visible {
+                let strings = panels.strings();
+                panels.frame_with(&window, renderer, &mut self.pads, &mark, |ctx| {
+                    restart_clicked = omc_ui::panels::restart::show(ctx, &strings);
+                })
+            } else {
+                panels.frame(&window, renderer, &mut self.pads, &mark)
+            }
         };
+        if restart_clicked {
+            self.exit_code = omc_ui::panels::restart::EXIT_CODE;
+            event_loop.exit();
+            return;
+        }
         let pf = self.preview_frame(preview.as_ref(), dt, map, &mut out, headset);
         let layer = to_layer(&out);
         if let Some(xf) = xf {
