@@ -1244,6 +1244,7 @@ impl App {
         self.pending_hard_ghosts.push(crate::sim_thread::HardGhost {
             truck,
             playback: omc_rules::replay::Playback::new(replay, None, world_ft),
+            controls: crate::sim_thread::GhostControls::new(replay),
             firm,
         });
     }

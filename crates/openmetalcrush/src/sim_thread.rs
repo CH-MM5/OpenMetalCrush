@@ -59,7 +59,105 @@ pub enum SimCommand {
 pub struct HardGhost {
     pub truck: usize,
     pub playback: omc_rules::replay::Playback,
+    pub controls: GhostControls,
     pub firm: bool,
+}
+
+/// The recorded steering, accelerator and brake inputs of a ghost's truck, interpolated from the replay to the
+/// degree the replay knows them: steering and throttle are in the records and samples; brakes and gear only in the
+/// full records. Samples take no brake values, so unknown channels leave the live control alone.
+pub struct GhostControls {
+    steer: Vec<(f64, f64)>,
+    rear_steer: Vec<(f64, f64)>,
+    throttle: Vec<(f64, f64)>,
+    brake_front: Vec<(f64, f64)>,
+    brake_rear: Vec<(f64, f64)>,
+    gear: Vec<(f64, i32)>,
+}
+
+impl GhostControls {
+    pub fn new(replay: &openphotex::mtm::replay::MtmReplay) -> GhostControls {
+        const TPS: f64 = openphotex::mtm::replay::REPLAY_TICKS_PER_SECOND as f64;
+        let first = replay.records.iter().map(|r| r.time).fold(f64::INFINITY, f64::min);
+        let first = if first.is_finite() { first } else { 0.0 };
+        let mut ctl = GhostControls {
+            steer: Vec::new(), rear_steer: Vec::new(), throttle: Vec::new(),
+            brake_front: Vec::new(), brake_rear: Vec::new(), gear: Vec::new(),
+        };
+        let add = |list: &mut Vec<(f64, f64)>, t: f64, v: f64| list.push((t, v));
+        for r in &replay.records {
+            if r.kind != 0 || r.number != 0.0 {
+                continue;
+            }
+            let t = (r.time - first) / TPS;
+            if let Some(s) = r.steering {
+                add(&mut ctl.steer, t, s[0]);
+                add(&mut ctl.rear_steer, t, s[1]);
+            }
+            if let Some(v) = r.throttle {
+                add(&mut ctl.throttle, t, v);
+            }
+            if let Some(v) = r.brake_front {
+                add(&mut ctl.brake_front, t, v);
+            }
+            if let Some(v) = r.brake_rear {
+                add(&mut ctl.brake_rear, t, v);
+            }
+            if let Some(g) = r.gear {
+                ctl.gear.push((t, g.round() as i32));
+            }
+        }
+        for sm in replay.samples.iter().flatten() {
+            if sm.number != 0.0 || sm.time < first {
+                continue;
+            }
+            let t = (sm.time - first) / TPS;
+            add(&mut ctl.steer, t, sm.steering[0]);
+            add(&mut ctl.rear_steer, t, sm.steering[1]);
+            add(&mut ctl.throttle, t, sm.throttle);
+        }
+        let sort = |list: &mut Vec<(f64, f64)>| list.sort_by(|a, b| a.0.total_cmp(&b.0));
+        sort(&mut ctl.steer);
+        sort(&mut ctl.rear_steer);
+        sort(&mut ctl.throttle);
+        sort(&mut ctl.brake_front);
+        sort(&mut ctl.brake_rear);
+        ctl.gear.sort_by(|a, b| a.0.total_cmp(&b.0));
+        ctl
+    }
+
+    fn channel(points: &[(f64, f64)], t: f64) -> Option<f64> {
+        let first = points.first()?;
+        if t <= first.0 {
+            return Some(first.1);
+        }
+        let last = points.last()?;
+        if t >= last.0 {
+            return Some(last.1);
+        }
+        let i = points.partition_point(|p| p.0 <= t);
+        if i == 0 {
+            return Some(first.1);
+        }
+        let (a, b) = (points[i - 1], points[i]);
+        let k = if (b.0 - a.0).abs() < 1e-9 { 1.0 } else { (t - a.0) / (b.0 - a.0) };
+        Some(a.1 + (b.1 - a.1) * k)
+    }
+
+    /// Puts the recorded inputs known at `t` (seconds into the recording) on a released ghost truck; channels the
+    /// replay does not know are left as they are.
+    pub fn apply(&self, t: f64, controls: &mut openphotex_sim::mtm2::ControlState) {
+        if let Some(v) = Self::channel(&self.steer, t) { controls.steer = v; }
+        if let Some(v) = Self::channel(&self.rear_steer, t) { controls.rear_steer = v; }
+        if let Some(v) = Self::channel(&self.throttle, t) { controls.throttle = v.clamp(0.0, 1.0); }
+        if let Some(v) = Self::channel(&self.brake_front, t) { controls.brake_front = v.clamp(0.0, 1.0); }
+        if let Some(v) = Self::channel(&self.brake_rear, t) { controls.brake_rear = v.clamp(0.0, 1.0); }
+        if let Some(&(_, g)) = self.gear.iter().rev().find(|&&(at, _)| at <= t).or_else(|| self.gear.first().map(|x| x)) {
+            if (openphotex_sim::mtm2::gear::PARK..=openphotex_sim::mtm2::gear::THIRD).contains(&g) {
+                controls.gear = g;
+            }
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -84,6 +182,7 @@ enum FirmPhase {
 struct HardGhostState {
     truck: usize,
     playback: omc_rules::replay::Playback,
+    controls: GhostControls,
     /// The lineup grid offset from the replay's first pose; decays to zero over the launch blend window.
     grid_offset: [f64; 3],
     /// FIRM: a touched ghost is released from its replay, then flown back to it.
@@ -235,9 +334,12 @@ fn sync_hard_ghosts(session: &mut omc_sim::Session, ghosts: &mut [HardGhostState
         let phase = g.phase.clone();
         match phase {
             FirmPhase::Loose { since } => {
-                // Real physics owns the bumped ghost. It stays solid to the live truck while it tumbles.
+                // Real physics owns the bumped ghost. It stays solid to the live truck while it tumbles, still
+                // driven by the recording's steering, throttle and brakes so a bump does not make it go limp.
+                let t_rel = sim_time - g.playback.start_time();
                 if let Some(t) = session.trucks.get_mut(g.truck) {
                     t.collidable = true;
+                    g.controls.apply(t_rel, &mut t.state.controls);
                 }
                 if sim_time >= since + FIRM_LOOSE_S {
                     if let Some(t) = session.trucks.get(g.truck) {
@@ -592,7 +694,7 @@ fn run(mut session: Session, rx: Receiver<SimCommand>, mut out: Writer<SimFrame>
                             }
                             _ => [0.0; 3],
                         };
-                        hard_ghosts.push(HardGhostState { truck: g.truck, playback: g.playback, grid_offset, firm: g.firm, phase: FirmPhase::Solid, heli_prev: None, heli_now: None });
+                        hard_ghosts.push(HardGhostState { truck: g.truck, playback: g.playback, controls: g.controls, grid_offset, firm: g.firm, phase: FirmPhase::Solid, heli_prev: None, heli_now: None });
                     }
                 }
                 SimCommand::Record(r) => recorder = Some(r),
@@ -805,10 +907,13 @@ mod tests {
                 ..Default::default()
             }], &[], &|_| 0, None, None);
         }
-        let playback = Playback::new(&rec.build(None), None, session.world.world_ft);
+        let replay = rec.build(None);
+        let playback = Playback::new(&replay, None, session.world.world_ft);
+        let controls = GhostControls::new(&replay);
         HardGhostState {
             truck: 1,
             playback,
+            controls,
             grid_offset: [0.0; 3],
             firm: true,
             phase: FirmPhase::Following { until: 1.0 },
@@ -861,5 +966,52 @@ mod tests {
         assert!(matches!(ghost.phase, FirmPhase::Solid), "the follow phase ends");
         assert!(ghost.heli_now.is_none(), "the helicopter is gone after the drop");
         assert!((session.trucks[1].state.pos[1] - 110.0).abs() < 1.0, "set back on the track: {:?}", session.trucks[1].state.pos);
+    }
+
+    #[test]
+    fn a_bumped_firm_ghost_keeps_the_recorded_controls_while_loose() {
+        let mut session = two_truck_session();
+        let mut rec = ReplayRecorder::new(RecorderConfig {
+            level: "tpark.sit".into(),
+            vehicles: vec![MtmReplayVehicle { truck: "BIGFOOT.TRK".into(), driver: "Ghost".into() }],
+            ..Default::default()
+        });
+        let inputs = |t: f64| (0.15 + t * 0.4, -(0.15 + t * 0.4) * 0.33, 0.25 + t * 0.5, 0.10 + t * 0.4, 0.05 + t * 0.2);
+        for k in 0..=180 {
+            let t = k as f64 / 60.0;
+            let (steer, rear, throttle, bf, br) = inputs(t);
+            rec.update(t, &[TruckSnap {
+                pos: [500.0 + t * 20.0, 110.0, 600.0 + t * 10.0], euler: [0.0, 0.0, 0.5], bvel: [0.0, 0.0, 20.0],
+                steer, rear_steer: rear, throttle, brake_front: bf, brake_rear: br, gear: 5, ..Default::default()
+            }], &[], &|_| 0, None, None);
+        }
+        let replay = rec.build(None);
+        let playback = Playback::new(&replay, None, session.world.world_ft);
+        let controls = GhostControls::new(&replay);
+        let mut ghost = HardGhostState {
+            truck: 1, playback, controls, grid_offset: [0.0; 3], firm: true, phase: FirmPhase::Solid, heli_prev: None, heli_now: None,
+        };
+        // Advance to a moment after the first full record and release the ghost away from its recorded line.
+        let start = ghost.playback.start_time();
+        let mut input = StepInput::default();
+        while session.sim_time() < start + 0.6 {
+            session.step(&mut input);
+        }
+        let now = session.sim_time();
+        ghost.phase = FirmPhase::Loose { since: now - 0.5 };
+        let loose_at = [1234.0, 60.0, 5678.0];
+        session.trucks[1].state.pos = loose_at;
+        let mut arm_at = 0.0;
+        let mut ghosts = [ghost];
+        sync_hard_ghosts(&mut session, &mut ghosts, &mut arm_at);
+        let t = &session.trucks[1];
+        assert_eq!(t.state.pos, loose_at, "the loose ghost is not forced back onto the recorded line");
+        let (steer, rear, throttle, bf, br) = inputs(now);
+        assert!((t.state.controls.steer - steer).abs() < 0.05, "steer {} vs {steer}", t.state.controls.steer);
+        assert!((t.state.controls.rear_steer - rear).abs() < 0.05, "rear steer {}", t.state.controls.rear_steer);
+        assert!((t.state.controls.throttle - throttle).abs() < 0.05, "throttle {} vs {throttle}", t.state.controls.throttle);
+        assert!((t.state.controls.brake_front - bf).abs() < 0.05, "front brake {} vs {bf}", t.state.controls.brake_front);
+        assert!((t.state.controls.brake_rear - br).abs() < 0.05, "rear brake {} vs {br}", t.state.controls.brake_rear);
+        assert_eq!(t.state.controls.gear, 5, "recorded gear kept");
     }
 }
