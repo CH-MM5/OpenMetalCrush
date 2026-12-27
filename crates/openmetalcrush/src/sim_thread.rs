@@ -187,8 +187,12 @@ struct HardGhostState {
     controls: GhostControls,
     /// The lineup grid offset from the replay's first pose; decays to zero over the launch blend window.
     grid_offset: [f64; 3],
-    /// FIRM: a touched ghost is released from its replay, then flown back to it.
+    /// FIRM: a shoved ghost is released from its replay, then flown back to it.
     firm: bool,
+    /// FIRM: the small displacement from repeated rubs, eased back onto the recorded line each tick.
+    rub_offset: [f64; 3],
+    /// FIRM: the small heading error from repeated rubs, eased back to the recorded heading.
+    rub_yaw: f64,
     phase: FirmPhase,
     /// The recovery helicopter drawn over this ghost (published through the truck's frame for the renderer).
     heli_prev: Option<omc_sim::heli_flight::HeliVisual>,
@@ -197,7 +201,14 @@ struct HardGhostState {
 
 /// How long a solid ghost blends from its new grid slot onto its recorded replay line after the green.
 const HARD_GHOST_GRID_BLEND_S: f64 = 0.8;
-/// FIRM: how long a bumped ghost stays a loose physical truck before the helicopter starts carrying it back.
+/// FIRM: a rub is carried off the recorded line by at most this far before the helicopter is called. Rubbing and
+/// repeated light bumps stay on the rail well within this; only being thrown considerably off course releases it.
+const FIRM_RUB_RELEASE_FT: f64 = 14.0;
+/// FIRM: a rub may also twist the ghost this far off its recorded heading before the helicopter is called.
+const FIRM_RUB_RELEASE_YAW: f64 = 0.65;
+/// FIRM: time constant for a small rub to be interpolated smoothly back onto the recorded line.
+const FIRM_RUB_SPRING_S: f64 = 0.65;
+/// FIRM: how long a released ghost stays a loose physical truck before the helicopter starts carrying it back.
 const FIRM_LOOSE_S: f64 = 2.0;
 /// FIRM: how long the helicopter takes to bring a loose ghost back to its recorded place and time.
 const FIRM_RETURN_S: f64 = 5.0;
@@ -225,6 +236,7 @@ fn smoothstep01(u: f64) -> f64 {
 /// the grid slot (`grid_blend`).
 fn replay_pose_at(
     world_ft: f64, player_pos: [f64; 3], ghost: &HardGhostState, sim_time: f64, grid_blend: f64, y_lift: f64,
+    rub: bool,
 ) -> Option<([f64; 3], [f64; 9], [f64; 3])> {
     let t_rel = sim_time - ghost.playback.start_time();
     if t_rel > ghost.playback.duration {
@@ -233,12 +245,22 @@ fn replay_pose_at(
     let frame = ghost.playback.at(t_rel.max(0.0));
     let Some(Some(p)) = frame.trucks.first() else { return None };
     let on_line = omc_rules::replay::nearest_copy(p.pos, player_pos, world_ft);
-    let pos = [
+    let mut pos = [
         on_line[0] + ghost.grid_offset[0] * grid_blend,
         on_line[1] + ghost.grid_offset[1] * grid_blend + y_lift,
         on_line[2] + ghost.grid_offset[2] * grid_blend,
     ];
-    Some((pos, p.matrix, p.euler))
+    let (mut matrix, mut euler) = (p.matrix, p.euler);
+    if rub && (ghost.rub_offset != [0.0; 3] || ghost.rub_yaw != 0.0) {
+        pos[0] += ghost.rub_offset[0];
+        pos[1] += ghost.rub_offset[1];
+        pos[2] += ghost.rub_offset[2];
+        if ghost.rub_yaw != 0.0 {
+            euler[2] += ghost.rub_yaw;
+            openphotex_sim::mtm2::euler_to_matrix(euler[0], euler[1], euler[2], &mut matrix);
+        }
+    }
+    Some((pos, matrix, euler))
 }
 
 /// The recorded body velocity and angular rates at `sim_time`, from the playback curve's local derivative so
@@ -294,10 +316,10 @@ fn ghost_pose_at(session: &omc_sim::Session, ghost: &HardGhostState, sim_time: f
     let player_pos = session.trucks.first().map_or([0.0; 3], |t| t.state.pos);
     match &ghost.phase {
         FirmPhase::Loose { .. } => None,
-        FirmPhase::Solid => replay_pose_at(world_ft, player_pos, ghost, sim_time, grid_blend, 0.0),
+        FirmPhase::Solid => replay_pose_at(world_ft, player_pos, ghost, sim_time, grid_blend, 0.0, true),
         FirmPhase::Returning { since, land_time, from_euler, to_euler, path } => {
             if sim_time >= *land_time {
-                return replay_pose_at(world_ft, player_pos, ghost, sim_time, 0.0, FIRM_FOLLOW_CLEARANCE_FT);
+                return replay_pose_at(world_ft, player_pos, ghost, sim_time, 0.0, FIRM_FOLLOW_CLEARANCE_FT, false);
             }
             let duration = (land_time - since).max(0.001);
             let u = ((sim_time - since) / duration).clamp(0.0, 1.0);
@@ -314,11 +336,11 @@ fn ghost_pose_at(session: &omc_sim::Session, ghost: &HardGhostState, sim_time: f
             openphotex_sim::mtm2::euler_to_matrix(euler[0], euler[1], euler[2], &mut matrix);
             Some((pos, matrix, euler))
         }
-        FirmPhase::Following { .. } => replay_pose_at(world_ft, player_pos, ghost, sim_time, 0.0, FIRM_FOLLOW_CLEARANCE_FT),
+        FirmPhase::Following { .. } => replay_pose_at(world_ft, player_pos, ghost, sim_time, 0.0, FIRM_FOLLOW_CLEARANCE_FT, false),
         FirmPhase::Landing { since } => {
             let u = ((sim_time - since) / FIRM_LAND_S).clamp(0.0, 1.0);
             let lift = FIRM_FOLLOW_CLEARANCE_FT * (1.0 - smoothstep01(u));
-            replay_pose_at(world_ft, player_pos, ghost, sim_time, 0.0, lift)
+            replay_pose_at(world_ft, player_pos, ghost, sim_time, 0.0, lift, false)
         }
     }
 }
@@ -329,7 +351,7 @@ fn ghost_pose_at(session: &omc_sim::Session, ghost: &HardGhostState, sim_time: f
 /// hull and velocity.
 fn place_ghost_on_replay(
     session: &mut omc_sim::Session, ghost: &HardGhostState, sim_time: f64, grid_blend: f64, y_lift: f64,
-    collidable: Option<bool>,
+    collidable: Option<bool>, rub: bool,
 ) -> Option<([f64; 3], f64)> {
     let t_rel = sim_time - ghost.playback.start_time();
     if t_rel > ghost.playback.duration {
@@ -348,11 +370,21 @@ fn place_ghost_on_replay(
     let world_ft = session.world.world_ft;
     let player_pos = session.trucks.first().map_or(p.pos, |t| t.state.pos);
     let on_line = omc_rules::replay::nearest_copy(p.pos, player_pos, world_ft);
-    let pos = [
+    let mut pos = [
         on_line[0] + ghost.grid_offset[0] * grid_blend,
         on_line[1] + ghost.grid_offset[1] * grid_blend + y_lift,
         on_line[2] + ghost.grid_offset[2] * grid_blend,
     ];
+    let (mut matrix, mut euler) = (p.matrix, p.euler);
+    if rub && (ghost.rub_offset != [0.0; 3] || ghost.rub_yaw != 0.0) {
+        pos[0] += ghost.rub_offset[0];
+        pos[1] += ghost.rub_offset[1];
+        pos[2] += ghost.rub_offset[2];
+        if ghost.rub_yaw != 0.0 {
+            euler[2] += ghost.rub_yaw;
+            openphotex_sim::mtm2::euler_to_matrix(euler[0], euler[1], euler[2], &mut matrix);
+        }
+    }
     let (bvel, rates) = replay_motion(ghost, world_ft, sim_time);
     if let Some(t) = session.trucks.get_mut(ghost.truck) {
         t.autopilot = false;
@@ -362,9 +394,9 @@ fn place_ghost_on_replay(
         }
         t.state.pos = pos;
         t.state.prev_pos = pos;
-        t.state.euler = p.euler;
-        t.state.matrix = p.matrix;
-        t.state.prev_matrix = p.matrix;
+        t.state.euler = euler;
+        t.state.matrix = matrix;
+        t.state.prev_matrix = matrix;
         t.state.rates = rates;
         t.state.bvel = bvel;
         t.state.ext_force = [0.0; 3];
@@ -377,19 +409,19 @@ fn place_ghost_on_replay(
         t.state.controls.rear_steer = 0.0;
         t.state.controls.gear = openphotex_sim::mtm2::constants::gear::FIRST;
     }
-    Some((pos, p.euler[2]))
+    Some((pos, euler[2]))
 }
 
 /// Puts a hard ghost's local truck exactly on its recorded pose and velocity at `sim_time`; false once the recording
 /// has ended.
 fn place_hard_ghost(session: &mut omc_sim::Session, ghost: &HardGhostState, sim_time: f64, grid_blend: f64) -> bool {
-    place_ghost_on_replay(session, ghost, sim_time, grid_blend, 0.0, None).is_some()
+    place_ghost_on_replay(session, ghost, sim_time, grid_blend, 0.0, None, true).is_some()
 }
 
 /// Places the FIRM ghost on its recorded line at `sim_time`, `FIRM_FOLLOW_CLEARANCE_FT` above the track, holding it
 /// intangible; returns its position and heading for the helicopter that follows right above it.
 fn place_following_ghost(session: &mut omc_sim::Session, ghost: &HardGhostState, sim_time: f64) -> Option<([f64; 3], f64)> {
-    place_ghost_on_replay(session, ghost, sim_time, 0.0, FIRM_FOLLOW_CLEARANCE_FT, Some(false))
+    place_ghost_on_replay(session, ghost, sim_time, 0.0, FIRM_FOLLOW_CLEARANCE_FT, Some(false), false)
 }
 
 /// The recorded pose at `sim_time`, clamped to the recording so a landing can always be aimed at the last pose.
@@ -422,6 +454,34 @@ fn place_returning_ghost(truck: &mut omc_sim::session::Truck, pos: [f64; 3], eul
     truck.state.controls.steer = 0.0;
     truck.state.controls.rear_steer = 0.0;
     truck.state.controls.gear = openphotex_sim::mtm2::constants::gear::FIRST;
+}
+
+/// FIRM: lets a small rub nudge the ghost off its recorded line and eases it back over `FIRM_RUB_SPRING_S`. Returns
+/// true once the carried offset or yaw is large enough to call the helicopter: a single hard hit, an object hit that
+/// throws it off considerably, or enough repeated small bumps that the ghost no longer resembles its recorded line.
+fn firm_rub_after_step(
+    ghost: &mut HardGhostState, rec_pos: [f64; 3], rec_euler: [f64; 3], actual_pos: [f64; 3], actual_euler: [f64; 3],
+    contacted: bool, object_hit: bool, dt: f64,
+) -> bool {
+    let decay = (-dt.max(0.0) / FIRM_RUB_SPRING_S).exp();
+    if contacted || object_hit {
+        // The carried offset moved with the ghost; whatever is beyond it is this step's new shove.
+        let push_x = actual_pos[0] - (rec_pos[0] + ghost.rub_offset[0]);
+        let push_z = actual_pos[2] - (rec_pos[2] + ghost.rub_offset[2]);
+        let push_yaw = omc_sim::heli_flight::wrap_pi(actual_euler[2] - (rec_euler[2] + ghost.rub_yaw));
+        ghost.rub_offset[0] = (ghost.rub_offset[0] + push_x) * decay;
+        ghost.rub_offset[2] = (ghost.rub_offset[2] + push_z) * decay;
+        ghost.rub_yaw = (ghost.rub_yaw + push_yaw) * decay;
+    } else {
+        ghost.rub_offset[0] *= decay;
+        ghost.rub_offset[2] *= decay;
+        ghost.rub_yaw *= decay;
+    }
+    if ghost.rub_offset[0].abs() < 1e-4 { ghost.rub_offset[0] = 0.0; }
+    if ghost.rub_offset[2].abs() < 1e-4 { ghost.rub_offset[2] = 0.0; }
+    if ghost.rub_yaw.abs() < 1e-5 { ghost.rub_yaw = 0.0; }
+    let dist = ghost.rub_offset[0].hypot(ghost.rub_offset[2]);
+    dist > FIRM_RUB_RELEASE_FT || ghost.rub_yaw.abs() > FIRM_RUB_RELEASE_YAW
 }
 
 /// Runs each ghost's pre-step state machine: HARD stays on its replay; FIRM can be loose for 2 s, then is flown
@@ -540,7 +600,7 @@ fn sync_hard_ghosts(session: &mut omc_sim::Session, ghosts: &mut [HardGhostState
                 let since = sim_time;
                 g.phase = FirmPhase::Landing { since };
                 if let Some((pos, heading)) = place_ghost_on_replay(
-                    session, g, sim_time, 0.0, FIRM_FOLLOW_CLEARANCE_FT, Some(false),
+                    session, g, sim_time, 0.0, FIRM_FOLLOW_CLEARANCE_FT, Some(false), false,
                 ) {
                     g.heli_now = Some(omc_sim::heli_flight::HeliVisual {
                         pos: [pos[0], pos[1] + omc_sim::heli_flight::HANG_FT, pos[2]],
@@ -556,7 +616,7 @@ fn sync_hard_ghosts(session: &mut omc_sim::Session, ghosts: &mut [HardGhostState
                 if sim_time < since + FIRM_LAND_S {
                     let u = ((sim_time - since) / FIRM_LAND_S).clamp(0.0, 1.0);
                     let lift = FIRM_FOLLOW_CLEARANCE_FT * (1.0 - smoothstep01(u));
-                    if let Some((pos, heading)) = place_ghost_on_replay(session, g, sim_time, 0.0, lift, Some(false)) {
+                    if let Some((pos, heading)) = place_ghost_on_replay(session, g, sim_time, 0.0, lift, Some(false), false) {
                         g.heli_now = Some(omc_sim::heli_flight::HeliVisual {
                             pos: [pos[0], pos[1] + omc_sim::heli_flight::HANG_FT, pos[2]],
                             heading,
@@ -838,7 +898,7 @@ fn run(mut session: Session, rx: Receiver<SimCommand>, mut out: Writer<SimFrame>
                             }
                             _ => [0.0; 3],
                         };
-                        hard_ghosts.push(HardGhostState { truck: g.truck, playback: g.playback, controls: g.controls, grid_offset, firm: g.firm, phase: FirmPhase::Solid, heli_prev: None, heli_now: None });
+                        hard_ghosts.push(HardGhostState { truck: g.truck, playback: g.playback, controls: g.controls, grid_offset, firm: g.firm, rub_offset: [0.0; 3], rub_yaw: 0.0, phase: FirmPhase::Solid, heli_prev: None, heli_now: None });
                     }
                 }
                 SimCommand::Record(r) => recorder = Some(r),
@@ -876,16 +936,47 @@ fn run(mut session: Session, rx: Receiver<SimCommand>, mut out: Writer<SimFrame>
             if !hard_ghosts.is_empty() {
                 sync_hard_ghosts(&mut session, &mut hard_ghosts, &mut ghost_arm_at);
             }
+            let before_time = session.sim_time();
             let mut adv = session.advance((t_ms - o) / 1000.0, &mut input, Some(t_ms / 1000.0));
-            // FIRM hard ghosts: the first solid contact with the live truck releases the ghost from its replay. The
-            // same step's truck-truck response has already given it real velocity and spin, so it keeps that momentum
-            // and tumbles for a couple of seconds; the return flight brings it back to its recorded place and time.
+            // FIRM hard ghosts: a tiny rub only nudges the ghost off its recorded line and it eases back on course.
+            // A hit that throws it considerably off course, a collision with scenery, or enough repeated light bumps
+            // releases it from the replay to tumble as a real loose truck; the return flight later brings it back.
             let now = session.sim_time();
-            for g in hard_ghosts.iter_mut() {
-                if g.firm && matches!(g.phase, FirmPhase::Solid) && adv.poses.get(g.truck).is_some_and(|p| p.touch.is_some()) {
-                    g.phase = FirmPhase::Loose { since: now };
-                    if let Some(t) = session.trucks.get_mut(g.truck) {
-                        t.collidable = true;
+            let dt = (adv.time - before_time).max(0.0);
+            if !hard_ghosts.is_empty() {
+                let view_now = session.race_view();
+                let started_now = view_now.as_ref().is_some_and(|v| v.started);
+                let clock_now = view_now.as_ref().map_or(0.0, |v| v.clock);
+                let grid_blend = if started_now { (1.0 - clock_now / HARD_GHOST_GRID_BLEND_S).clamp(0.0, 1.0) } else { 1.0 };
+                let world_ft = session.world.world_ft;
+                let player_pos = session.trucks.first().map(|t| t.state.pos);
+                for g in hard_ghosts.iter_mut() {
+                    if !g.firm || !matches!(g.phase, FirmPhase::Solid) {
+                        continue;
+                    }
+                    let Some(p) = adv.poses.get(g.truck) else { continue };
+                    let Some((rec_pos, _, rec_euler)) = replay_pose_at(
+                        world_ft,
+                        player_pos.unwrap_or(p.current.pos),
+                        g,
+                        adv.time,
+                        grid_blend,
+                        0.0,
+                        false,
+                    ) else {
+                        continue;
+                    };
+                    let contacted = p.touch.is_some();
+                    let object_hit = p.sound.hit.is_some() || !p.damage.is_empty();
+                    if firm_rub_after_step(
+                        g, rec_pos, rec_euler, p.current.pos, p.current.euler, contacted, object_hit, dt,
+                    ) {
+                        g.rub_offset = [0.0; 3];
+                        g.rub_yaw = 0.0;
+                        g.phase = FirmPhase::Loose { since: now };
+                        if let Some(t) = session.trucks.get_mut(g.truck) {
+                            t.collidable = true;
+                        }
                     }
                 }
             }
@@ -1102,6 +1193,8 @@ mod tests {
             controls,
             grid_offset: [0.0; 3],
             firm: true,
+            rub_offset: [0.0; 3],
+            rub_yaw: 0.0,
             phase: FirmPhase::Following { until: 1.0 },
             heli_prev: None,
             heli_now: None,
@@ -1186,7 +1279,7 @@ mod tests {
         let playback = Playback::new(&replay, None, session.world.world_ft);
         let controls = GhostControls::new(&replay);
         let mut ghost = HardGhostState {
-            truck: 1, playback, controls, grid_offset: [0.0; 3], firm: true, phase: FirmPhase::Solid, heli_prev: None, heli_now: None,
+            truck: 1, playback, controls, grid_offset: [0.0; 3], firm: true, rub_offset: [0.0; 3], rub_yaw: 0.0, phase: FirmPhase::Solid, heli_prev: None, heli_now: None,
         };
         // Advance to a moment after the first full record and release the ghost away from its recorded line.
         let start = ghost.playback.start_time();
@@ -1210,5 +1303,72 @@ mod tests {
         assert!((t.state.controls.brake_front - bf).abs() < 0.05, "front brake {} vs {bf}", t.state.controls.brake_front);
         assert!((t.state.controls.brake_rear - br).abs() < 0.05, "rear brake {} vs {br}", t.state.controls.brake_rear);
         assert_eq!(t.state.controls.gear, 5, "recorded gear kept");
+    }
+
+    #[test]
+    fn a_tiny_firm_rub_eases_back_onto_the_recorded_line_without_the_helicopter() {
+        let session = two_truck_session();
+        let mut ghost = ghost_following(&session);
+        ghost.phase = FirmPhase::Solid;
+        let rec_pos = [500.0, 110.0, 600.0];
+        let rec_euler = [0.0, 0.0, 0.0];
+        // One tiny side rub: the ghost accepts a small offset, and the next frames interpolate it back on course.
+        let released = firm_rub_after_step(
+            &mut ghost, rec_pos, rec_euler, [500.6, 110.0, 600.0], rec_euler, true, false, STEP,
+        );
+        assert!(!released, "a tiny rub must not call the helicopter");
+        let nudged = ghost.rub_offset[0];
+        assert!(nudged > 0.0 && nudged < 0.6, "the tiny rub nudges it partway: {nudged}");
+        let mut last = nudged;
+        for _ in 0..240 {
+            let actual = [rec_pos[0] + ghost.rub_offset[0], rec_pos[1], rec_pos[2] + ghost.rub_offset[2]];
+            let released = firm_rub_after_step(&mut ghost, rec_pos, rec_euler, actual, rec_euler, false, false, STEP);
+            assert!(!released);
+            assert!(ghost.rub_offset[0] <= last + 1e-12, "the offset never jumps back out: {last} -> {}", ghost.rub_offset[0]);
+            last = ghost.rub_offset[0];
+        }
+        assert!(ghost.rub_offset[0].abs() < 0.01, "the rub is eased back onto the recorded line: {last}");
+        assert_eq!(ghost.rub_yaw, 0.0);
+
+        // The drawn/placed ghost carries that small offset while it eases back.
+        ghost.rub_offset = [2.0, 0.0, -1.0];
+        ghost.rub_yaw = 0.1;
+        let at = ghost.playback.start_time() + 0.5;
+        let raw = replay_pose_at(session.world.world_ft, [0.0; 3], &ghost, at, 0.0, 0.0, false).expect("recorded pose");
+        let drawn = ghost_pose_at(&session, &ghost, at, 0.0).expect("rubbed pose");
+        assert!((drawn.0[0] - raw.0[0] - 2.0).abs() < 1e-6);
+        assert!((drawn.0[2] - raw.0[2] + 1.0).abs() < 1e-6);
+        assert!((drawn.2[2] - raw.2[2] - 0.1).abs() < 1e-6);
+    }
+
+    #[test]
+    fn repeated_tiny_firm_bumps_and_hard_hits_eventually_call_the_helicopter() {
+        let session = two_truck_session();
+        let rec_pos = [500.0, 110.0, 600.0];
+        let rec_euler = [0.0, 0.0, 0.0];
+        // A bunch of repeated light bumps eventually pushes the ghost considerably off its recorded path.
+        let mut ghost = ghost_following(&session);
+        ghost.phase = FirmPhase::Solid;
+        let mut released_at = None;
+        for tick in 0..900 {
+            let bump = tick % 2 == 0;
+            let (px, pz) = if bump { (1.0, 0.0) } else { (0.0, 0.0) };
+            let actual = [rec_pos[0] + ghost.rub_offset[0] + px, 110.0, rec_pos[2] + ghost.rub_offset[2] + pz];
+            if firm_rub_after_step(&mut ghost, rec_pos, rec_euler, actual, rec_euler, bump, false, STEP) {
+                released_at = Some(tick);
+                break;
+            }
+        }
+        let tick = released_at.expect("repeated tiny bumps eventually call the helicopter");
+        assert!(tick > 10, "one or two tiny bumps are nowhere near enough: released at tick {tick}");
+        assert!(ghost.rub_offset[0].hypot(ghost.rub_offset[2]) > FIRM_RUB_RELEASE_FT);
+
+        // One hard hit throws it off course at once; a scenery hit that spins it far off heading does too.
+        let mut ghost = ghost_following(&session);
+        ghost.phase = FirmPhase::Solid;
+        assert!(firm_rub_after_step(&mut ghost, rec_pos, rec_euler, [rec_pos[0] + 24.0, 110.0, rec_pos[2]], rec_euler, true, false, STEP));
+        let mut ghost = ghost_following(&session);
+        ghost.phase = FirmPhase::Solid;
+        assert!(firm_rub_after_step(&mut ghost, rec_pos, rec_euler, rec_pos, [0.0, 0.0, FIRM_RUB_RELEASE_YAW + 0.1], false, true, STEP));
     }
 }
