@@ -914,6 +914,10 @@ pub struct Truck {
     pub autopilot: bool,
     pub remote: bool,
     pub remote_computer: bool,
+    /// Hard-ghost session trucks: a local kinematic truck driven by a recorded replay (Mudroom PACK races).
+    pub ghost: bool,
+    /// False while a hard ghost is still overlapping the player at the start / after a reset: pair tests skip it.
+    pub collidable: bool,
     /// The race's view of the truck for the stuck checks (§10.3): the step context's `recovery`.
     pub recovery: RecoveryContext,
     /// Its step context: a human driver, a drag pass, Community Patch 3's AI Speed.
@@ -3019,6 +3023,8 @@ fn create_truck(
         autopilot,
         remote,
         remote_computer: remote && spec.remote_computer,
+        ghost: false,
+        collidable: true,
         recovery,
         human,
         drag_mode: false,
@@ -3664,7 +3670,7 @@ impl Session {
         // An EVO driver gets itself out (it reverses, or warps back to its line): 4x4 Evolution never rights or lifts a
         // computer vehicle (EVO2_EXE_ANALYSIS.md 11.2, 12.5).
         for t in self.trucks.iter_mut() {
-            t.recovery.racing = go && !t.remote && !no_recovery && !(t.autopilot && t.evo_driver.is_some());
+            t.recovery.racing = go && !t.remote && !t.ghost && !no_recovery && !(t.autopilot && t.evo_driver.is_some());
         }
         let cp4_net = self.remote_policy == RemotePolicy::Cp4;
         let n = self.trucks.len();
@@ -5523,6 +5529,11 @@ impl Session {
         let cp4_net = self.remote_policy == RemotePolicy::Cp4;
         for i in 0..n {
             for j in i + 1..n {
+                // A kinematic hard ghost that is not armed yet (start/reset overlap) does not collide; once armed,
+                // hard and firm ghosts are solid to each other as well as to the live truck.
+                if !self.trucks[i].collidable || !self.trucks[j].collidable {
+                    continue;
+                }
                 let (a, b) = two_mut(&mut self.trucks, i, j);
                 let f0 = a.state.ext_force;
                 // A CP4 room: one of this machine's trucks against a remote copy is a hit to report (0x27, 18.3).
@@ -6914,12 +6925,15 @@ impl Session {
         let race = self.race.as_ref()?;
         let until = race.clock + FAST_SIMULATION_S;
         let from = race.clock;
+        let ghosts: Vec<bool> = self.trucks.iter().map(|t| t.ghost).collect();
         self.keep_previous = false;
         let mut shown = 0;
         let mut input = StepInput::default();
         loop {
             let race = self.race.as_ref().expect("a race");
-            if !(race.clock < until) || race.trucks.iter().all(|rt| rt.finished) {
+            // Kinematic hard ghosts are not driven after the finish: let the player's results come back without waiting
+            // on a replay ghost that would otherwise coast to a stop on the course.
+            if !(race.clock < until) || race.trucks.iter().zip(&ghosts).all(|(rt, ghost)| rt.finished || *ghost) {
                 break;
             }
             self.step(&mut input);

@@ -1478,6 +1478,41 @@ mod tests {
     }
 
     #[test]
+    fn hard_and_firm_ghosts_are_solid_to_each_other() {
+        // Two trucks with the stock 12-point hull box, placed overlapping with closing velocity.
+        let hull = vec![
+            [-3.0, 0.0, 6.0], [3.0, 0.0, 6.0], [0.0, 4.0, 6.0], [3.0, 0.0, 0.0],
+            [3.0, 4.0, 0.0], [0.0, 4.0, 0.0], [-3.0, 4.0, 0.0], [-3.0, 0.0, 0.0],
+            [0.0, 4.0, -6.0], [3.0, 4.0, -6.0], [-3.0, 0.0, -6.0], [3.0, 0.0, -6.0],
+        ];
+        let init = serde_json::json!({
+            "heights": vec![50u8; 65536], "clr": vec![0u16; 65536], "textureValues": vec![0i32; 64],
+            "weather": 0, "difficulty": 1,
+            "trucks": [
+                { "truck": { "scrapePoints": hull }, "start": { "pos": [100.0, 60.0, 100.0], "heading": 0.0 }, "autopilot": false },
+                { "truck": { "scrapePoints": hull }, "start": { "pos": [104.5, 60.0, 100.0], "heading": 0.0 }, "autopilot": false },
+            ],
+        });
+        let mut session = omc_sim::Session::new(serde_json::from_value(init).unwrap()).unwrap();
+        for t in &mut session.trucks {
+            t.ghost = true;
+            t.collidable = true;
+        }
+        session.trucks[0].state.bvel = [20.0, 0.0, 0.0];
+        session.trucks[1].state.bvel = [-20.0, 0.0, 0.0];
+        let mut input = StepInput::default();
+        let mut hit = false;
+        for _ in 0..10 {
+            let adv = session.advance(1.0 / 60.0, &mut input, None);
+            if adv.poses.iter().any(|p| p.touch.is_some()) {
+                hit = true;
+                break;
+            }
+        }
+        assert!(hit, "two armed solid ghost trucks collide with one another");
+    }
+
+    #[test]
     fn elastic_hard_ghosts_warp_their_recorded_clock_to_stay_near_the_live_truck() {
         let session = two_truck_session();
         let start_sim = ghost_following(&session).playback.start_time() + 0.5;
