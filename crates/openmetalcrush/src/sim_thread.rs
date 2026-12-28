@@ -54,13 +54,15 @@ pub enum SimCommand {
 
 /// One Mudroom HARD/FIRM ghost: the appended session truck index and the recording that drives it. The ghost's
 /// recorded line is the replay; its local truck is a normal MTM2 body, so the live truck's collisions with it use the
-/// stock truck-truck solver. HARD keeps this body on the replay; FIRM releases it to real physics on first contact so
-/// it can be knocked off course. Recorded times and splits never change in either mode.
+/// stock truck-truck solver. HARD keeps this body on the replay; FIRM lets tiny rubs ease back onto the replay and
+/// releases a ghost thrown considerably off course to real physics and the return helicopter. ELASTIC variants also
+/// warp the recording's playback speed smoothly to stay near the live truck. Recorded times and splits never change.
 pub struct HardGhost {
     pub truck: usize,
     pub playback: omc_rules::replay::Playback,
     pub controls: GhostControls,
     pub firm: bool,
+    pub elastic: bool,
 }
 
 /// The recorded steering, accelerator and brake inputs of a ghost's truck, interpolated from the replay to the
@@ -189,6 +191,11 @@ struct HardGhostState {
     grid_offset: [f64; 3],
     /// FIRM: a shoved ghost is released from its replay, then flown back to it.
     firm: bool,
+    /// ELASTIC HARD/FIRM: warp the replay clock smoothly to stay near the live truck.
+    elastic: bool,
+    elastic_offset: f64,
+    elastic_rate: f64,
+    elastic_prev_time: Option<f64>,
     /// FIRM: the small displacement from repeated rubs, eased back onto the recorded line each tick.
     rub_offset: [f64; 3],
     /// FIRM: the small heading error from repeated rubs, eased back to the recorded heading.
@@ -199,15 +206,37 @@ struct HardGhostState {
     heli_now: Option<omc_sim::heli_flight::HeliVisual>,
 }
 
+impl HardGhostState {
+    /// The recorded playback clock at `sim_time`, advancing at `elastic_rate` from the last update so poses
+    /// interpolate smoothly between ticks (the offset is where the clock stood at `elastic_prev_time`).
+    fn playback_time(&self, sim_time: f64) -> f64 {
+        if !self.elastic {
+            return sim_time;
+        }
+        match self.elastic_prev_time {
+            Some(anchor) => anchor + self.elastic_offset + self.elastic_rate * (sim_time - anchor),
+            None => sim_time + self.elastic_offset,
+        }
+    }
+
+    /// Seconds into the recording at `sim_time`.
+    fn playback_t(&self, sim_time: f64) -> f64 {
+        self.playback_time(sim_time) - self.playback.start_time()
+    }
+}
+
 /// How long a solid ghost blends from its new grid slot onto its recorded replay line after the green.
 const HARD_GHOST_GRID_BLEND_S: f64 = 0.8;
 /// FIRM: a rub is carried off the recorded line by at most this far before the helicopter is called. Rubbing and
-/// repeated light bumps stay on the rail well within this; only being thrown considerably off course releases it.
-const FIRM_RUB_RELEASE_FT: f64 = 14.0;
+/// repeated light bumps stay on the rail well within this; a hard hit or being thrown considerably off releases it.
+const FIRM_RUB_RELEASE_FT: f64 = 10.0;
 /// FIRM: a rub may also twist the ghost this far off its recorded heading before the helicopter is called.
-const FIRM_RUB_RELEASE_YAW: f64 = 0.65;
+const FIRM_RUB_RELEASE_YAW: f64 = 0.5;
 /// FIRM: time constant for a small rub to be interpolated smoothly back onto the recorded line.
-const FIRM_RUB_SPRING_S: f64 = 0.65;
+const FIRM_RUB_SPRING_S: f64 = 0.6;
+/// FIRM: a single contact that changes the ghost's body velocity this much (ft/s) is a hard hit and releases it at
+/// once, rather than waiting for the carried offset to accumulate. Light rubbing changes velocity only slightly.
+const FIRM_HARD_HIT_DV_FT_S: f64 = 12.0;
 /// FIRM: how long a released ghost stays a loose physical truck before the helicopter starts carrying it back.
 const FIRM_LOOSE_S: f64 = 2.0;
 /// FIRM: how long the helicopter takes to bring a loose ghost back to its recorded place and time.
@@ -238,7 +267,7 @@ fn replay_pose_at(
     world_ft: f64, player_pos: [f64; 3], ghost: &HardGhostState, sim_time: f64, grid_blend: f64, y_lift: f64,
     rub: bool,
 ) -> Option<([f64; 3], [f64; 9], [f64; 3])> {
-    let t_rel = sim_time - ghost.playback.start_time();
+    let t_rel = ghost.playback_t(sim_time);
     if t_rel > ghost.playback.duration {
         return None;
     }
@@ -267,7 +296,7 @@ fn replay_pose_at(
 /// airborne and helicopter motion keeps its full 3D velocity and roll/pitch/yaw rates.
 fn replay_motion(ghost: &HardGhostState, world_ft: f64, sim_time: f64) -> ([f64; 3], [f64; 3]) {
     let dur = ghost.playback.duration;
-    let t = (sim_time - ghost.playback.start_time()).clamp(0.0, dur);
+    let t = ghost.playback_t(sim_time).clamp(0.0, dur);
     let eps = 1.0 / 240.0;
     let (t0, t1) = ((t - eps).max(0.0), (t + eps).min(dur));
     let frame_at = |at: f64| ghost.playback.at(at).trucks.first().copied().flatten();
@@ -353,7 +382,7 @@ fn place_ghost_on_replay(
     session: &mut omc_sim::Session, ghost: &HardGhostState, sim_time: f64, grid_blend: f64, y_lift: f64,
     collidable: Option<bool>, rub: bool,
 ) -> Option<([f64; 3], f64)> {
-    let t_rel = sim_time - ghost.playback.start_time();
+    let t_rel = ghost.playback_t(sim_time);
     if t_rel > ghost.playback.duration {
         if let Some(t) = session.trucks.get_mut(ghost.truck) {
             t.collidable = false;
@@ -426,7 +455,7 @@ fn place_following_ghost(session: &mut omc_sim::Session, ghost: &HardGhostState,
 
 /// The recorded pose at `sim_time`, clamped to the recording so a landing can always be aimed at the last pose.
 fn replay_truck_at_clamped(ghost: &HardGhostState, sim_time: f64) -> Option<omc_rules::replay::PlayedTruck> {
-    let t_rel = (sim_time - ghost.playback.start_time()).clamp(0.0, ghost.playback.duration);
+    let t_rel = ghost.playback_t(sim_time).clamp(0.0, ghost.playback.duration);
     ghost.playback.at(t_rel).trucks.first().copied().flatten()
 }
 
@@ -454,6 +483,56 @@ fn place_returning_ghost(truck: &mut omc_sim::session::Truck, pos: [f64; 3], eul
     truck.state.controls.steer = 0.0;
     truck.state.controls.rear_steer = 0.0;
     truck.state.controls.gear = openphotex_sim::mtm2::constants::gear::FIRST;
+}
+
+/// ELASTIC HARD/FIRM: steps the playback clock toward staying near the live truck, easing the rate over
+/// `ELASTIC_RATE_SMOOTH_S` and clamping at the recording's bounds just like soft ELASTIC ghosts.
+fn update_elastic_ghost(
+    ghost: &mut HardGhostState, sim_time: f64, started: bool, player_pos: Option<[f64; 3]>, world_ft: f64,
+) {
+    if !ghost.elastic {
+        return;
+    }
+    let start = ghost.playback.start_time();
+    let prev = ghost.elastic_prev_time.replace(sim_time);
+    if !started || sim_time < start {
+        ghost.elastic_offset = 0.0;
+        ghost.elastic_rate = 1.0;
+        return;
+    }
+    let Some(prev) = prev else { return };
+    if sim_time < prev - 0.05 {
+        ghost.elastic_offset = 0.0;
+        ghost.elastic_rate = 1.0;
+        return;
+    }
+    let dt = (sim_time - prev).clamp(0.0, 0.1);
+    if dt <= 0.0 {
+        return;
+    }
+    // Move the clock to `sim_time` at the rate that held until now, then ease the rate for the coming ticks.
+    ghost.elastic_offset += (ghost.elastic_rate - 1.0) * dt;
+    let play_rel = (sim_time + ghost.elastic_offset - start).clamp(0.0, ghost.playback.duration);
+    let target = match (ghost.playback.at(play_rel).trucks.first().copied().flatten(), player_pos) {
+        (Some(p), Some(player)) => {
+            let ahead = crate::ghost_race::elastic_gap_ahead(&p, player, world_ft);
+            crate::ghost_race::elastic_rate_for_gap(ahead)
+        }
+        _ => 1.0,
+    };
+    let k = 1.0 - (-dt / crate::ghost_race::ELASTIC_RATE_SMOOTH_S).exp();
+    ghost.elastic_rate += (target - ghost.elastic_rate) * k;
+    let min_off = start - sim_time;
+    let max_off = start + ghost.playback.duration - sim_time;
+    ghost.elastic_offset = ghost.elastic_offset.clamp(min_off, max_off);
+}
+
+/// FIRM: whether a collision this step changed the ghost's body velocity enough to count as a hard hit.
+fn firm_hard_hit(recorded_bvel: [f64; 3], actual_bvel: [f64; 3]) -> bool {
+    let dvx = actual_bvel[0] - recorded_bvel[0];
+    let dvy = actual_bvel[1] - recorded_bvel[1];
+    let dvz = actual_bvel[2] - recorded_bvel[2];
+    (dvx * dvx + dvy * dvy + dvz * dvz).sqrt() > FIRM_HARD_HIT_DV_FT_S
 }
 
 /// FIRM: lets a small rub nudge the ghost off its recorded line and eases it back over `FIRM_RUB_SPRING_S`. Returns
@@ -501,6 +580,7 @@ fn sync_hard_ghosts(session: &mut omc_sim::Session, ghosts: &mut [HardGhostState
     let world_ft = session.world.world_ft;
     let player_pos = session.trucks.first().map(|t| t.state.pos);
     for g in ghosts.iter_mut() {
+        update_elastic_ghost(g, sim_time, started, player_pos, world_ft);
         g.heli_prev = g.heli_now;
         g.heli_now = None;
         let phase = g.phase.clone();
@@ -508,7 +588,7 @@ fn sync_hard_ghosts(session: &mut omc_sim::Session, ghosts: &mut [HardGhostState
             FirmPhase::Loose { since } => {
                 // Real physics owns the bumped ghost. It stays solid to the live truck while it tumbles, still
                 // driven by the recording's steering, throttle and brakes so a bump does not make it go limp.
-                let t_rel = sim_time - g.playback.start_time();
+                let t_rel = g.playback_t(sim_time);
                 if let Some(t) = session.trucks.get_mut(g.truck) {
                     t.collidable = true;
                     g.controls.apply(t_rel, &mut t.state.controls);
@@ -898,7 +978,22 @@ fn run(mut session: Session, rx: Receiver<SimCommand>, mut out: Writer<SimFrame>
                             }
                             _ => [0.0; 3],
                         };
-                        hard_ghosts.push(HardGhostState { truck: g.truck, playback: g.playback, controls: g.controls, grid_offset, firm: g.firm, rub_offset: [0.0; 3], rub_yaw: 0.0, phase: FirmPhase::Solid, heli_prev: None, heli_now: None });
+                        hard_ghosts.push(HardGhostState {
+                            truck: g.truck,
+                            playback: g.playback,
+                            controls: g.controls,
+                            grid_offset,
+                            firm: g.firm,
+                            elastic: g.elastic,
+                            elastic_offset: 0.0,
+                            elastic_rate: 1.0,
+                            elastic_prev_time: None,
+                            rub_offset: [0.0; 3],
+                            rub_yaw: 0.0,
+                            phase: FirmPhase::Solid,
+                            heli_prev: None,
+                            heli_now: None,
+                        });
                     }
                 }
                 SimCommand::Record(r) => recorder = Some(r),
@@ -968,7 +1063,8 @@ fn run(mut session: Session, rx: Receiver<SimCommand>, mut out: Writer<SimFrame>
                     };
                     let contacted = p.touch.is_some();
                     let object_hit = p.sound.hit.is_some() || !p.damage.is_empty();
-                    if firm_rub_after_step(
+                    let hard_hit = (contacted || object_hit) && firm_hard_hit(replay_motion(g, world_ft, adv.time).0, p.current.bvel);
+                    if hard_hit || firm_rub_after_step(
                         g, rec_pos, rec_euler, p.current.pos, p.current.euler, contacted, object_hit, dt,
                     ) {
                         g.rub_offset = [0.0; 3];
@@ -1193,6 +1289,10 @@ mod tests {
             controls,
             grid_offset: [0.0; 3],
             firm: true,
+            elastic: false,
+            elastic_offset: 0.0,
+            elastic_rate: 1.0,
+            elastic_prev_time: None,
             rub_offset: [0.0; 3],
             rub_yaw: 0.0,
             phase: FirmPhase::Following { until: 1.0 },
@@ -1279,7 +1379,7 @@ mod tests {
         let playback = Playback::new(&replay, None, session.world.world_ft);
         let controls = GhostControls::new(&replay);
         let mut ghost = HardGhostState {
-            truck: 1, playback, controls, grid_offset: [0.0; 3], firm: true, rub_offset: [0.0; 3], rub_yaw: 0.0, phase: FirmPhase::Solid, heli_prev: None, heli_now: None,
+            truck: 1, playback, controls, grid_offset: [0.0; 3], firm: true, elastic: false, elastic_offset: 0.0, elastic_rate: 1.0, elastic_prev_time: None, rub_offset: [0.0; 3], rub_yaw: 0.0, phase: FirmPhase::Solid, heli_prev: None, heli_now: None,
         };
         // Advance to a moment after the first full record and release the ghost away from its recorded line.
         let start = ghost.playback.start_time();
@@ -1370,5 +1470,46 @@ mod tests {
         let mut ghost = ghost_following(&session);
         ghost.phase = FirmPhase::Solid;
         assert!(firm_rub_after_step(&mut ghost, rec_pos, rec_euler, rec_pos, [0.0, 0.0, FIRM_RUB_RELEASE_YAW + 0.1], false, true, STEP));
+
+        // A single contact that kicks the ghost's velocity this hard releases it even without a big offset;
+        // a light rub's small velocity change does not.
+        assert!(firm_hard_hit([0.0, 0.0, 20.0], [0.0, 0.0, 5.0]), "15 ft/s kick is a hard hit");
+        assert!(!firm_hard_hit([0.0, 0.0, 20.0], [0.0, 0.0, 12.0]), "8 ft/s kick is only a rub");
+    }
+
+    #[test]
+    fn elastic_hard_ghosts_warp_their_recorded_clock_to_stay_near_the_live_truck() {
+        let session = two_truck_session();
+        let start_sim = ghost_following(&session).playback.start_time() + 0.5;
+        let mut behind = ghost_following(&session);
+        behind.phase = FirmPhase::Solid;
+        behind.elastic = true;
+        let mut t = start_sim;
+        for _ in 0..30 {
+            update_elastic_ghost(&mut behind, t, true, Some([0.0, 110.0, 10_000.0]), 8192.0);
+            t += STEP;
+        }
+        assert!(behind.elastic_rate > 1.0, "a ghost behind speeds up: {}", behind.elastic_rate);
+        let normal_t = t - behind.playback.start_time();
+        assert!(behind.playback_t(t) > normal_t + 0.05, "the playback clock runs ahead: {} vs {normal_t}", behind.playback_t(t));
+        let warped = ghost_pose_at(&session, &behind, t, 0.0).expect("warped pose");
+        behind.elastic = false;
+        let plain = ghost_pose_at(&session, &behind, t, 0.0).expect("plain pose");
+        assert!(warped.0[2] > plain.0[2] + 0.5, "the warped ghost is ahead: {} vs {}", warped.0[2], plain.0[2]);
+        // The clock advances linearly at the eased rate, so consecutive drawn poses stay continuous.
+        behind.elastic = true;
+        let (a, b) = (behind.playback_time(t), behind.playback_time(t + STEP));
+        assert!((b - a - behind.elastic_rate * STEP).abs() < 1e-9);
+
+        let mut ahead = ghost_following(&session);
+        ahead.phase = FirmPhase::Solid;
+        ahead.elastic = true;
+        let mut s = start_sim;
+        for _ in 0..30 {
+            update_elastic_ghost(&mut ahead, s, true, Some([0.0, 110.0, -10_000.0]), 8192.0);
+            s += STEP;
+        }
+        assert!(ahead.elastic_rate < 1.0, "a ghost ahead slows down: {}", ahead.elastic_rate);
+        assert!(ahead.playback_t(s) < s - ahead.playback.start_time() - 0.05);
     }
 }

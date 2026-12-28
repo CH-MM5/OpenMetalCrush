@@ -1300,9 +1300,9 @@ impl Mudroom {
         };
         let driver = ctx.data.profiles.current_driver().clone();
         let ghosts = ctx.data.mudroom.event_ghost_entries(event_id, &pid);
-        let lineup = matches!(rules.ghost.as_str(), "hard" | "firm");
-        let firm = rules.ghost == "firm";
-        let elastic = rules.ghost == "elastic";
+        let lineup = ghost_is_solid(&rules.ghost);
+        let firm = ghost_is_firm(&rules.ghost);
+        let elastic = ghost_is_elastic(&rules.ghost);
         // HARD/FIRM: every racer owns a grid slot in lineup order (host 0, next racer 1...). This live runner starts on
         // their own slot (the next open slot when they are about to join) and every ghost on its owner's slot.
         let live_slot = lineup.then(|| joined_index.min(rules.slots.saturating_sub(1) as usize));
@@ -1374,8 +1374,8 @@ impl Mudroom {
         let driver = ctx.data.profiles.current_driver().clone();
         // A HARD or FIRM draft qualifies from grid slot 0: the host owns slot 0 in the new event, so the recorded
         // replay that becomes the host's ghost starts there.
-        let lineup = matches!(rules.ghost.as_str(), "hard" | "firm");
-        let elastic = rules.ghost == "elastic";
+        let lineup = ghost_is_solid(&rules.ghost);
+        let elastic = ghost_is_elastic(&rules.ghost);
         let ghost_text = ctx.data.mudroom.draft.ghost_replay.clone().filter(|r| !r.is_empty() && ctx.data.mudroom.draft.runs > 0);
         let ghost = if ghost_text.is_some() || lineup {
             Some(GhostRaceParams {
@@ -1548,8 +1548,9 @@ impl Mudroom {
             draft_changed = true;
         }
         let row3 = row2 + row_h;
-        let ghost_opts: Vec<String> = GHOSTS.iter().map(|g| g.to_uppercase()).collect();
-        let mut ghost_i = GHOSTS.iter().position(|g| *g == mud.draft.ghost).unwrap_or(0);
+        let ghost_opts: Vec<String> = GHOSTS.iter().map(|g| g.replace('_', " ").to_uppercase()).collect();
+        let current_ghost = clean_ghost(&mud.draft.ghost);
+        let mut ghost_i = GHOSTS.iter().position(|g| *g == current_ghost).unwrap_or(0);
         ui.text_clipped(label_f, field_x, row3, "GHOST", label_c, None);
         if ui.select("mudroom.ghost", [field_x, row3 + 10.0, field_w, 22.0], &ghost_opts, &mut ghost_i, true) {
             mud.draft.ghost = GHOSTS.get(ghost_i).copied().unwrap_or("soft").into();
@@ -2291,9 +2292,12 @@ mod tests {
         let net = NetView::default();
         let (mut s, _) = h.with(&net, |ctx| Mudroom::new(ctx));
         for (mode, firm_expected, hard_expected, elastic_expected) in [
+            ("soft", false, false, false),
             ("hard", false, true, false),
             ("firm", true, true, false),
-            ("elastic", false, false, true),
+            ("elastic_soft", false, false, true),
+            ("elastic_hard", false, true, true),
+            ("elastic_firm", true, true, true),
         ] {
             {
                 let ev = h.data.mudroom.event_mut(FIRST_EVENT_ID).unwrap();
@@ -2310,9 +2314,9 @@ mod tests {
                 _ => None,
             }).unwrap_or_else(|| panic!("GO starts a {mode} race"));
             let ghost = req.ghost.as_ref().expect("ghosts from the event");
-            assert_eq!(ghost.hard, hard_expected, "only HARD and FIRM send solid ghosts: {mode}");
-            assert_eq!(ghost.firm, firm_expected, "only FIRM ghosts are knockable off course");
-            assert_eq!(ghost.elastic, elastic_expected, "ELASTIC sends elastic recorded ghosts");
+            assert_eq!(ghost.hard, hard_expected, "HARD and FIRM (and their Elastic permutations) send solid ghosts: {mode}");
+            assert_eq!(ghost.firm, firm_expected, "only FIRM ghosts (and Elastic Firm) are knockable off course: {mode}");
+            assert_eq!(ghost.elastic, elastic_expected, "Elastic permutations warp recorded ghosts: {mode}");
             assert_eq!(ghost.replay_text.as_deref(), Some("HOST GHOST"));
             assert_eq!(ghost.live_slot.is_some(), hard_expected, "{mode} live-slot behavior");
             assert_eq!(ghost.grid_slots, if hard_expected { vec![0] } else { Vec::new() }, "{mode} ghost grid");

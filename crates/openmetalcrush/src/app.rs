@@ -1237,15 +1237,16 @@ impl App {
 
     /// Adds a Mudroom HARD or FIRM hard ghost: its session truck is already in the race (built from the recorded truck);
     /// the sim thread drives that real truck from the recording and collides it with the live truck using stock MTM2
-    /// physics. HARD keeps it on its recorded line; FIRM releases it when hit so it can be knocked off course, and
-    /// the return helicopter follows it 6 ft above the track for a second before setting it down. Its
-    /// recorded time stays the replay's in both modes.
-    pub(crate) fn add_hard_ghost(&mut self, replay: &openphotex::mtm::replay::MtmReplay, truck: usize, world_ft: f64, firm: bool) {
+    /// physics. HARD keeps it on its recorded line; FIRM lets tiny rubs ease back on course and releases a hard hit so
+    /// it can be knocked off course, with the return helicopter. ELASTIC hard ghosts also warp their playback speed to
+    /// stay near the live truck. Its recorded time stays the replay's in every mode.
+    pub(crate) fn add_hard_ghost(&mut self, replay: &openphotex::mtm::replay::MtmReplay, truck: usize, world_ft: f64, firm: bool, elastic: bool) {
         self.pending_hard_ghosts.push(crate::sim_thread::HardGhost {
             truck,
             playback: omc_rules::replay::Playback::new(replay, None, world_ft),
             controls: crate::sim_thread::GhostControls::new(replay),
             firm,
+            elastic,
         });
     }
 

@@ -150,14 +150,15 @@ pub struct GhostRaceParams {
     /// More ghosts raced alongside the first (Mudroom: every submitted racer except the player).
     pub extra: Vec<GhostRaceRun>,
     /// Mudroom HARD or FIRM all-ghosts mode: every ghost is a solid, physical truck in the live race (real MTM2
-    /// contact), not a see-through visual. HARD keeps each ghost on its recorded replay line; FIRM lets a collision
-    /// knock it off that line and off course. Official recorded times never change.
+    /// contact), not a see-through visual. HARD keeps each ghost on its recorded replay line; FIRM lets tiny rubs ease
+    /// back onto the line and a hard hit knock it off course. Official recorded times never change.
     pub hard: bool,
-    /// FIRM mode: a touched hard ghost goes loose and is no longer held to its replay, so it can be smashed off course;
+    /// FIRM mode: a knocked hard ghost goes loose and is no longer held to its replay, so it can be smashed off course;
     /// its return drops it 6 ft above the track under the helicopter for a second before setting it down.
     pub firm: bool,
-    /// ELASTIC mode: soft see-through ghosts adjust their playback speed smoothly to stay near the live truck while
-    /// still following their recorded racing line.
+    /// ELASTIC permutations (Elastic Soft, Elastic Hard, Elastic Firm): the recorded ghost adjusts its playback speed
+    /// smoothly to stay near the live truck while still following its recorded racing line. Combines with `hard` and
+    /// `firm`.
     pub elastic: bool,
     /// All-ghosts lineup grid slot for the live player, in event racer order (first racer slot 0, next slot 1...).
     pub live_slot: Option<usize>,

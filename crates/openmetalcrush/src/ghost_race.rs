@@ -21,11 +21,21 @@ const ELASTIC_MIN_RATE: f64 = 0.5;
 /// ELASTIC ghosts: fastest recorded-speed multiple when far behind.
 const ELASTIC_MAX_RATE: f64 = 1.8;
 /// ELASTIC ghosts: seconds for the playback rate to ease toward its distance target (no jolts).
-const ELASTIC_RATE_SMOOTH_S: f64 = 0.35;
+pub(crate) const ELASTIC_RATE_SMOOTH_S: f64 = 0.35;
 
 fn smoothstep01(u: f64) -> f64 {
     let u = u.clamp(0.0, 1.0);
     u * u * (3.0 - 2.0 * u)
+}
+
+/// Signed distance of a recorded ghost ahead of the live truck along the ghost's heading (negative means behind),
+/// wrapping around the world like the nearest copy.
+pub(crate) fn elastic_gap_ahead(p: &PlayedTruck, player: [f64; 3], world_ft: f64) -> f64 {
+    let ghost_at = omc_rules::replay::nearest_copy(p.pos, player, world_ft);
+    let (dx, dz) = (player[0] - ghost_at[0], player[2] - ghost_at[2]);
+    let (hx, hz) = (p.matrix[2], p.matrix[8]);
+    let hl = (hx * hx + hz * hz).sqrt().max(1e-9);
+    -(dx * hx + dz * hz) / hl
 }
 
 /// Playback speed multiple for an elastic ghost a signed distance ahead of the live truck (negative means behind).
@@ -111,12 +121,7 @@ impl LiveGhost {
                         self.playback.at(play_rel).trucks.first().copied().flatten(),
                         player_at,
                     ) {
-                        let ghost_at = omc_rules::replay::nearest_copy(p.pos, player, self.world_ft);
-                        let (dx, dz) = (player[0] - ghost_at[0], player[2] - ghost_at[2]);
-                        let (hx, hz) = (p.matrix[2], p.matrix[8]);
-                        let hl = (hx * hx + hz * hz).sqrt().max(1e-9);
-                        let ahead = -(dx * hx + dz * hz) / hl;
-                        let target = elastic_rate_for_gap(ahead);
+                        let target = elastic_rate_for_gap(elastic_gap_ahead(&p, player, self.world_ft));
                         let k = 1.0 - (-dt / ELASTIC_RATE_SMOOTH_S).exp();
                         self.elastic_rate += (target - self.elastic_rate) * k;
                     }

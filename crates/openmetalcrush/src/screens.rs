@@ -2151,7 +2151,7 @@ impl Game {
                 ghost_no += 1;
                 if hard {
                     if let Some(&truck_i) = built.ghost_trucks.get(index) {
-                        app.add_hard_ghost(&replay, truck_i, world_ft, g.firm);
+                        app.add_hard_ghost(&replay, truck_i, world_ft, g.firm, g.elastic);
                     }
                 } else {
                     let file = replay.vehicles.first().map(|v| v.truck.clone()).filter(|s| !s.is_empty()).unwrap_or_else(|| truck.to_string());
