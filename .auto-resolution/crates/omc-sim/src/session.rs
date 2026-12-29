@@ -84,10 +84,6 @@ pub const SANE_RATE: f64 = 500.0;
 pub const MIN_BOX_FT: f64 = 0.5;
 /// A ground box this near a course segment's edge is on the course's way: never avoided, feet.
 const COURSE_ROOM_FT: f64 = 24.0;
-/// FIRM: a solid FIRM ghost gives way to another truck's contact instead of acting like a fixed wall. The other
-/// truck keeps this share of the stock collision force (so it is nudged, not bounced off course), while the ghost
-/// is displaced by the pair's full separation and carries that as a rub back toward its recorded line.
-const FIRM_LIVE_YIELD_SCALE: f64 = 0.35;
 /// A computer racer this far under its course line for this long has fallen off the meshes it races on.
 const FALL_FT: f64 = 15.0;
 const FALL_S: f64 = 3.0;
@@ -926,8 +922,6 @@ pub struct Truck {
     /// tests: recordings can overlap or share a close launch grid, which must not burst into crash effects; a loose
     /// ghost (false) is a physical truck and collides with them.
     pub ghost_rail: bool,
-    /// A solid FIRM ghost (not HARD): it gives way to another truck's contact instead of acting like a fixed wall.
-    pub ghost_firm: bool,
     /// False while a hard ghost is still overlapping the player at the start / after a reset: pair tests skip it.
     pub collidable: bool,
     /// The race's view of the truck for the stuck checks (§10.3): the step context's `recovery`.
@@ -3037,7 +3031,6 @@ fn create_truck(
         remote_computer: remote && spec.remote_computer,
         ghost: false,
         ghost_rail: false,
-        ghost_firm: false,
         collidable: true,
         recovery,
         human,
@@ -5554,11 +5547,6 @@ impl Session {
                 }
                 let (a, b) = two_mut(&mut self.trucks, i, j);
                 let f0 = a.state.ext_force;
-                let m0 = a.state.ext_moment;
-                let bf0 = b.state.ext_force;
-                let bm0 = b.state.ext_moment;
-                let a_pos0 = a.state.pos;
-                let b_pos0 = b.state.pos;
                 // A CP4 room: one of this machine's trucks against a remote copy is a hit to report (0x27, 18.3).
                 let mixed = cp4_net && a.remote != b.remote;
                 let copy_is_a = mixed && a.remote;
@@ -5597,37 +5585,6 @@ impl Session {
                                 h.ang[k] += (cs.ext_moment[k] - bm[k]) * dt;
                             }
                             h.source = Some(if copy_is_a { j } else { i });
-                        }
-                    }
-                }
-                let a_raw = a.state.ext_force;
-                // A solid FIRM ghost yields: the ghost takes the whole separation displacement (so it visibly gives way
-                // off its line and the sim thread carries that as a rub), and the other truck keeps only a gentle
-                // share of the stock collision force, so touching a FIRM ghost does not bounce it off course.
-                if firm_a != firm_b {
-                    if firm_a {
-                        let sep = [
-                            (a.state.pos[0] - a_pos0[0]) - (b.state.pos[0] - b_pos0[0]),
-                            (a.state.pos[1] - a_pos0[1]) - (b.state.pos[1] - b_pos0[1]),
-                            (a.state.pos[2] - a_pos0[2]) - (b.state.pos[2] - b_pos0[2]),
-                        ];
-                        b.state.pos = b_pos0;
-                        for k in 0..3 {
-                            a.state.pos[k] = a_pos0[k] + sep[k];
-                            b.state.ext_force[k] = bf0[k] + (b.state.ext_force[k] - bf0[k]) * FIRM_LIVE_YIELD_SCALE;
-                            b.state.ext_moment[k] = bm0[k] + (b.state.ext_moment[k] - bm0[k]) * FIRM_LIVE_YIELD_SCALE;
-                        }
-                    } else {
-                        let sep = [
-                            (b.state.pos[0] - b_pos0[0]) - (a.state.pos[0] - a_pos0[0]),
-                            (b.state.pos[1] - b_pos0[1]) - (a.state.pos[1] - a_pos0[1]),
-                            (b.state.pos[2] - b_pos0[2]) - (a.state.pos[2] - a_pos0[2]),
-                        ];
-                        a.state.pos = a_pos0;
-                        for k in 0..3 {
-                            b.state.pos[k] = b_pos0[k] + sep[k];
-                            a.state.ext_force[k] = f0[k] + (a.state.ext_force[k] - f0[k]) * FIRM_LIVE_YIELD_SCALE;
-                            a.state.ext_moment[k] = m0[k] + (a.state.ext_moment[k] - m0[k]) * FIRM_LIVE_YIELD_SCALE;
                         }
                     }
                 }

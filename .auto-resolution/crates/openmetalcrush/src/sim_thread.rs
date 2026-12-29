@@ -209,6 +209,8 @@ struct HardGhostState {
     rub_offset: [f64; 3],
     /// FIRM: the small heading error from repeated rubs, eased back to the recorded heading.
     rub_yaw: f64,
+    /// FIRM: the last step's truck-collision force was carried past the replay placement and applied this step.
+    rub_force: bool,
     phase: FirmPhase,
     /// The recovery helicopter drawn over this ghost (published through the truck's frame for the renderer).
     heli_prev: Option<omc_sim::heli_flight::HeliVisual>,
@@ -529,7 +531,6 @@ fn place_ghost_on_replay(
         t.autopilot = false;
         t.remote = false;
         t.ghost_rail = true;
-        t.ghost_firm = ghost.firm;
         if let Some(c) = collidable {
             t.collidable = c;
         }
@@ -557,6 +558,31 @@ fn place_ghost_on_replay(
 /// has ended.
 fn place_hard_ghost(session: &mut omc_sim::Session, ghost: &HardGhostState, sim_time: f64, grid_blend: f64) -> bool {
     place_ghost_on_replay(session, ghost, sim_time, grid_blend, 0.0, None, true).is_some()
+}
+
+/// Puts a solid ghost on its replay pose for this tick. HARD clears any truck-collision force from the last pair
+/// test, staying on its rail. FIRM keeps that force until `step_truck_physics` applies it this tick, so both trucks
+/// get the stock collision response instead of the ghost's half being wiped by the replay reset; the resulting body
+/// displacement is captured into its carried rub offset after the step.
+fn place_solid_ghost_for_tick(
+    session: &mut omc_sim::Session, ghost: &mut HardGhostState, sim_time: f64, grid_blend: f64,
+) -> bool {
+    let kept = if ghost.firm {
+        session.trucks.get(ghost.truck).map(|t| (t.state.ext_force, t.state.ext_moment))
+    } else {
+        None
+    };
+    let live = place_hard_ghost(session, ghost, sim_time, grid_blend);
+    if let Some((f, m)) = kept {
+        if let Some(t) = session.trucks.get_mut(ghost.truck) {
+            t.state.ext_force = f;
+            t.state.ext_moment = m;
+        }
+        ghost.rub_force = f != [0.0; 3] || m != [0.0; 3];
+    } else {
+        ghost.rub_force = false;
+    }
+    live
 }
 
 /// Places the FIRM ghost on its recorded line at `sim_time`, `FIRM_FOLLOW_CLEARANCE_FT` above the track, holding it
@@ -824,7 +850,7 @@ fn sync_hard_ghosts(session: &mut omc_sim::Session, ghosts: &mut [HardGhostState
             }
             FirmPhase::Solid => {}
         }
-        let live = place_hard_ghost(session, g, sim_time, grid_blend);
+        let live = place_solid_ghost_for_tick(session, g, sim_time, grid_blend);
         let local_finished = view.as_ref().and_then(|v| v.trucks.get(g.truck)).is_some_and(|t| t.finished);
         let Some(player_pos) = player_pos else { continue };
         let Some(t) = session.trucks.get_mut(g.truck) else { continue };
@@ -1088,6 +1114,7 @@ fn run(mut session: Session, rx: Receiver<SimCommand>, mut out: Writer<SimFrame>
                             elastic_prev_time: None,
                             rub_offset: [0.0; 3],
                             rub_yaw: 0.0,
+                            rub_force: false,
                             phase: FirmPhase::Solid,
                             heli_prev: None,
                             heli_now: None,
@@ -1162,16 +1189,20 @@ fn run(mut session: Session, rx: Receiver<SimCommand>, mut out: Writer<SimFrame>
                     let live_contact = p.touch.is_some_and(|t| session.trucks.get(t.other).is_some_and(|o| !o.ghost));
                     let other_contact = p.touch.is_some();
                     let object_hit = p.sound.hit.is_some();
+                    let applied_force = g.rub_force;
+                    g.rub_force = false;
                     let kick = firm_velocity_kick(replay_motion(g, world_ft, adv.time).0, p.current.bvel);
-                    let hard_hit = if live_contact {
+                    let live_hit = live_contact || applied_force;
+                    let hard_hit = if live_hit {
                         kick > FIRM_HARD_HIT_DV_FT_S
                     } else {
                         (other_contact || object_hit) && kick > FIRM_GLANCING_HIT_DV_FT_S
                     };
                     // Only a live truck's rub carries the ghost off the recorded line; scenery and ghost brushes
-                    // just ease any existing offset back and never build one of their own.
-                    let rub = if live_contact {
-                        firm_rub_after_step(g, rec_pos, rec_euler, p.current.pos, p.current.euler, true, object_hit, dt)
+                    // just ease any existing offset back and never build one of their own. The step after a collision
+                    // applies the kept stock force and pushes the ghost off line even if the contact has just ended.
+                    let rub = if live_hit {
+                        firm_rub_after_step(g, rec_pos, rec_euler, p.current.pos, p.current.euler, true, object_hit && live_contact, dt)
                     } else {
                         let _ = firm_rub_after_step(g, rec_pos, rec_euler, p.current.pos, p.current.euler, false, false, dt);
                         false
@@ -1406,6 +1437,7 @@ mod tests {
             elastic_prev_time: None,
             rub_offset: [0.0; 3],
             rub_yaw: 0.0,
+            rub_force: false,
             phase: FirmPhase::Following { until: 1.0 },
             heli_prev: None,
             heli_now: None,
@@ -1490,7 +1522,7 @@ mod tests {
         let playback = Playback::new(&replay, None, session.world.world_ft);
         let controls = GhostControls::new(&replay);
         let mut ghost = HardGhostState {
-            truck: 1, playback, controls, grid_offset: [0.0; 3], firm: true, elastic: false, elastic_offset: 0.0, elastic_rate: 1.0, elastic_prev_time: None, rub_offset: [0.0; 3], rub_yaw: 0.0, phase: FirmPhase::Solid, heli_prev: None, heli_now: None,
+            truck: 1, playback, controls, grid_offset: [0.0; 3], firm: true, elastic: false, elastic_offset: 0.0, elastic_rate: 1.0, elastic_prev_time: None, rub_offset: [0.0; 3], rub_yaw: 0.0, rub_force: false, phase: FirmPhase::Solid, heli_prev: None, heli_now: None,
         };
         // Advance to a moment after the first full record and release the ghost away from its recorded line.
         let start = ghost.playback.start_time();
@@ -1590,43 +1622,36 @@ mod tests {
     }
 
     #[test]
-    fn a_firm_ghost_yields_and_softens_the_live_trucks_bump() {
-        let hull = vec![
-            [-3.0, 0.0, 6.0], [3.0, 0.0, 6.0], [0.0, 4.0, 6.0], [3.0, 0.0, 0.0],
-            [3.0, 4.0, 0.0], [0.0, 4.0, 0.0], [-3.0, 4.0, 0.0], [-3.0, 0.0, 0.0],
-            [0.0, 4.0, -6.0], [3.0, 4.0, -6.0], [-3.0, 0.0, -6.0], [3.0, 0.0, -6.0],
-        ];
-        let run = |firm: bool| {
-            let init = serde_json::json!({
-                "heights": vec![50u8; 65536], "clr": vec![0u16; 65536], "textureValues": vec![0i32; 64],
-                "weather": 0, "difficulty": 1,
-                "trucks": [
-                    { "truck": { "scrapePoints": hull }, "start": { "pos": [100.0, 60.0, 100.0], "heading": 0.0 }, "autopilot": false },
-                    { "truck": { "scrapePoints": hull }, "start": { "pos": [104.5, 60.0, 100.0], "heading": 0.0 }, "autopilot": false },
-                ],
-            });
-            let mut session = omc_sim::Session::new(serde_json::from_value(init).unwrap()).unwrap();
-            for (i, t) in session.trucks.iter_mut().enumerate() {
-                t.state.pos = if i == 0 { [100.0, 60.0, 100.0] } else { [104.5, 60.0, 100.0] };
-                t.state.prev_pos = t.state.pos;
-                t.state.bvel = if i == 0 { [20.0, 0.0, 0.0] } else { [0.0, 0.0, 0.0] };
-                t.collidable = true;
-            }
-            session.trucks[1].ghost = true;
-            session.trucks[1].ghost_rail = true;
-            session.trucks[1].ghost_firm = firm;
-            let mut input = StepInput::default();
-            session.advance(0.02, &mut input, None);
-            let force = session.trucks[0].state.ext_force[0].hypot(session.trucks[0].state.ext_force[2]);
-            (session.trucks[0].state.pos, session.trucks[1].state.pos, force)
-        };
-        let (hard_live, hard_ghost, hard_force) = run(false);
-        let (firm_live, firm_ghost, firm_force) = run(true);
-        println!("hard live={hard_live:?} ghost={hard_ghost:?} force={hard_force:.1}");
-        println!("firm live={firm_live:?} ghost={firm_ghost:?} force={firm_force:.1}");
-        assert!(hard_force > 0.0 && firm_force > 0.0, "both solid ghosts collide");
-        assert!(firm_force < hard_force * 0.6, "the live truck keeps only a gentle share of a FIRM hit: {firm_force} vs {hard_force}");
-        assert!(firm_ghost[0] > hard_ghost[0] + 0.01, "the FIRM ghost gives way off its line: {:?} vs {:?}", firm_ghost, hard_ghost);
+    fn a_firm_ghost_keeps_its_collision_force_and_applies_it() {
+        let mut input = StepInput::default();
+        // FIRM: the pair's stock collision force set at the end of the last step survives the replay placement and is
+        // applied to the ghost's body this step, so the ghost takes its half of the collision instead of being a wall.
+        let mut firm_session = two_truck_session();
+        let mut firm_ghost = ghost_following(&firm_session);
+        firm_ghost.phase = FirmPhase::Solid;
+        firm_session.trucks[1].state.ext_force = [5000.0, 0.0, -3000.0];
+        firm_session.trucks[1].state.ext_moment = [0.0, 70.0, 0.0];
+        assert!(place_solid_ghost_for_tick(&mut firm_session, &mut firm_ghost, 0.0, 0.0));
+        assert_eq!(firm_session.trucks[1].state.ext_force, [5000.0, 0.0, -3000.0], "a FIRM ghost keeps the collision force");
+        assert_eq!(firm_session.trucks[1].state.ext_moment, [0.0, 70.0, 0.0], "and its collision moment");
+        assert!(firm_ghost.rub_force, "the force is marked for this step's rub update");
+        firm_session.step(&mut input);
+        let firm_bvel = firm_session.trucks[1].state.bvel;
+
+        // HARD clears the force on placement and never responds to it.
+        let mut hard_session = two_truck_session();
+        let mut hard_ghost = ghost_following(&hard_session);
+        hard_ghost.phase = FirmPhase::Solid;
+        hard_ghost.firm = false;
+        hard_session.trucks[1].state.ext_force = [5000.0, 0.0, -3000.0];
+        hard_session.trucks[1].state.ext_moment = [0.0, 70.0, 0.0];
+        assert!(place_solid_ghost_for_tick(&mut hard_session, &mut hard_ghost, 0.0, 0.0));
+        assert_eq!(hard_session.trucks[1].state.ext_force, [0.0; 3], "a HARD ghost still has its collision force wiped");
+        assert!(!hard_ghost.rub_force);
+        hard_session.step(&mut input);
+        let hard_bvel = hard_session.trucks[1].state.bvel;
+        let dv = (firm_bvel[0] - hard_bvel[0]).powi(2) + (firm_bvel[2] - hard_bvel[2]).powi(2);
+        assert!(dv.sqrt() > 0.01, "the kept force reaches the FIRM ghost's body velocity: {firm_bvel:?} vs {hard_bvel:?}");
     }
 
     #[test]
@@ -1705,6 +1730,7 @@ mod tests {
             elastic_prev_time: None,
             rub_offset: [0.0; 3],
             rub_yaw: 0.0,
+            rub_force: false,
             phase: FirmPhase::Solid,
             heli_prev: None,
             heli_now: None,
