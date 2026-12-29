@@ -132,7 +132,9 @@ fn fs_main(q: Quad) -> Out {
 #ifdef TAAU
     let in_size = vec2<i32>(textureDimensions(t0));
     let in_size_f = vec2<f32>(in_size);
-    let in_pos = q.uv * in_size_f;
+    // Centre the finite reconstruction footprint on the projected output point.
+    // Without the phase offset, scaled pixels can lose a nearby tap on one side.
+    let in_pos = (q.uv + post.sky.xy) * in_size_f;
     let p = clamp(vec2<i32>(floor(in_pos)), vec2<i32>(0), in_size - 1);
 
     // 3x3 closest-depth dilation for sharp moving-truck silhouettes and accurate velocity lookup.
@@ -169,10 +171,9 @@ fn fs_main(q: Quad) -> Out {
             let sp = clamp(p + vec2<i32>(i, j), vec2<i32>(0), in_size - 1);
             let suv = (vec2<f32>(sp) + 0.5) / in_size_f;
             let sc = safe(scene_at(sp, suv));
-            // Where the sample's point is without this frame's shift (aa.rs `jitter_taau`: the picture moved `post.sky.xy`
-            // of it, right and down): weighed at its centre, each sample stood still while the shift went round it, and
-            // the picture's finest detail far off shook by the shift (user 2026-12-17).
-            let delta = (vec2<f32>(sp) + 0.5) - post.sky.xy * in_size_f - in_pos;
+            // The realistic sky is drawn on an unshifted grid.
+            let centre = select(in_pos, q.uv * in_size_f, sky);
+            let delta = (vec2<f32>(sp) + 0.5) - centre;
             let w = exp(-2.2 * dot(delta, delta));
             accum += sc * w;
             w_sum += w;
@@ -184,6 +185,11 @@ fn fs_main(q: Quad) -> Out {
         }
     }
     var current = accum / max(w_sum, 1e-4);
+    // At native resolution keep the original centre detail for RCAS. The
+    // neighbourhood still supplies bounds for temporal history clipping.
+    if all(in_size == vec2<i32>(textureDimensions(t1))) {
+        current = safe(scene_at(p, q.uv));
+    }
     // The occlusion (TAA_AO), on the frame's light and its neighbourhood's bounds.
     let left = ao_left(p, in_size, current);
     current *= left;
@@ -224,7 +230,10 @@ fn fs_main(q: Quad) -> Out {
         if keep > 0.0 {
             let mean = m1 / 9.0;
             let sigma = sqrt(max(m2 / 9.0 - mean * mean, vec3<f32>(0.0)));
-            let gamma = select(1.15, 0.85, is_dynamic);
+            // A motion vector also exists on a parked truck. For stationary
+            // samples with matching depth avoid clipping to each jitter phase.
+            let stationary = all(prev_uv == q.uv);
+            let gamma = select(select(1.15, 0.85, is_dynamic), 2.0, stationary);
             let v_min = max(mn, mean - gamma * sigma);
             let v_max = min(mx, mean + gamma * sigma);
             let centre = 0.5 * (v_min + v_max);

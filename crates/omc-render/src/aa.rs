@@ -3,7 +3,7 @@
 //! encoded picture; TAA (taa.wgsl) runs over the light values, before the glow and the curve when the lens is on, and
 //! keeps nine tenths of the frame before where the new frame agrees with it. The passes run in `post`.
 //!
-//! Only TAAU shifts the camera by less than half a pixel for the world's draw only (`begin`): the mirror is drawn with the
+//! Only sub-native TAAU shifts the camera by less than half a pixel for the world's draw only (`begin`): the mirror is drawn with the
 //! camera as it is. The shift is a change of the projection (three.js `Camera.setViewOffset`), so the matrices the
 //! resolve uses are the ones the draw was made with. OpenMetalCrush's realistic sky draws its clouds unshifted
 //! (real_sky.rs), so where they are in the sky the resolve takes the frame before from the pixel's own place, which
@@ -53,6 +53,11 @@ impl Taa {
 
     /// TAAU jitter: cycles a scale-aware Halton phase sequence so upscaling resolves uniform subpixel coverage.
     pub fn jitter_taau(&mut self, proj: Mat4, size: [u32; 2], scale: f64) -> Mat4 {
+        // At 1:1 the resolve already has a sample at every output centre.
+        // Moving the grid here makes thin edges pulse when history is rejected.
+        if scale >= 1.0 {
+            return proj;
+        }
         self.frame += 1;
         let [jx, jy] = taau_jitter(self.frame, scale);
         let mut p = proj;
@@ -104,12 +109,25 @@ mod tests {
     }
 
     #[test]
+    fn native_size_taau_has_no_shift_and_keeps_temporal_history() {
+        let mut t = Taa::default();
+        let proj = crate::renderer::perspective_rh(1.0, 1.5, 0.5, 1000.0);
+        for i in 0..32 {
+            let drawn = t.jitter_taau(proj, [2560, 1440], 1.0);
+            assert_eq!(drawn, proj);
+            let f = t.settle(drawn, Mat4::IDENTITY, proj);
+            assert_eq!(f.shift, [0.0; 2]);
+            assert_eq!(f.keep, if i == 0 { 0.0 } else { TAA_HISTORY as f32 });
+        }
+    }
+
+    #[test]
     fn the_shift_stays_within_half_a_pixel_and_a_cut_drops_the_kept_frame() {
         let mut t = Taa::default();
         let proj = crate::renderer::perspective_rh(1.0, 1.5, 0.5, 1000.0);
         let look = |eye: Vec3, at: Vec3| crate::renderer::look_to_rh(eye, at - eye, Vec3::Y);
         for _ in 0..16 {
-            let j = t.jitter_taau(proj, [1920, 1080], 1.0);
+            let j = t.jitter_taau(proj, [1920, 1080], 0.75);
             assert!((j.z_axis.x - proj.z_axis.x).abs() * 1920.0 / 2.0 <= 0.5 + 1e-4);
             assert!((j.z_axis.y - proj.z_axis.y).abs() * 1080.0 / 2.0 <= 0.5 + 1e-4);
         }
@@ -130,7 +148,7 @@ mod tests {
         let uv = glam::Vec2::new(0.3, 0.6);
         let mut shifted = false;
         for _ in 0..8 {
-            let jittered = t.jitter_taau(proj, [1920, 1080], 1.0);
+            let jittered = t.jitter_taau(proj, [1920, 1080], 0.75);
             let f = t.settle(jittered, view, proj);
             assert!(f.shift[0].abs() <= 0.5 / 1920.0 + 1e-7 && f.shift[1].abs() <= 0.5 / 1080.0 + 1e-7);
             // What the shifted projection draws `shift` from the centre, the camera's own puts at the centre.
