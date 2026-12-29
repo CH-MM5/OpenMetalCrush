@@ -1736,27 +1736,149 @@ pub fn adapt_with_pbr(r: &RenderData, look: Look, sky_shown: bool, reflections: 
     Adapted { scene, trucks, sky_average, ambience: r.ambience.clone(), triangles, looks }
 }
 
+/// One box's update metadata: its full size in feet and its model's origin in the box's frame (4x4 Evolution).
+#[derive(Clone, Copy, Debug)]
+struct CollisionEntry {
+    size: [f64; 3],
+    draw_offset: Option<[f64; 3]>,
+}
+
+/// GOLD's collision boxes and ramps, keeping the boxes the simulation moves in step with its poses.
+#[derive(Clone, Debug, Default)]
+pub struct CollisionBoxes {
+    entries: Vec<CollisionEntry>,
+    by_sit: HashMap<i64, Vec<usize>>,
+    boxes: Vec<omc_render::collision_overlay::OverlayBox>,
+}
+
+impl CollisionBoxes {
+    /// The current drawable boxes, in the order they were built.
+    pub fn boxes(&self) -> &[omc_render::collision_overlay::OverlayBox] {
+        &self.boxes
+    }
+
+    /// Follow the simulation's moved boxes (model origin and rotation, game feet), at the copy nearest the camera.
+    pub fn update(&mut self, moved: &[omc_render::MovedObject], world_ft: f64, camera_ft: [f64; 3]) {
+        for m in moved {
+            let Some(indices) = self.by_sit.get(&m.sit_index) else { continue };
+            for &idx in indices {
+                let entry = self.entries[idx];
+                let mat = &m.matrix;
+                let mut pos = m.pos;
+                if let Some(off) = entry.draw_offset {
+                    pos = [
+                        pos[0] - (mat[0] * off[0] + mat[1] * off[1] + mat[2] * off[2]),
+                        pos[1] - (mat[3] * off[0] + mat[4] * off[1] + mat[5] * off[2]),
+                        pos[2] - (mat[6] * off[0] + mat[7] * off[1] + mat[8] * off[2]),
+                    ];
+                }
+                let pos = omc_rules::replay::nearest_copy(pos, camera_ft, world_ft);
+                let base = omc_assets::render_data::to_scene_matrix(mat, &pos);
+                self.boxes[idx].matrix = scaled_overlay_matrix(base, entry.size);
+            }
+        }
+    }
+}
+
+/// A scene matrix (column-major) with its x, y and z columns multiplied by `size`.
+fn scaled_overlay_matrix(mut base: [f32; 16], size: [f64; 3]) -> [f32; 16] {
+    for (k, v) in base.iter_mut().take(12).enumerate() {
+        *v *= size[k / 4] as f32;
+    }
+    base
+}
+
+/// A box's full size in feet: its model's bounds, else the SIT's width, height, length.
+fn overlay_size(bounds: Option<omc_assets::render_data::Bounds>, size_ft: Option<[f64; 3]>) -> Option<[f64; 3]> {
+    let size = bounds
+        .map(|b| [b.max[0] - b.min[0], b.max[1] - b.min[1], b.max[2] - b.min[2]])
+        .or_else(|| size_ft.map(omc_assets::sim_data::sit_size_xyz))
+        .unwrap_or([0.0; 3]);
+    (!size.iter().all(|v| *v == 0.0)).then_some(size)
+}
+
+/// An animated model's bounds over its meshes and every keyframe, for its overlay box.
+fn animated_model_size(model: &Model) -> Option<[f64; 3]> {
+    let mut lo = [f64::INFINITY; 3];
+    let mut hi = [f64::NEG_INFINITY; 3];
+    let mut add = |positions: &[f32]| {
+        for p in positions.chunks_exact(3) {
+            for k in 0..3 {
+                let v = p[k] as f64;
+                if v < lo[k] { lo[k] = v; }
+                if v > hi[k] { hi[k] = v; }
+            }
+        }
+    };
+    for mesh in &model.meshes {
+        add(&mesh.positions);
+    }
+    for frame in &model.keyframes {
+        for (positions, _) in &frame.meshes {
+            add(positions);
+        }
+    }
+    (0..3).all(|k| hi[k] >= lo[k]).then(|| [hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]])
+}
+
+/// GOLD's collision boxes and ramps as drawn (render/collision-overlay.js `place` and `overlayItems`): collision boxes,
+/// ramps and animated drive-through or camera-facing objects that have no collision box, each sized by its model's
+/// bounds (for an animated object over all its frames) else the SIT, turned by its angles or placement matrix.
+fn collision_overlay_model(sim: &omc_assets::sim_data::TrackSim, render: Option<&RenderData>) -> CollisionBoxes {
+    fn push(out: &mut CollisionBoxes, matrix: [f32; 16], ramp: bool, size: [f64; 3], draw_offset: Option<[f64; 3]>, key: Option<i64>) {
+        let idx = out.boxes.len();
+        out.entries.push(CollisionEntry { size, draw_offset });
+        out.boxes.push(omc_render::collision_overlay::OverlayBox { matrix: scaled_overlay_matrix(matrix, size), ramp });
+        if let Some(sit) = key {
+            out.by_sit.entry(sit).or_default().push(idx);
+        }
+    }
+    let mut out = CollisionBoxes::default();
+    for b in &sim.boxes {
+        let Some(size) = overlay_size(b.bounds, b.size_ft) else { continue };
+        let mut m = [0.0; 9];
+        openphotex_sim::mtm2::euler_to_matrix(b.theta, b.phi, b.psi, &mut m);
+        let base = omc_assets::render_data::to_scene_matrix(&m, &b.position_ft);
+        push(&mut out, base, false, size, b.draw_offset, Some(b.sit_index as i64));
+    }
+    for r in &sim.ramps {
+        let Some(size) = overlay_size(r.bounds, r.size_ft) else { continue };
+        let mut m = [0.0; 9];
+        openphotex_sim::mtm2::euler_to_matrix(r.theta, r.phi, r.psi, &mut m);
+        let base = omc_assets::render_data::to_scene_matrix(&m, &r.position_ft);
+        push(&mut out, base, true, size, None, None);
+    }
+    if let Some(render) = render {
+        for object in &render.objects {
+            if let Some(si) = object.sit_index {
+                if out.by_sit.contains_key(&(si as i64)) { continue; }
+            }
+            let Some(model) = render.models.get(object.model) else { continue };
+            let animated = model.keyframes.len() > 1;
+            if !animated && !object.moving { continue; }
+            let size = if animated {
+                animated_model_size(model)
+            } else {
+                model.bounds.map(|b| [b.max[0] - b.min[0], b.max[1] - b.min[1], b.max[2] - b.min[2]])
+            };
+            let Some(size) = size else { continue };
+            if size.iter().all(|v| *v == 0.0) { continue; }
+            push(&mut out, object.matrix, false, size, None, object.sit_index.map(|si| si as i64));
+        }
+    }
+    out
+}
+
+/// GOLD's collision boxes and ramps for a full track build, including animated objects that have no collision box.
+pub fn collision_overlay_boxes(sim: &omc_assets::sim_data::TrackSim, render: &RenderData) -> CollisionBoxes {
+    collision_overlay_model(sim, Some(render))
+}
+
 /// GOLD's collision boxes and ramps as drawn (render/collision-overlay.js `place`): each centred on its position, turned
 /// by its angles, sized by its model's bounds when it has one, else by the SIT; one with no size or no place is left out.
+#[cfg_attr(not(test), allow(dead_code))]
 pub fn collision_boxes(sim: &omc_assets::sim_data::TrackSim) -> Vec<omc_render::collision_overlay::OverlayBox> {
-    let place = |pos: [f64; 3], (theta, phi, psi): (f64, f64, f64), bounds: Option<omc_assets::render_data::Bounds>, size: Option<[f64; 3]>, ramp: bool| {
-        // Model bounds already use XYZ. Convert SIT dimensions to the same local axes as physics.
-        let sit_size = size.map(omc_assets::sim_data::sit_size_xyz);
-        let size = bounds.map(|b| [b.max[0] - b.min[0], b.max[1] - b.min[1], b.max[2] - b.min[2]]).or(sit_size).unwrap_or([0.0; 3]);
-        if size.iter().all(|v| *v == 0.0) {
-            return None;
-        }
-        let mut m = [0.0; 9];
-        openphotex_sim::mtm2::euler_to_matrix(theta, phi, psi, &mut m);
-        // `matrix.scale(size)`: each axis' column times its size.
-        let mut matrix = omc_assets::render_data::to_scene_matrix(&m, &pos);
-        for (k, v) in matrix.iter_mut().take(12).enumerate() {
-            *v *= size[k / 4] as f32;
-        }
-        Some(omc_render::collision_overlay::OverlayBox { matrix, ramp })
-    };
-    let boxes = sim.boxes.iter().filter_map(|b| place(b.position_ft, (b.theta, b.phi, b.psi), b.bounds, b.size_ft, false));
-    boxes.chain(sim.ramps.iter().filter_map(|r| place(r.position_ft, (r.theta, r.phi, r.psi), r.bounds, r.size_ft, true))).collect()
+    collision_overlay_model(sim, None).boxes
 }
 
 /// The race's course as the racing line takes it (race.js `straights = raceCourse`): each entry's ends and type.
@@ -2651,8 +2773,10 @@ mod tests {
 
 #[cfg(test)]
 mod collision_overlay_tests {
-    use super::collision_boxes;
+    use super::{collision_boxes, collision_overlay_boxes};
+    use omc_assets::render_data::{Bounds, Keyframe, Model, ModelMesh, ObjectKind, PlacedObject, RenderData};
     use omc_assets::sim_data::{CollisionBox, TrackSim};
+    use omc_render::MovedObject;
     use openphotex_sim::mtm2::{create_level_box, LevelBoxSource};
 
     #[test]
@@ -2682,4 +2806,44 @@ mod collision_overlay_tests {
             }
         }
     }
+    #[test]
+    fn animated_objects_without_collision_boxes_get_boxes_over_all_their_frames() {
+        let frame = |x: f32| Keyframe { meshes: vec![(vec![-x, -1.0, -1.0, x, 1.0, 1.0], Vec::new())] };
+        let model = Model {
+            meshes: vec![ModelMesh { positions: vec![-1.0, -1.0, -1.0, 1.0, 1.0, 1.0], ..Default::default() }],
+            keyframes: vec![frame(1.0), frame(2.0)],
+            ..Default::default()
+        };
+        let render = RenderData {
+            models: vec![model],
+            objects: vec![PlacedObject {
+                model: 0, kind: ObjectKind::Box(8), sit_index: Some(9),
+                matrix: [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 10.0, 20.0, -30.0, 1.0],
+                billboard: false, forest: false, moving: false, crush: None, frame_seconds: None, far: None, tilt: None,
+            }],
+            ..Default::default()
+        };
+        let shapes = collision_overlay_boxes(&TrackSim::default(), &render);
+        assert_eq!(shapes.boxes().len(), 1);
+        let m = shapes.boxes()[0].matrix;
+        assert_eq!([m[0], m[5], m[10]], [4.0, 2.0, 2.0]);
+        assert_eq!([m[12], m[13], m[14]], [10.0, 20.0, -30.0]);
+    }
+
+    #[test]
+    fn moved_boxes_follow_their_pose_with_draw_offset_undone() {
+        let b = CollisionBox {
+            sit_index: 4,
+            bounds: Some(Bounds { min: [-1.0; 3], max: [1.0; 3] }),
+            draw_offset: Some([0.0, 2.0, 0.0]),
+            ..Default::default()
+        };
+        let sim = TrackSim { boxes: vec![b], ..Default::default() };
+        let mut shapes = collision_overlay_boxes(&sim, &RenderData::default());
+        shapes.update(&[MovedObject { sit_index: 4, pos: [10.0, 12.0, 20.0], matrix: [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0] }], 8192.0, [0.0; 3]);
+        let m = shapes.boxes()[0].matrix;
+        assert_eq!([m[0], m[5], m[10]], [2.0, 2.0, 2.0]);
+        assert_eq!([m[12], m[13], m[14]], [10.0, 10.0, -20.0]);
+    }
+
 }

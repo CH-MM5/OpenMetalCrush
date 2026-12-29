@@ -2134,7 +2134,22 @@ impl Renderer {
     /// time. Returns the mode's name (`OVERLAY_MODES`), None without a track.
     pub fn cycle_collision_overlay(&mut self, boxes: &[crate::collision_overlay::OverlayBox]) -> Option<&'static str> {
         let t = self.track.as_mut()?;
-        Some(t.collision.get_or_insert_with(|| crate::collision_overlay::CollisionOverlay::new(&self.device, boxes)).cycle())
+        let collision = match t.collision.as_mut() {
+            Some(c) => {
+                c.update(&self.device, &self.queue, boxes);
+                c
+            }
+            None => t.collision.insert(crate::collision_overlay::CollisionOverlay::new(&self.device, boxes)),
+        };
+        Some(collision.cycle())
+    }
+
+    /// Move GOLD's collision boxes to this frame's poses (the simulation's moved boxes and leaned trees), once Ctrl+B
+    /// has made the overlay.
+    pub fn update_collision_overlay(&mut self, boxes: &[crate::collision_overlay::OverlayBox]) {
+        let Some(t) = self.track.as_mut() else { return };
+        let Some(c) = t.collision.as_mut() else { return };
+        c.update(&self.device, &self.queue, boxes);
     }
 
     /// Each truck's recovery flight this frame, `None` where it has none, and the frame's step (heli-object.js `update`).

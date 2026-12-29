@@ -366,7 +366,7 @@ pub fn build_with(
         effects,
         sky_source: build.render.sky_source.clone(),
         evo,
-        collision_boxes: crate::track_scene::collision_boxes(&build.sim),
+        collision_boxes: crate::track_scene::collision_overlay_boxes(&build.sim, &build.render),
         sight_boxes: crate::name_sight::sight_boxes(&build.sim),
         mode_dress: None,
         notices: crate::load::truck_notices(&build.render.trucks),
