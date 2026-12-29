@@ -81,6 +81,7 @@ pub mod options_lists;
 pub mod particles;
 pub mod pbr_ruts;
 pub mod ploughed_snow;
+pub mod player_settings;
 pub mod pod_catalog;
 pub mod profile;
 pub mod race_conditions;

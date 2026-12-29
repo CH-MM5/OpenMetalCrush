@@ -1,0 +1,3 @@
+ancestorEntries = ["crates/omc-rules/src/settings.rs"]
+ourEntries = ["crates/omc-rules/src/settings.rs"]
+theirEntries = ["crates/omc-rules/src/settings.rs"]
