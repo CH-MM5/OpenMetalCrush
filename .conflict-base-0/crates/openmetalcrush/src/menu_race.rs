@@ -44,6 +44,8 @@ pub struct Built {
     pub mode: Option<(&'static omc_rules::extensions::Manifest, Option<serde_json::Value>)>,
     /// The models of the recorded trucks the ghosts are drawn with, in ghost order: `(truck file, model)`.
     pub ghost_models: Vec<(String, usize)>,
+    /// Session truck indexes of the hard ghosts appended after the normal entrants (Mudroom HARD/FIRM races), in ghost order.
+    pub ghost_trucks: Vec<usize>,
 }
 
 /// Puts the player on an exact recorded grid slot (`slot`) even when fewer entrants fill the grid: the slot's
@@ -64,6 +66,22 @@ fn lap(times: &mut LoadTimes, stage: &'static str, since: &mut Instant) {
     let now = Instant::now();
     times.stages.push((stage, (now - *since).as_secs_f64() * 1e3));
     *since = now;
+}
+
+/// The `(truck file, driver name)` pairs in a replay text's header, read before its records are parsed.
+fn replay_vehicles_header(text: &str) -> Vec<(String, String)> {
+    let lines: Vec<&str> = text.lines().map(str::trim).take(64).collect();
+    let Some(at) = lines.iter().position(|l| *l == "vehicleCount") else { return Vec::new() };
+    let count = lines.get(at + 1).and_then(|c| c.parse::<usize>().ok()).unwrap_or(0).min(32);
+    let mut out = Vec::with_capacity(count);
+    for k in 0..count {
+        let truck = lines.get(at + 2 + k * 2).copied().unwrap_or("").to_string();
+        let driver = lines.get(at + 3 + k * 2).copied().unwrap_or("").to_string();
+        if !truck.is_empty() || !driver.is_empty() {
+            out.push((truck, driver));
+        }
+    }
+    out
 }
 
 /// Builds the race `req` asks for.
@@ -148,12 +166,25 @@ pub fn build_with(
             build.sim.grid.push(omc_assets::sim_data::GridSlot { file: String::new(), pos: slot.pos, heading: slot.heading });
         }
     }
+    // A HARD/FIRM race gives every racer a grid slot by lineup order. If the track has fewer start slots than that order
+    // reaches, add rows behind the first slot so every participant has a real, distinct spot.
+    if let Some(g) = req.ghost.as_ref().filter(|g| g.hard) {
+        let need = (g.live_slot.unwrap_or(0) + 1).max(g.grid_slots.iter().copied().max().map_or(0, |m| m + 1));
+        if need > build.sim.grid.len() {
+            let slots: Vec<omc_rules::race_setup::GridSlot> = build.sim.grid.iter().map(|s| omc_rules::race_setup::GridSlot { pos: s.pos, heading: s.heading, filled: true }).collect();
+            for s in omc_rules::race_setup::fill_grid(&slots, need, None, None).into_iter().skip(build.sim.grid.len()) {
+                build.sim.grid.push(omc_assets::sim_data::GridSlot { file: String::new(), pos: s.pos, heading: s.heading });
+            }
+        }
+    }
     let slots = build.sim.grid.len().max(1);
     let place = if req.spectator || req.demo { 0 } else { settings.start_place };
     let mut seated: Vec<Entrant> = if req.drag.is_some() || req.net.is_some() { drivers.into_iter().filter(|e| e.slot < slots).collect() } else { seat_drivers(drivers, slots, random, place) };
-    // A ghost race starts the player on the recorded human truck's own grid slot (`startSlot` in the conditions),
-    // even against a field smaller than the recording's.
-    if let Some(slot) = req.ghost.as_ref().and_then(|g| g.conditions.as_ref()).and_then(|c| c.start_slot()) {
+    // A HARD/FIRM race starts the live player on their own lineup grid slot. Other ghost races start the player on the
+    // recorded human truck's own grid slot (`startSlot` in the conditions).
+    if let Some(slot) = req.ghost.as_ref().and_then(|g| g.live_slot) {
+        place_player_at_slot(&mut seated, slots, slot);
+    } else if let Some(slot) = req.ghost.as_ref().and_then(|g| g.conditions.as_ref()).and_then(|c| c.start_slot()) {
         place_player_at_slot(&mut seated, slots, slot);
     }
     // Who drives each seated truck in the session (none offline).
@@ -188,6 +219,7 @@ pub fn build_with(
     // drives as truck 0), each starting from its own grid slot (`grid[e.slot]`, its lane `e.slot`).
     let grid_trucks = std::mem::take(&mut init.trucks);
     let grid: Vec<[f64; 3]> = grid_trucks.iter().map(|t| t.start.pos).collect();
+    let grid_starts: Vec<omc_sim::init::StartInit> = grid_trucks.iter().map(|t| t.start.clone()).collect();
     init.trucks = seated.iter().filter_map(|e| grid_trucks.get(e.slot).cloned()).collect();
     if init.trucks.is_empty() {
         init.trucks = grid_trucks.into_iter().take(1).collect();
@@ -273,7 +305,53 @@ pub fn build_with(
     init.truck_scale = Some(truck_scale);
     let render_index = |file: &str| build.render.trucks.iter().position(|t| t.file.eq_ignore_ascii_case(&omc_assets::truck::truck_key(file)));
     let fallback_index = render_index(&fallback).unwrap_or(0);
-    let slot_models: Vec<usize> = by_slot.iter().take(init.trucks.len()).map(|e| render_index(&e.file).unwrap_or(fallback_index)).collect();
+    // HARD/FIRM ghost trucks: one extra real session truck per submitted ghost, appended after the normal entrants. The
+    // simulation thread drives them from their replays; they use the recorded truck's real model, mass and hull.
+    let hard_ghosts: Vec<(String, String)> = req
+        .ghost
+        .as_ref()
+        .filter(|g| g.hard)
+        .map(|g| {
+            std::iter::once((g.truck.clone(), g.replay_text.as_deref()))
+                .chain(g.extra.iter().map(|x| (x.truck.clone(), Some(x.replay_text.as_str()))))
+                .map(|(truck, replay)| {
+                    let driver = replay
+                        .and_then(|text| replay_vehicles_header(text).into_iter().next())
+                        .map(|(_, driver)| driver.trim().to_string())
+                        .filter(|driver| !driver.is_empty())
+                        .unwrap_or_else(|| "Ghost".to_string());
+                    (truck, driver)
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let ghost_trucks: Vec<usize> = (init.trucks.len()..init.trucks.len() + hard_ghosts.len()).collect();
+    if !hard_ghosts.is_empty() {
+        let base = init.trucks[0].clone();
+        let grid_slots = req.ghost.as_ref().map(|g| g.grid_slots.clone()).unwrap_or_default();
+        for (k, (file, _)) in hard_ghosts.iter().enumerate() {
+            let model = omc_assets::session::truck_model_init(&build, file).unwrap_or_else(|| base.truck.clone());
+            // The ghost's owner's lineup slot, not the live player's / first slot.
+            let slot = grid_slots.get(k).copied().unwrap_or(0);
+            let start = grid_starts.get(slot).cloned().unwrap_or_else(|| base.start.clone());
+            init.trucks.push(omc_sim::init::TruckInit {
+                truck: model,
+                start,
+                autopilot: false,
+                remote: false,
+                remote_computer: false,
+                lane: None,
+                setup: base.setup.clone(),
+                stage_depth: None,
+                launch: None,
+            });
+        }
+    }
+    let normal_models: Vec<usize> = by_slot.iter().take(init.trucks.len() - hard_ghosts.len()).map(|e| render_index(&e.file).unwrap_or(fallback_index)).collect();
+    let mut slot_models = normal_models;
+    for (file, _) in &hard_ghosts {
+        slot_models.push(render_index(file).unwrap_or(fallback_index));
+    }
     let straights: Vec<Straight> = init.course.as_ref().map(|c| c.iter().map(|s| Straight { start_ft: s.start_ft, end_ft: s.end_ft }).collect()).unwrap_or_default();
     let line_straights = crate::track_scene::line_straights(init.course.as_deref());
     let checkpoints = init.race.as_ref().map(|r| r.checkpoints.len()).unwrap_or(0);
@@ -281,7 +359,15 @@ pub fn build_with(
     lap(&mut times, "session init", &mut clock);
     let hud_course = crate::race_hud::map_course(&build.sim.course, init.course.as_deref());
     let summit_race = init.race.as_ref().and_then(|r| r.mode.as_deref()) == Some("summit");
-    let session = omc_sim::Session::new(init).map_err(|e| format!("{sit}: {e}"))?;
+    let mut session = omc_sim::Session::new(init).map_err(|e| format!("{sit}: {e}"))?;
+    for &i in &ghost_trucks {
+        if let Some(t) = session.trucks.get_mut(i) {
+            t.autopilot = false;
+            t.ghost = true;
+            t.ghost_rail = true;
+            t.collidable = false;
+        }
+    }
     // The models the session registered as CP4 surface boxes and their mesh (race.js `surfaceBoxes`,
     // `surfaceModelsFromBuild`; CP4 beta 0.54 hotfix 4).
     let surface_boxes = session.surface_box_sources().to_vec();
@@ -352,10 +438,12 @@ pub fn build_with(
         adapted.looks.drag_beams = adapted.scene.drag_beams.is_some();
     }
     lap(&mut times, "scene", &mut clock);
-    let names: Vec<String> = by_slot.iter().take(slot_models.len()).map(|e| e.name.clone()).collect();
-    let entrants: Vec<(String, String)> = by_slot.iter().take(slot_models.len()).map(|e| (e.file.clone(), e.name.clone())).collect();
+    let names: Vec<String> = by_slot.iter().map(|e| e.name.clone()).chain(hard_ghosts.iter().map(|(_, name)| name.clone())).collect();
+    let entrants: Vec<(String, String)> = by_slot.iter().map(|e| (e.file.clone(), e.name.clone())).collect();
+    // The announcer and truck voices know the solid ghosts as their recorded drivers, in session-truck order.
+    let sound_entrants: Vec<(String, String)> = entrants.iter().cloned().chain(hard_ghosts.iter().cloned()).collect();
     let world_ft = session.world.world_ft;
-    let sound = crate::race_audio::prepare(vfs, &build, &sit, weather, &entrants, world_ft);
+    let sound = crate::race_audio::prepare(vfs, &build, &sit, weather, &sound_entrants, world_ft);
     let effects = crate::race_effects::prepare(vfs, &build, true);
     let mut replay = crate::replay::race_replay_with_detail(&sit, weather, detail_level as f64, entrants, &build.replay, &build.sim.checkpoints);
     let start_slot = player_slot.and_then(|i| by_slot.get(i)).map(|e| e.slot);
@@ -424,7 +512,7 @@ pub fn build_with(
             out
         })
         .unwrap_or_default();
-    Ok((race, times, Built { entrants: by_slot, player_slot, sit_text, laps: req.laps, tile_overlap, grid, net: net_seated, mode, ghost_models }))
+    Ok((race, times, Built { entrants: by_slot, player_slot, sit_text, laps: req.laps, tile_overlap, grid, net: net_seated, mode, ghost_models, ghost_trucks }))
 }
 
 #[cfg(test)]
@@ -482,6 +570,84 @@ mod tests {
         let mut slots: Vec<usize> = built.entrants.iter().map(|e| e.slot).collect();
         slots.sort();
         assert_eq!(slots, (0..built.entrants.len()).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn a_hard_race_appends_real_ghost_trucks_on_lineup_grid_slots() {
+        let root = std::env::var_os("OPENMTM2_GAMES").map(std::path::PathBuf::from).unwrap_or_else(|| std::path::PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join("games"));
+        let Ok(install) = omc_assets::install::mount_install(&root.join("mtm2")) else { return };
+        let catalog = omc_assets::catalog::build_catalog(&install.pods);
+        if catalog.track("TPARK.SIT").is_none() || catalog.truck("BIGFOOT.TRK").is_none() || catalog.truck("CRUSHER.TRK").is_none() {
+            return;
+        }
+        let req = RaceRequest {
+            track: "TPARK.SIT".into(),
+            mode: "circuit".into(),
+            laps: 1,
+            difficulty: 1,
+            opponents: Vec::new(),
+            weather: Some(0),
+            free_roam: false,
+            truck: "BIGFOOT.TRK".into(),
+            setup: Some(omc_rules::profile::default_garage()),
+            demo: false,
+            spectator: false,
+            tournament: false,
+            ai_speed: None,
+            drag: None,
+            net: None,
+            game_mode: String::new(),
+            ghost: Some(omc_ui::bitmap::context::GhostRaceParams {
+                replay_id: String::new(),
+                truck: "BIGFOOT.TRK".into(),
+                conditions: None,
+                replay_text: Some("demoLevel\r\ntpark.sit\r\nweather\r\n0\r\nvehicleCount\r\n1\r\nBIGFOOT.TRK\r\nHost Racer\r\ndetailLevel\r\n2\r\n".into()),
+                extra: vec![omc_ui::bitmap::context::GhostRaceRun { truck: "CRUSHER.TRK".into(), replay_text: "demoLevel\r\ntpark.sit\r\nweather\r\n0\r\nvehicleCount\r\n1\r\nCRUSHER.TRK\r\nGuest Racer\r\ndetailLevel\r\n2\r\n".into() }],
+                hard: true,
+                firm: false,
+                elastic: false,
+                live_slot: Some(1),
+                grid_slots: vec![0, 2],
+            }),
+            conditions: None,
+        };
+        let mut s = 7u64;
+        let mut random = move || {
+            s ^= s << 13;
+            s ^= s >> 7;
+            s ^= s << 17;
+            (s >> 11) as f64 / (1u64 << 53) as f64
+        };
+        let (race, _, built) = build_with(&install.pods, &catalog, &Settings::default(), "Sam", &req, &mut random, None).unwrap();
+        assert_eq!(built.entrants.len(), 1);
+        assert_eq!(built.ghost_trucks.len(), 2, "primary + extra hard ghosts");
+        assert_eq!(race.session.trucks.len(), 3, "one live truck and two appended ghost trucks");
+        assert_eq!(race.slot_models.len(), race.names.len(), "rendering arrays cover every session truck");
+        assert_eq!(race.slot_models.len(), 3);
+        assert_eq!(race.names, ["Sam", "Host Racer", "Guest Racer"], "hard ghosts use their recorded driver names");
+        let spoken: Vec<&str> = race.sound.drivers.iter().map(|d| d.name.as_str()).collect();
+        assert_eq!(spoken, ["Sam", "Host Racer", "Guest Racer"], "commentary has a driver entry for every ghost truck");
+        assert_eq!(race.sound.drivers.len(), 3, "its truck voices cover the ghosts too");
+        for &i in &built.ghost_trucks {
+            assert!(race.session.trucks[i].ghost);
+            assert!(!race.session.trucks[i].autopilot);
+            assert!(!race.session.trucks[i].collidable, "a hard ghost is off until the sim arms it clear of the player");
+        }
+        assert!(!race.session.trucks[0].ghost);
+        assert!(race.session.trucks[0].collidable);
+        // HARD/FIRM racers sit on their lineup grid slots: the second live racer (slot 1) starts on slot 1, the host
+        // ghost on slot 0 and the next ghost on slot 2, so they do not overlap at the beginning.
+        let starts: Vec<[f64; 3]> = race.session.trucks.iter().map(|t| t.state.pos).collect();
+        let near = |a: [f64; 3], b: [f64; 3]| ((a[0] - b[0]).powi(2) + (a[2] - b[2]).powi(2)).sqrt() < 0.01;
+        assert!(near(starts[0], built.grid[1]), "live player on its lineup slot 1");
+        assert!(near(starts[1], built.grid[0]), "first ghost on its owner's slot 0");
+        assert!(near(starts[2], built.grid[2]), "second ghost on its owner's slot 2");
+        for i in 0..starts.len() {
+            for j in i + 1..starts.len() {
+                let d = ((starts[i][0] - starts[j][0]).powi(2) + (starts[i][2] - starts[j][2]).powi(2)).sqrt();
+                assert!(d > 4.0, "solid ghost trucks {} and {} share a grid spot ({:?} vs {:?})", i, j, starts[i], starts[j]);
+            }
+        }
     }
 
     /// A ghost race gives the player the recorded grid slot directly, even when the field has fewer trucks than the

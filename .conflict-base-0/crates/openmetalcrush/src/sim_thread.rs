@@ -256,9 +256,13 @@ const FIRM_RUB_RELEASE_FT: f64 = 10.0;
 const FIRM_RUB_RELEASE_YAW: f64 = 0.5;
 /// FIRM: time constant for a small rub to be interpolated smoothly back onto the recorded line.
 const FIRM_RUB_SPRING_S: f64 = 0.6;
-/// FIRM: a single contact that changes the ghost's body velocity this much (ft/s) is a hard hit and releases it at
-/// once, rather than waiting for the carried offset to accumulate. Light rubbing changes velocity only slightly.
+/// FIRM: a single contact with the live truck changing the ghost's body velocity this much (ft/s) is a hard hit and
+/// releases it at once, rather than waiting for the carried offset to accumulate. Light rubbing changes velocity
+/// only slightly.
 const FIRM_HARD_HIT_DV_FT_S: f64 = 12.0;
+/// FIRM: a brush against scenery or another ghost only releases a hard hit above this much body-velocity change
+/// (ft/s); a light glance does not call the helicopter or build up into one.
+const FIRM_GLANCING_HIT_DV_FT_S: f64 = 22.0;
 /// FIRM: how long a released ghost stays a loose physical truck before the helicopter starts carrying it back.
 const FIRM_LOOSE_S: f64 = 2.0;
 /// FIRM: how long the helicopter takes to bring a loose ghost back to its recorded place and time.
@@ -524,6 +528,7 @@ fn place_ghost_on_replay(
     if let Some(t) = session.trucks.get_mut(ghost.truck) {
         t.autopilot = false;
         t.remote = false;
+        t.ghost_rail = true;
         if let Some(c) = collidable {
             t.collidable = c;
         }
@@ -572,6 +577,7 @@ fn place_returning_ghost(truck: &mut omc_sim::session::Truck, pos: [f64; 3], eul
     openphotex_sim::mtm2::euler_to_matrix(euler[0], euler[1], euler[2], &mut matrix);
     truck.autopilot = false;
     truck.remote = false;
+    truck.ghost_rail = true;
     truck.collidable = false;
     truck.state.pos = pos;
     truck.state.prev_pos = pos;
@@ -633,12 +639,27 @@ fn update_elastic_ghost(
     ghost.elastic_offset = ghost.elastic_offset.clamp(min_off, max_off);
 }
 
-/// FIRM: whether a collision this step changed the ghost's body velocity enough to count as a hard hit.
-fn firm_hard_hit(recorded_bvel: [f64; 3], actual_bvel: [f64; 3]) -> bool {
+/// The body-velocity change (ft/s) a collision this step gave a ghost, against its recorded body velocity.
+fn firm_velocity_kick(recorded_bvel: [f64; 3], actual_bvel: [f64; 3]) -> f64 {
     let dvx = actual_bvel[0] - recorded_bvel[0];
     let dvy = actual_bvel[1] - recorded_bvel[1];
     let dvz = actual_bvel[2] - recorded_bvel[2];
-    (dvx * dvx + dvy * dvy + dvz * dvz).sqrt() > FIRM_HARD_HIT_DV_FT_S
+    (dvx * dvx + dvy * dvy + dvz * dvz).sqrt()
+}
+
+/// Whether the other truck in a touch at `pos` is another ghost truck rather than the live driver.
+fn firm_touch_is_with_ghost(session: &omc_sim::Session, truck: usize, pos: [f64; 3]) -> bool {
+    let mut nearest: Option<(f64, bool)> = None;
+    for (j, other) in session.trucks.iter().enumerate() {
+        if j == truck {
+            continue;
+        }
+        let d2 = (other.state.pos[0] - pos[0]).powi(2) + (other.state.pos[2] - pos[2]).powi(2);
+        if nearest.map_or(true, |(best, _)| d2 < best) {
+            nearest = Some((d2, other.ghost));
+        }
+    }
+    nearest.is_some_and(|(_, ghost)| ghost)
 }
 
 /// FIRM: lets a small rub nudge the ghost off its recorded line and eases it back over `FIRM_RUB_SPRING_S`. Returns
@@ -703,6 +724,7 @@ fn sync_hard_ghosts(session: &mut omc_sim::Session, ghosts: &mut [HardGhostState
                 let t_rel = g.playback_t(sim_time);
                 if let Some(t) = session.trucks.get_mut(g.truck) {
                     t.collidable = true;
+                    t.ghost_rail = false;
                     g.controls.apply(t_rel, &mut t.state.controls);
                 }
                 if sim_time >= since + FIRM_LOOSE_S {
@@ -1141,17 +1163,30 @@ fn run(mut session: Session, rx: Receiver<SimCommand>, mut out: Writer<SimFrame>
                     ) else {
                         continue;
                     };
-                    let contacted = p.touch.is_some();
-                    let object_hit = p.sound.hit.is_some() || !p.damage.is_empty();
-                    let hard_hit = (contacted || object_hit) && firm_hard_hit(replay_motion(g, world_ft, adv.time).0, p.current.bvel);
-                    if hard_hit || firm_rub_after_step(
-                        g, rec_pos, rec_euler, p.current.pos, p.current.euler, contacted, object_hit, dt,
-                    ) {
+                    let live_contact = p.touch.is_some_and(|t| !firm_touch_is_with_ghost(&session, g.truck, t.pos));
+                    let other_contact = p.touch.is_some();
+                    let object_hit = p.sound.hit.is_some();
+                    let kick = firm_velocity_kick(replay_motion(g, world_ft, adv.time).0, p.current.bvel);
+                    let hard_hit = if live_contact {
+                        kick > FIRM_HARD_HIT_DV_FT_S
+                    } else {
+                        (other_contact || object_hit) && kick > FIRM_GLANCING_HIT_DV_FT_S
+                    };
+                    // Only a live truck's rub carries the ghost off the recorded line; scenery and ghost brushes
+                    // just ease any existing offset back and never build one of their own.
+                    let rub = if live_contact {
+                        firm_rub_after_step(g, rec_pos, rec_euler, p.current.pos, p.current.euler, true, object_hit, dt)
+                    } else {
+                        let _ = firm_rub_after_step(g, rec_pos, rec_euler, p.current.pos, p.current.euler, false, false, dt);
+                        false
+                    };
+                    if hard_hit || rub {
                         g.rub_offset = [0.0; 3];
                         g.rub_yaw = 0.0;
                         g.phase = FirmPhase::Loose { since: now };
                         if let Some(t) = session.trucks.get_mut(g.truck) {
                             t.collidable = true;
+                            t.ghost_rail = false;
                         }
                     }
                 }
@@ -1541,43 +1576,64 @@ mod tests {
 
         // A single contact that kicks the ghost's velocity this hard releases it even without a big offset;
         // a light rub's small velocity change does not.
-        assert!(firm_hard_hit([0.0, 0.0, 20.0], [0.0, 0.0, 5.0]), "15 ft/s kick is a hard hit");
-        assert!(!firm_hard_hit([0.0, 0.0, 20.0], [0.0, 0.0, 12.0]), "8 ft/s kick is only a rub");
+        assert!(firm_velocity_kick([0.0, 0.0, 20.0], [0.0, 0.0, 5.0]) > FIRM_HARD_HIT_DV_FT_S, "15 ft/s kick is a hard hit");
+        assert!(firm_velocity_kick([0.0, 0.0, 20.0], [0.0, 0.0, 12.0]) <= FIRM_HARD_HIT_DV_FT_S, "8 ft/s kick is only a rub");
+        assert!(FIRM_GLANCING_HIT_DV_FT_S > FIRM_HARD_HIT_DV_FT_S, "a scenery or ghost brush needs a harder hit than the live truck");
     }
 
     #[test]
-    fn hard_and_firm_ghosts_are_solid_to_each_other() {
+    fn ghosts_on_their_rails_pass_each_other_but_a_loose_ghost_collides() {
         // Two trucks with the stock 12-point hull box, placed overlapping with closing velocity.
         let hull = vec![
             [-3.0, 0.0, 6.0], [3.0, 0.0, 6.0], [0.0, 4.0, 6.0], [3.0, 0.0, 0.0],
             [3.0, 4.0, 0.0], [0.0, 4.0, 0.0], [-3.0, 4.0, 0.0], [-3.0, 0.0, 0.0],
             [0.0, 4.0, -6.0], [3.0, 4.0, -6.0], [-3.0, 0.0, -6.0], [3.0, 0.0, -6.0],
         ];
-        let init = serde_json::json!({
-            "heights": vec![50u8; 65536], "clr": vec![0u16; 65536], "textureValues": vec![0i32; 64],
-            "weather": 0, "difficulty": 1,
-            "trucks": [
-                { "truck": { "scrapePoints": hull }, "start": { "pos": [100.0, 60.0, 100.0], "heading": 0.0 }, "autopilot": false },
-                { "truck": { "scrapePoints": hull }, "start": { "pos": [104.5, 60.0, 100.0], "heading": 0.0 }, "autopilot": false },
-            ],
-        });
-        let mut session = omc_sim::Session::new(serde_json::from_value(init).unwrap()).unwrap();
-        for t in &mut session.trucks {
-            t.ghost = true;
-            t.collidable = true;
-        }
-        session.trucks[0].state.bvel = [20.0, 0.0, 0.0];
-        session.trucks[1].state.bvel = [-20.0, 0.0, 0.0];
-        let mut input = StepInput::default();
-        let mut hit = false;
-        for _ in 0..10 {
-            let adv = session.advance(1.0 / 60.0, &mut input, None);
-            if adv.poses.iter().any(|p| p.touch.is_some()) {
-                hit = true;
-                break;
+        let make = |rail: bool| {
+            let init = serde_json::json!({
+                "heights": vec![50u8; 65536], "clr": vec![0u16; 65536], "textureValues": vec![0i32; 64],
+                "weather": 0, "difficulty": 1,
+                "trucks": [
+                    { "truck": { "scrapePoints": hull }, "start": { "pos": [100.0, 60.0, 100.0], "heading": 0.0 }, "autopilot": false },
+                    { "truck": { "scrapePoints": hull }, "start": { "pos": [104.5, 60.0, 100.0], "heading": 0.0 }, "autopilot": false },
+                ],
+            });
+            let mut session = omc_sim::Session::new(serde_json::from_value(init).unwrap()).unwrap();
+            for (i, t) in session.trucks.iter_mut().enumerate() {
+                t.ghost = true;
+                t.ghost_rail = rail;
+                t.collidable = true;
+                t.state.bvel = if i == 0 { [20.0, 0.0, 0.0] } else { [-20.0, 0.0, 0.0] };
             }
-        }
-        assert!(hit, "two armed solid ghost trucks collide with one another");
+            session
+        };
+        let mut input = StepInput::default();
+        let mut collide = |rail: bool| {
+            let mut session = make(rail);
+            for _ in 0..10 {
+                let adv = session.advance(0.02, &mut input, None);
+                if adv.poses.iter().any(|p| p.touch.is_some()) {
+                    return true;
+                }
+            }
+            false
+        };
+        assert!(!collide(true), "two ghosts on their recorded rails do not burst into ghost-on-ghost crash effects");
+        assert!(collide(false), "a loose ghost truck still collides with another ghost truck");
+    }
+
+    #[test]
+    fn firm_ghosts_are_lenient_with_scenery_and_other_ghosts() {
+        let session = two_truck_session();
+        let mid = [200.0, 60.0, 200.0];
+        let mut live_and_ghost = session;
+        live_and_ghost.trucks[1].ghost = true;
+        assert!(!firm_touch_is_with_ghost(&live_and_ghost, 1, mid), "the live truck is a full-contact rub");
+        live_and_ghost.trucks[0].ghost = true;
+        assert!(firm_touch_is_with_ghost(&live_and_ghost, 0, mid), "the other ghost is recognized as a glancing ghost brush");
+        assert!(FIRM_GLANCING_HIT_DV_FT_S > FIRM_HARD_HIT_DV_FT_S, "a scenery or ghost brush takes a harder hit to call the helicopter");
+        assert!(firm_velocity_kick([0.0, 0.0, 30.0], [0.0, 0.0, 20.0]) < FIRM_GLANCING_HIT_DV_FT_S, "a 10 ft/s brush is no rescue");
+        assert!(firm_velocity_kick([0.0, 0.0, 30.0], [0.0, 0.0, 2.0]) > FIRM_GLANCING_HIT_DV_FT_S, "a very hard hit still calls it");
     }
 
     fn long_ghost_on_a_line(session: &omc_sim::Session) -> HardGhostState {

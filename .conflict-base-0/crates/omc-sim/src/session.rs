@@ -903,6 +903,10 @@ pub struct Truck {
     pub remote_computer: bool,
     /// Hard-ghost session trucks: a local kinematic truck driven by a recorded replay (Mudroom PACK races).
     pub ghost: bool,
+    /// A ghost currently following its recorded line kinematically. Two on-rail ghosts skip one another in pair
+    /// tests: recordings can overlap or share a close launch grid, which must not burst into crash effects; a loose
+    /// ghost (false) is a physical truck and collides with them.
+    pub ghost_rail: bool,
     /// False while a hard ghost is still overlapping the player at the start / after a reset: pair tests skip it.
     pub collidable: bool,
     /// The race's view of the truck for the stuck checks (§10.3): the step context's `recovery`.
@@ -2887,6 +2891,7 @@ fn create_truck(
         remote,
         remote_computer: remote && spec.remote_computer,
         ghost: false,
+        ghost_rail: false,
         collidable: true,
         recovery,
         human,
@@ -5370,9 +5375,13 @@ impl Session {
         let cp4_net = self.remote_policy == RemotePolicy::Cp4;
         for i in 0..n {
             for j in i + 1..n {
-                // A kinematic hard ghost that is not armed yet (start/reset overlap) does not collide; once armed,
-                // hard and firm ghosts are solid to each other as well as to the live truck.
+                // A kinematic hard ghost that is not armed yet (start/reset overlap) does not collide. Two recorded
+                // ghosts both on their rails skip one another (close grids and overlapping recordings must not burst
+                // into crash effects); a loose ghost is physical and collides with a rail ghost or the live truck.
                 if !self.trucks[i].collidable || !self.trucks[j].collidable {
+                    continue;
+                }
+                if self.trucks[i].ghost && self.trucks[j].ghost && self.trucks[i].ghost_rail && self.trucks[j].ghost_rail {
                     continue;
                 }
                 let (a, b) = two_mut(&mut self.trucks, i, j);

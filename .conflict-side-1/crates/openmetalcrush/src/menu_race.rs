@@ -360,11 +360,13 @@ pub fn build_with(
     let hud_course = crate::race_hud::map_course(&build.sim.course, init.course.as_deref());
     let summit_race = init.race.as_ref().and_then(|r| r.mode.as_deref()) == Some("summit");
     let mut session = omc_sim::Session::new(init).map_err(|e| format!("{sit}: {e}"))?;
+    let ghost_firm = req.ghost.as_ref().is_some_and(|g| g.firm);
     for &i in &ghost_trucks {
         if let Some(t) = session.trucks.get_mut(i) {
             t.autopilot = false;
             t.ghost = true;
             t.ghost_rail = true;
+            t.ghost_firm = ghost_firm;
             t.collidable = false;
         }
     }

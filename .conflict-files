@@ -1,3 +1,3 @@
-ancestorEntries = ["crates/openmetalcrush/src/menu_race.rs"]
-ourEntries = ["crates/openmetalcrush/src/menu_race.rs"]
-theirEntries = ["crates/openmetalcrush/src/menu_race.rs"]
+ancestorEntries = ["crates/omc-sim/src/session.rs", "crates/openmetalcrush/src/menu_race.rs"]
+ourEntries = ["crates/omc-sim/src/session.rs", "crates/openmetalcrush/src/menu_race.rs"]
+theirEntries = ["crates/omc-sim/src/session.rs", "crates/openmetalcrush/src/menu_race.rs"]
