@@ -104,13 +104,15 @@ impl GameData {
 
     /// Give every driver a settings copy (new profiles take the active settings) and put the current driver's own
     /// settings to use. True when profiles changed.
-    pub fn ensure_profile_settings(&mut self) -> bool {
+    pub fn ensure_profile_settings(&mut self, prefer_live: bool) -> bool {
         let changed = ensure_driver_settings(&mut self.profiles, &self.settings);
-        if let Some(snapshot) = self.profiles.current_driver().settings.clone() {
-            let before = self.settings.clone();
-            apply_snapshot(&mut self.settings, &snapshot);
-            if self.settings != before {
-                self.dirty.settings = true;
+        if !prefer_live {
+            if let Some(snapshot) = self.profiles.current_driver().settings.clone() {
+                let before = self.settings.clone();
+                apply_snapshot(&mut self.settings, &snapshot);
+                if self.settings != before {
+                    self.dirty.settings = true;
+                }
             }
         }
         let synced = sync_all_drivers(&mut self.profiles, &self.settings);

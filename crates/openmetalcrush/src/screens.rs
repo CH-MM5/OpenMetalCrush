@@ -617,9 +617,10 @@ impl Game {
             // Each player keeps their own settings: existing profiles take the settings in use, then the
             // current player's settings are put to use.
             let live = self.panels.as_ref().map(|p| p.settings.clone()).unwrap_or_default();
+            let prefer_live = self.panels.as_ref().is_some_and(|p| p.storage.has_saved_settings());
             if let Some(d) = self.data.as_mut() {
                 d.settings = live.clone();
-                d.ensure_profile_settings();
+                d.ensure_profile_settings(prefer_live);
                 let active = d.settings.clone();
                 if let Some(p) = self.panels.as_mut() {
                     let mut next = p.settings.clone();
@@ -820,7 +821,12 @@ impl Game {
     /// What the screens changed, written to the config folder.
     fn save_data(&mut self) {
         let (Some(data), Some(panels)) = (self.data.as_mut(), self.panels.as_ref()) else { return };
-        let d = std::mem::take(&mut data.dirty);
+        let mut d = std::mem::take(&mut data.dirty);
+        if d.settings || d.profiles {
+            if omc_rules::player_settings::sync_current_driver(&mut data.profiles, &panels.settings) {
+                d.profiles = true;
+            }
+        }
         let report = |r: Result<(), String>| {
             if let Err(e) = r {
                 eprintln!("{}: {e}", crate::product::NAME);
