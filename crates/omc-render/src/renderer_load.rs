@@ -463,8 +463,8 @@ impl Loader {
                 let _ = self.pipelines.activate(&self.device, &mut self.shaders, SetKey { format, samples, defines: Vec::new() });
             }
         }
-        // Per-object motion vectors for TAAU and screen-space reflections for water/puddles.
-        if self.xr.is_none() && self.post.as_ref().is_some_and(|p| p.chain.taau) {
+        // Per-object motion vectors for TAA and TAAU and screen-space reflections for water/puddles.
+        if self.xr.is_none() && self.post.as_ref().is_some_and(|p| p.chain.taa) {
             if let Some(m) = self.motion.as_mut() {
                 m.history.reset();
             } else {

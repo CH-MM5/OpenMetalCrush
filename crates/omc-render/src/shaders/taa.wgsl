@@ -1,9 +1,9 @@
 // TAA and TAAU (OpenMTM2 src/render/aa.js `TAA`, game/aa.js, plus desktop TAAU):
-//  - Standard TAA: one jittered sample this frame blended with the previous steady picture using static
+//  - Native temporal pass: fixed grid followed by SMAA, with vehicle motion and static
 //    depth reprojection and 3x3 YCoCg neighbourhood clipping.
 //  - TAAU (`#ifdef TAAU`): native-resolution history accumulation from a scaled scene picture, 3x3 closest-depth
 //    per-object motion vector dilation (`t2`), 5-tap Catmull-Rom bicubic history sampling, and YCoCg variance clipping.
-// t0 is the scene's picture, t1 the steady picture before, t2 the dynamic motion vectors (under TAAU);
+// t0 is the scene's picture, t1 the steady picture before, t2 the dynamic motion vectors (TAA and TAAU);
 // the depth is the scene's. TAA_OUT (no lens): the same colour also goes to the screen or RCAS input.
 // TAA_AO: the ambient occlusion (t3, gtao.wgsl's half-resolution picture) is laid on here instead of by a pass of its
 // own over the whole picture (post.rs `Chain::ao_in_taa`, an OpenMetalCrush desktop change for speed). Its filter is
@@ -226,14 +226,14 @@ fn fs_main(q: Quad) -> Out {
     return out;
 #else
     let p = vec2<i32>(q.clip.xy);
-    var current = safe(scene_at(p, q.uv));
-    let left = ao_left(p, vec2<i32>(textureDimensions(t0)), current);
-    current *= left;
-    let shade = dot(left, vec3<f32>(0.25, 0.5, 0.25));
     let depth = textureLoad(scene_depth, p, 0);
-    // The sky with the realistic sky's clouds in it (`before`).
     let sky = post.sky.z > 0.5 && depth >= 1.0;
-    let at_uv = select(q.uv, q.uv + post.sky.xy, sky);
+    // Keep the scene grid fixed. SMAA smooths edges after temporal integration.
+    let size = vec2<i32>(textureDimensions(t0));
+    var current = safe(scene_at(p, q.uv));
+    let left = ao_left(p, size, current);
+    current *= left;
+    let at_uv = q.uv;
     var view_h = post.inv_proj * vec4<f32>(at_uv.x * 2.0 - 1.0, 1.0 - at_uv.y * 2.0, depth, 1.0);
     view_h /= view_h.w;
     let distance = -view_h.z;
@@ -241,8 +241,20 @@ fn fs_main(q: Quad) -> Out {
     if keep > 0.0 {
         let world = (post.cam_world * vec4<f32>(view_h.xyz, 1.0)).xyz;
         let prev_clip = before(world, sky);
-        let prev_uv = vec2<f32>(prev_clip.x / prev_clip.w * 0.5 + 0.5, 0.5 - prev_clip.y / prev_clip.w * 0.5);
-        let z_point = -(post.prev_view * vec4<f32>(world, 1.0)).z;
+        let projected = vec2<f32>(prev_clip.x / prev_clip.w * 0.5 + 0.5, 0.5 - prev_clip.y / prev_clip.w * 0.5);
+        var prev_uv = projected;
+        var z_point = -(post.prev_view * vec4<f32>(world, 1.0)).z;
+        if post.extra.w > 0.5 {
+            let velocity = textureLoad(t2, p, 0).xy;
+            if all(abs(velocity) < vec2<f32>(2.0)) {
+                prev_uv = q.uv + velocity;
+                z_point = distance;
+            }
+        }
+        // Avoid repeatedly filtering tiny floating point offsets on stationary geometry.
+        if all(abs((prev_uv - q.uv) * vec2<f32>(size)) < vec2<f32>(0.015625)) {
+            prev_uv = q.uv;
+        }
         let kept = vec2<i32>(textureDimensions(t1));
         let z_hist = textureLoad(t1, clamp(vec2<i32>(floor(prev_uv * vec2<f32>(kept))), vec2<i32>(0), kept - 1), 0).a;
         if prev_clip.w <= 1e-4 || prev_uv.x < 0.0 || prev_uv.y < 0.0 || prev_uv.x > 1.0 || prev_uv.y > 1.0
@@ -254,7 +266,8 @@ fn fs_main(q: Quad) -> Out {
             var mx = vec3<f32>(-1e9);
             for (var j = -1; j <= 1; j++) {
                 for (var i = -1; i <= 1; i++) {
-                    let c = to_ycocg(safe(scene_at(p + vec2<i32>(i, j), q.uv + vec2<f32>(f32(i), f32(j)) * post.texel.xy)) * shade);
+                    let delta = vec2<i32>(i, j);
+                    let c = to_ycocg(safe(scene_at(p + delta, q.uv + vec2<f32>(delta) * post.texel.xy)) * left);
                     mn = min(mn, c);
                     mx = max(mx, c);
                 }

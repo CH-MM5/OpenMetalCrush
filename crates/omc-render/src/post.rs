@@ -119,7 +119,7 @@ impl Chain {
             } else {
                 match v.aa {
                     AaChoice::Fxaa => Some(Spatial::Fxaa),
-                    AaChoice::Smaa => Some(Spatial::Smaa),
+                    AaChoice::Smaa | AaChoice::Taa => Some(Spatial::Smaa),
                     _ => None,
                 }
             },
@@ -322,7 +322,7 @@ struct Targets {
     /// Through the lens, GTAO or SSR with MSAA: the scene's samples resolved, which the passes read.
     resolved: Option<Picture>,
     depth: wgpu::TextureView,
-    /// Per-object motion vectors (`Rg16Float`, `scene_size`) for TAAU.
+    /// Per-object motion vectors (`Rg16Float`, `scene_size`) for TAA and TAAU.
     motion: Option<Picture>,
     /// Half-resolution GTAO output (`Rg16Float`: visibility, linear depth); with `Chain::rtao_kept`, two
     /// (`Rgba16Float`: visibility, linear depth, frames averaged), this frame's and the frame before's, by TAA's slot.
@@ -573,7 +573,7 @@ impl Post {
                 view_formats: &[],
             })
             .create_view(&Default::default());
-        let motion = c.taau.then(|| picture(d, "motion vectors", size, RG16F, 1, true));
+        let motion = c.taa.then(|| picture(d, "motion vectors", size, RG16F, 1, true));
         let half = [size[0].div_ceil(2), size[1].div_ceil(2)];
         // Ray-traced global illumination is the heaviest pass on high-resolution displays: cap its traced rays by
         // tracing at a coarser fraction of the scene when the picture is large, and let the bilateral upscale
@@ -590,7 +590,7 @@ impl Post {
         let gi_depth = c.rtgi.then(|| [picture(d, "rtgi depth", gi_size, RG16F, 1, true), picture(d, "rtgi depth", gi_size, RG16F, 1, true)]);
         let gi_out = (c.rtgi && c.has_after_rtgi()).then(|| picture(d, "rtgi scene", size, format, 1, true));
         let pic = (c.scaled && !c.taau).then(|| picture(d, "picture", size, self.surface, 1, true));
-        let needs_encoded = (c.lens && (c.spatial.is_some() || c.rcas)) || (!c.lens && c.taa && c.rcas);
+        let needs_encoded = (c.lens || c.taa) && (c.spatial.is_some() || c.rcas);
         let encoded = needs_encoded.then(|| picture(d, "encoded", post_size, self.surface, 1, true));
         let history = c.taa.then(|| [picture(d, "taa steady", post_size, HDR, 1, true), picture(d, "taa steady", post_size, HDR, 1, true)]);
         let glow = glow_sizes(post_size[0], post_size[1], dense);
@@ -956,8 +956,11 @@ mod tests {
         assert_eq!(chain(Settings { aa: AaChoice::Fxaa, ..Default::default() }).passes(), [PostPass::Fxaa]);
         assert_eq!(chain(Settings { aa: AaChoice::Smaa, render_scale: 0.5, ..Default::default() }).passes(), [PostPass::SmaaEdges, PostPass::SmaaWeights, PostPass::SmaaBlend, PostPass::Blit]);
         let lens = chain(Settings { aa: AaChoice::Taa, lens_effects: true, ..Default::default() }).passes();
-        assert_eq!(lens.len(), 1 + 1 + 2 * MIPS + 2);
-        assert_eq!((lens[0], lens[1], lens[lens.len() - 1]), (PostPass::Taa, PostPass::Bright, PostPass::Final));
+        assert_eq!(lens.len(), 1 + 1 + 2 * MIPS + 2 + 3);
+        assert_eq!(chain(Settings { aa: AaChoice::Taa, ..Default::default() }).passes(),
+            [PostPass::Taa, PostPass::SmaaEdges, PostPass::SmaaWeights, PostPass::SmaaBlend]);
+        assert!(lens.ends_with(&[PostPass::SmaaEdges, PostPass::SmaaWeights, PostPass::SmaaBlend]));
+        assert_eq!((lens[0], lens[1], lens[lens.len() - 4]), (PostPass::Taa, PostPass::Bright, PostPass::Final));
         // Auto through the lens is FXAA after the final pass.
         let auto = chain(Settings { lens_effects: true, ..Default::default() });
         assert_eq!(auto.samples, 1);
