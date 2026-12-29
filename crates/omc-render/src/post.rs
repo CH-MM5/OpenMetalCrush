@@ -26,7 +26,7 @@ use omc_rules::aa::{aa_samples, AaChoice, TAA_DEPTH_FT, TAA_DEPTH_SHARE};
 
 /// The half float picture the lens draws the scene into (`HalfFloatType`), and TAA's steady pictures.
 pub const HDR: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
-/// Half-resolution GTAO output (visibility, linear depth) and per-object motion vectors (du, dv).
+/// Half-resolution GTAO output (visibility, linear depth).
 pub const RG16F: wgpu::TextureFormat = wgpu::TextureFormat::Rg16Float;
 const DEPTH: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 /// SMAA's edges and weights.
@@ -322,7 +322,7 @@ struct Targets {
     /// Through the lens, GTAO or SSR with MSAA: the scene's samples resolved, which the passes read.
     resolved: Option<Picture>,
     depth: wgpu::TextureView,
-    /// Per-object motion vectors (`Rg16Float`, `scene_size`) for TAA and TAAU.
+    /// Motion vectors and previous and current depths (`Rgba16Float`, `scene_size`) for TAA and TAAU.
     motion: Option<Picture>,
     /// Half-resolution GTAO output (`Rg16Float`: visibility, linear depth); with `Chain::rtao_kept`, two
     /// (`Rgba16Float`: visibility, linear depth, frames averaged), this frame's and the frame before's, by TAA's slot.
@@ -573,7 +573,7 @@ impl Post {
                 view_formats: &[],
             })
             .create_view(&Default::default());
-        let motion = c.taa.then(|| picture(d, "motion vectors", size, RG16F, 1, true));
+        let motion = c.taa.then(|| picture(d, "motion vectors", size, HDR, 1, true));
         let half = [size[0].div_ceil(2), size[1].div_ceil(2)];
         // Ray-traced global illumination is the heaviest pass on high-resolution displays: cap its traced rays by
         // tracing at a coarser fraction of the scene when the picture is large, and let the bilateral upscale
@@ -749,7 +749,7 @@ impl Post {
         t.resolved.as_ref().map(|r| &r.view).unwrap_or(&t.color.view)
     }
 
-    /// Per-object motion vector target view (`Rg16Float`, `scene_size`) when TAAU is active.
+    /// Per-object motion vector target view (`Rgba16Float`, `scene_size`) for both temporal modes.
     pub fn motion_view(&self) -> Option<&wgpu::TextureView> {
         self.targets.as_ref()?.motion.as_ref().map(|m| &m.view)
     }

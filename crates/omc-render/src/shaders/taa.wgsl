@@ -3,7 +3,7 @@
 //    depth reprojection and 3x3 YCoCg neighbourhood clipping.
 //  - TAAU (`#ifdef TAAU`): native-resolution history accumulation from a scaled scene picture, 3x3 closest-depth
 //    per-object motion vector dilation (`t2`), 5-tap Catmull-Rom bicubic history sampling, and YCoCg variance clipping.
-// t0 is the scene's picture, t1 the steady picture before, t2 the dynamic motion vectors (TAA and TAAU);
+// t0 is the scene's picture, t1 the steady picture before, t2 motion plus previous and current linear depth;
 // the depth is the scene's. TAA_OUT (no lens): the same colour also goes to the screen or RCAS input.
 // TAA_AO: the ambient occlusion (t3, gtao.wgsl's half-resolution picture) is laid on here instead of by a pass of its
 // own over the whole picture (post.rs `Chain::ao_in_taa`, an OpenMetalCrush desktop change for speed). Its filter is
@@ -66,6 +66,29 @@ fn before(world: vec3<f32>, sky: bool) -> vec4<f32> {
         return post.prev_view_proj * vec4<f32>(world - post.cam_world[3].xyz, 0.0);
     }
     return post.prev_view_proj * vec4<f32>(world, 1.0);
+}
+
+// Reject a motion sample from a different visible layer, even when the
+// nonlinear depth test in the motion pass cannot separate distant surfaces.
+fn matching_depth(expected: f32, actual: f32) -> bool {
+    return expected > 0.0 && actual > 0.0 &&
+        abs(expected - actual) <= max(post.taa.x, expected * post.taa.y);
+}
+
+fn valid_motion(m: vec4<f32>, depth: f32) -> bool {
+    return all(abs(m.xy) < vec2<f32>(2.0)) && m.z > 0.0 && matching_depth(depth, m.w);
+}
+
+fn stable_uv(uv: vec2<f32>, prev: vec2<f32>) -> vec2<f32> {
+    let delta = (prev - uv) * vec2<f32>(textureDimensions(t1));
+    return select(prev, uv, all(abs(delta) < vec2<f32>(0.015625)));
+}
+
+fn history_matches(uv: vec2<f32>, expected: f32) -> bool {
+    if !all(uv >= vec2<f32>(0.0)) || !all(uv < vec2<f32>(1.0)) { return false; }
+    let size = vec2<i32>(textureDimensions(t1));
+    let p = min(vec2<i32>(uv * vec2<f32>(size)), size - 1);
+    return matching_depth(expected, textureLoad(t1, p, 0).a);
 }
 
 #ifdef TAAU
@@ -176,10 +199,12 @@ fn fs_main(q: Quad) -> Out {
     if keep > 0.0 {
         var prev_uv = q.uv;
         var is_dynamic = false;
+        var z_point = distance;
         if post.extra.w > 0.5 {
-            let vel = textureLoad(t2, best_p, 0).rg;
-            if abs(vel.x) < 100.0 && abs(vel.y) < 100.0 {
-                prev_uv = q.uv + vel;
+            let vel = textureLoad(t2, best_p, 0);
+            if valid_motion(vel, distance) {
+                prev_uv = q.uv + vel.xy;
+                z_point = vel.z;
                 is_dynamic = true;
             }
         }
@@ -191,16 +216,11 @@ fn fs_main(q: Quad) -> Out {
             // a pixel and a half off, a different way each frame as the shift went round (user 2026-12-17).
             let then = vec2<f32>(prev_clip.x / prev_clip.w * 0.5 + 0.5, 0.5 - prev_clip.y / prev_clip.w * 0.5);
             prev_uv = q.uv + then - (at_uv - post.sky.xy);
-            let z_point = -(post.prev_view * vec4<f32>(world, 1.0)).z;
-            let kept = vec2<i32>(textureDimensions(t1));
-            let z_hist = textureLoad(t1, clamp(vec2<i32>(floor(prev_uv * vec2<f32>(kept))), vec2<i32>(0), kept - 1), 0).a;
-            if prev_clip.w <= 1e-4 || abs(z_point - z_hist) > max(post.taa.x, abs(z_point) * post.taa.y) {
-                keep = 0.0;
-            }
+            z_point = -(post.prev_view * vec4<f32>(world, 1.0)).z;
+            if prev_clip.w <= 1e-4 { keep = 0.0; }
         }
-        if prev_uv.x < 0.0 || prev_uv.y < 0.0 || prev_uv.x > 1.0 || prev_uv.y > 1.0 {
-            keep = 0.0;
-        }
+        prev_uv = stable_uv(q.uv, prev_uv);
+        if !history_matches(prev_uv, z_point) { keep = 0.0; }
         if keep > 0.0 {
             let mean = m1 / 9.0;
             let sigma = sqrt(max(m2 / 9.0 - mean * mean, vec3<f32>(0.0)));
@@ -244,33 +264,41 @@ fn fs_main(q: Quad) -> Out {
         let projected = vec2<f32>(prev_clip.x / prev_clip.w * 0.5 + 0.5, 0.5 - prev_clip.y / prev_clip.w * 0.5);
         var prev_uv = projected;
         var z_point = -(post.prev_view * vec4<f32>(world, 1.0)).z;
+        var projected_ok = prev_clip.w > 1e-4;
+        var moving = false;
         if post.extra.w > 0.5 {
-            let velocity = textureLoad(t2, p, 0).xy;
-            if all(abs(velocity) < vec2<f32>(2.0)) {
-                prev_uv = q.uv + velocity;
-                z_point = distance;
+            let velocity = textureLoad(t2, p, 0);
+            if valid_motion(velocity, distance) {
+                prev_uv = q.uv + velocity.xy;
+                z_point = velocity.z;
+                projected_ok = true;
+                moving = any(abs(velocity.xy * vec2<f32>(size)) >= vec2<f32>(0.015625));
             }
         }
-        // Avoid repeatedly filtering tiny floating point offsets on stationary geometry.
-        if all(abs((prev_uv - q.uv) * vec2<f32>(size)) < vec2<f32>(0.015625)) {
-            prev_uv = q.uv;
-        }
-        let kept = vec2<i32>(textureDimensions(t1));
-        let z_hist = textureLoad(t1, clamp(vec2<i32>(floor(prev_uv * vec2<f32>(kept))), vec2<i32>(0), kept - 1), 0).a;
-        if prev_clip.w <= 1e-4 || prev_uv.x < 0.0 || prev_uv.y < 0.0 || prev_uv.x > 1.0 || prev_uv.y > 1.0
-            || abs(z_point - z_hist) > max(post.taa.x, abs(z_point) * post.taa.y) {
-            keep = 0.0;
-        }
+        prev_uv = stable_uv(q.uv, prev_uv);
+        if !projected_ok || !history_matches(prev_uv, z_point) { keep = 0.0; }
         if keep > 0.0 {
+            var m1 = vec3<f32>(0.0);
+            var m2 = vec3<f32>(0.0);
             var mn = vec3<f32>(1e9);
             var mx = vec3<f32>(-1e9);
             for (var j = -1; j <= 1; j++) {
                 for (var i = -1; i <= 1; i++) {
                     let delta = vec2<i32>(i, j);
                     let c = to_ycocg(safe(scene_at(p + delta, q.uv + vec2<f32>(delta) * post.texel.xy)) * left);
+                    m1 += c;
+                    m2 += c * c;
                     mn = min(mn, c);
                     mx = max(mx, c);
                 }
+            }
+            // Tighten history bounds only on moving geometry. Keep native
+            // static lighting and SMAA unchanged.
+            if moving {
+                let mean = m1 / 9.0;
+                let sigma = sqrt(max(m2 / 9.0 - mean * mean, vec3<f32>(0.0)));
+                mn = max(mn, mean - 0.85 * sigma);
+                mx = min(mx, mean + 0.85 * sigma);
             }
             let centre = 0.5 * (mn + mx);
             let extent = max(0.5 * (mx - mn), vec3<f32>(1e-4));

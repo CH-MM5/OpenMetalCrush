@@ -1,15 +1,15 @@
-//! Per-object motion vector pass for TAAU (`motion.wgsl`): renders only dynamic geometry (trucks,
-//! wheels, axles, dented bodies, moved level objects, 3D cockpit, helicopters) into an `Rg16Float`
-//! velocity texture, matching visible pixels against `scene_depth`. Static geometry leaves the
+//! Per-object motion vector pass for TAA and TAAU (`motion.wgsl`): renders only dynamic geometry (trucks,
+//! wheels, axles, dented bodies, moved level objects, 3D cockpit, helicopters) into an `Rgba16Float`
+//! velocity and depth texture, matching visible pixels against `scene_depth`. Static geometry leaves the
 //! sentinel `(256.0, 256.0)` so `taa.wgsl` falls back to exact camera-depth reprojection.
 
-use crate::post::RG16F;
+use crate::post::HDR;
 use crate::shader::{Shaders, MOTION};
 use bytemuck::{Pod, Zeroable};
 use glam::Mat4;
 use std::collections::HashMap;
 
-/// Sentinel value cleared into the `Rg16Float` velocity buffer for static pixels.
+/// Sentinel value cleared into the `Rgba16Float` velocity buffer for static pixels.
 pub const STATIC_SENTINEL: f64 = 256.0;
 
 #[repr(C)]
@@ -127,7 +127,7 @@ impl MotionPass {
         let module = shaders.module(d, MOTION, &[])?;
         let attrs = [wgpu::VertexAttribute { format: wgpu::VertexFormat::Float32x3, offset: 0, shader_location: 0 }];
         let vb = wgpu::VertexBufferLayout { array_stride: vertex_stride, step_mode: wgpu::VertexStepMode::Vertex, attributes: &attrs };
-        let targets = [Some(wgpu::ColorTargetState { format: RG16F, blend: None, write_mask: wgpu::ColorWrites::ALL })];
+        let targets = [Some(wgpu::ColorTargetState { format: HDR, blend: None, write_mask: wgpu::ColorWrites::ALL })];
         let pipeline = d.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("motion"),
             layout: Some(&pl),
@@ -178,7 +178,7 @@ impl MotionPass {
         slot
     }
 
-    /// Runs the dynamic motion vector pass into `target` (`Rg16Float`), reading `scene_depth`.
+    /// Runs the dynamic motion vector pass into `target` (`Rgba16Float`), reading `scene_depth`.
     #[allow(clippy::too_many_arguments)]
     pub fn run(
         &mut self,
