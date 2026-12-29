@@ -46,6 +46,7 @@ pub const SMAA: (&str, &str) = ("smaa.wgsl", include_str!("shaders/smaa.wgsl"));
 pub const TAA: (&str, &str) = ("taa.wgsl", include_str!("shaders/taa.wgsl"));
 pub const BLIT: (&str, &str) = ("blit.wgsl", include_str!("shaders/blit.wgsl"));
 pub const GTAO: (&str, &str) = ("gtao.wgsl", include_str!("shaders/gtao.wgsl"));
+pub const GI_V2: (&str, &str) = ("gi_v2.wgsl", include_str!("shaders/gi_v2.wgsl"));
 pub const RTGI: (&str, &str) = ("rtgi.wgsl", include_str!("shaders/rtgi.wgsl"));
 pub const RCAS: (&str, &str) = ("rcas.wgsl", include_str!("shaders/rcas.wgsl"));
 pub const MOTION: (&str, &str) = ("motion.wgsl", include_str!("shaders/motion.wgsl"));
@@ -286,6 +287,11 @@ mod tests {
             (GTAO, &["RTAO", "RT_IN_POST", "RTAO_KEPT"]),
             (RCAS, &[]),
             (MOTION, &[]),
+            (MOTION, &["DEPTH_MS"]),
+            (GI_V2, &[]),
+            (GI_V2, &["DEPTH_MS"]),
+            (GI_V2, &["GI_TRACE", "RT_IN_POST"]),
+            (GI_V2, &["DEPTH_MS", "GI_TRACE", "RT_IN_POST"]),
             (SSR_CAPTURE, &[]),
             (SSR_CAPTURE, &["DEPTH_MS"]),
             (WATER, &["SSR"]),
@@ -428,6 +434,8 @@ mod tests {
             (GTAO, &[], false),
             (GTAO, &["RTAO", "RT_IN_POST"], true),
             (RTGI, &[], false),
+            (GI_V2, &[], false),
+            (GI_V2, &["GI_TRACE", "RT_IN_POST"], true),
             (RTGI, &["RTGI", "RT_IN_POST"], true),
             (GTAO, &["RTAO", "RT_IN_POST", "RTAO_KEPT"], true),
         ] {
@@ -438,7 +446,7 @@ mod tests {
                 .unwrap();
             let has = module.global_variables.iter().any(|(_, g)| matches!(module.types[g.ty].inner, TypeInner::AccelerationStructure { .. }));
             assert_eq!(has, rays, "{} {defs:?}", file.0);
-            if (file.0 == GTAO.0 || file.0 == RTGI.0) && rays {
+            if (file.0 == GTAO.0 || file.0 == RTGI.0 || file.0 == GI_V2.0) && rays {
                 let group = module.global_variables.iter().find(|(_, g)| matches!(module.types[g.ty].inner, TypeInner::AccelerationStructure { .. })).and_then(|(_, g)| g.binding.clone()).map(|b| b.group);
                 assert_eq!(group, Some(1), "the post pass's rays are its group 1");
             }

@@ -464,11 +464,15 @@ impl Loader {
             }
         }
         // Per-object motion vectors for TAAU and screen-space reflections for water/puddles.
-        if self.xr.is_none() && self.post.as_ref().is_some_and(|p| p.chain.taau) {
+        let motion_ms = self.post.as_ref().is_some_and(|p| p.chain.samples > 1);
+        if self.motion.as_ref().is_some_and(|m| m.depth_ms != motion_ms) {
+            self.motion = None;
+        }
+        if self.xr.is_none() && self.post.as_ref().is_some_and(|p| p.chain.taau || p.chain.v2()) {
             if let Some(m) = self.motion.as_mut() {
                 m.history.reset();
             } else {
-                self.motion = crate::motion::MotionPass::new(&self.device, &mut self.shaders, std::mem::size_of::<Vertex>() as u64)
+                self.motion = crate::motion::MotionPass::new(&self.device, &mut self.shaders, std::mem::size_of::<Vertex>() as u64, motion_ms)
                     .map_err(|e| eprintln!("motion shader: {e}"))
                     .ok();
             }

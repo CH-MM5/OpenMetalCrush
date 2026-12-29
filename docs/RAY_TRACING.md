@@ -175,3 +175,22 @@ race, frames a second:
 - A beam's map is 256 ways across, some 0.07 ft apart 50 ft down a headlight's light: the shadow of a thin thing far
   down a beam is a little soft.
 - The reflected art has no mipmaps: far off it is a little grainy where the temporal anti-aliasing is off.
+
+## Optional RTGI V2
+
+Under Display → Ray tracing → Global illumination, choose a V2 preset and start a new race.
+The original desktop implementation stays available. Existing configurations keep their previous
+Off or Original setting. The desktop quality field `rtGiQuality` defaults to 0 (Original) and
+values 1 through 4 select Low, Medium, High and Ultra when `rtGi` is enabled.
+
+V2 addresses visible flicker in indirect light on terrain and inside trucks. It traces one
+diffuse bounce with one to four primary rays per sample. High and Ultra also increase sampling
+density at large resolutions. A surface guide stores depth and world normals for spatial filtering,
+temporal rejection and reconstruction. The filter uses camera reprojection and object velocities
+even with temporal upscaling off. The final pass applies a fixed 2x gain to indirect diffuse only.
+Direct lighting and reflections use their existing paths.
+
+To compare, start Crazy '98 in daylight, watch the road at rest, then drive under the gantry
+and switch between cockpit and exterior views. Keep picture size and AA fixed between runs.
+Look for shimmer, light bleeding at the dashboard edges, and trailing behind moving trucks.
+Ultra can cost substantially more GPU time than Low.

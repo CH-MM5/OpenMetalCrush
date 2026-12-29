@@ -706,7 +706,16 @@ impl OptionsPanel {
         toggle_enabled(ui, &t.s("Ray-traced sun shadows"), &mut s.rt_shadows, rt, Some(&t.s("The sun's shadows traced as rays through the whole scene in place of shadow maps: sharp at any distance, cast by everything in every copy of the world and through the see-through parts of trees and fences. From the next race")));
         toggle_enabled(ui, &t.s("Ray-traced reflections"), &mut s.rt_reflections, rt, Some(&t.s("Reflective water, Rain puddles, glossy paint, PBR surfaces and shiny Community Patch 3 materials mirror the trucks, scenery and ground as they are, also what is off the screen, in place of screen-space reflections. From the next race")));
         toggle_enabled(ui, &t.s("Ray-traced ambient occlusion"), &mut s.rt_ambient_occlusion, rt, Some(&t.s("Contact shadows from short rays at each point in place of GTAO's estimate from the screen: under trucks, bridges and overhangs also where they are off the screen. From the next race")));
-        toggle_enabled(ui, &t.s("Ray-traced global illumination"), &mut s.rt_gi, rt, Some(&t.s("Sunlight bounced once off what is near, so a lit wall or the ground tints what faces it and a shaded side is not left flat. From the next race")));
+        let mut gi: u8 = if s.rt_gi { 1 + s.rt_gi_quality.min(4) } else { 0 };
+        ui.add_enabled_ui(rt, |ui| {
+            if choose(ui, "opt-gi-mode", &t.s("Global illumination"), &mut gi,
+                &[(0, t.s("Off")), (1, t.s("Original")), (2, "RTGI V2 - Low".into()),
+                  (3, "RTGI V2 - Medium".into()), (4, "RTGI V2 - High".into()), (5, "RTGI V2 - Ultra".into())],
+                Some(&t.s("Original uses the existing renderer. V2 filters bounced light across surfaces and frames. Higher settings trace more rays. Takes effect next race."))) {
+                s.rt_gi = gi != 0;
+                s.rt_gi_quality = gi.saturating_sub(1);
+            }
+        });
         toggle_enabled(ui, &t.s("Ray-traced lamp shadows"), &mut s.rt_lamp_shadows, rt, Some(&t.s("The headlights, the start gantry and the track lights cast shadows: their light on what they shine at and the trucks' beams in the air are cut where something stands in the way, and in the fogs, Rain and Snow the beams show in the air. Needs Truck lamps, or a weather that lights the lamps. From the next race")));
         if !rt && self.rt_needs_dxc {
             muted(ui, &t.s("Direct3D 12 ray traces only with Microsoft's dxcompiler.dll (DirectX Shader Compiler 1.8.2502 or later, from its GitHub releases, bin\\x64) beside openmetalcrush.exe. Or pick Vulkan in Graphics API"));

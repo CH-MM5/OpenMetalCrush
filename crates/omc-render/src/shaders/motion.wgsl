@@ -19,7 +19,11 @@ struct MotionInstance {
 
 @group(0) @binding(0) var<uniform> motion: MotionUniform;
 @group(0) @binding(1) var<storage, read> instances: array<MotionInstance>;
+#ifdef DEPTH_MS
+@group(0) @binding(2) var scene_depth: texture_depth_multisampled_2d;
+#else
 @group(0) @binding(2) var scene_depth: texture_depth_2d;
+#endif
 
 struct VertexIn {
     @location(0) position: vec3<f32>,

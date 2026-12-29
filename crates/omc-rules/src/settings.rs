@@ -718,6 +718,8 @@ pub struct Settings {
     #[serde(alias = "rtAo")]
     pub rt_ambient_occlusion: bool,
     pub rt_gi: bool,
+    /// Zero keeps the legacy algorithm. V2 quality ranges from 1 through 4.
+    pub rt_gi_quality: u8,
     pub rt_lamp_shadows: bool,
     /// OMC desktop graphics additions (not in OpenMTM2): the realistic sky in place of the game's painted one, and the
     /// weather's clouds in it at a quality step (0 none to 3 High; omc-rules `sky`, docs/SKY.md). Off by default, from
@@ -982,6 +984,7 @@ impl Default for Settings {
             rt_reflections: false,
             rt_ambient_occlusion: false,
             rt_gi: false,
+            rt_gi_quality: 0,
             rt_lamp_shadows: false,
             realistic_sky: false,
             cloud_quality: crate::sky::DEFAULT_CLOUD_QUALITY,

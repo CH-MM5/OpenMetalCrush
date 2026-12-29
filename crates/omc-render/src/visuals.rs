@@ -79,6 +79,7 @@ pub struct RtSwitches {
     pub reflections: bool,
     pub ambient_occlusion: bool,
     pub gi: bool,
+    pub gi_quality: u8,
     pub lamp_shadows: bool,
 }
 
@@ -122,6 +123,7 @@ impl RenderVisuals {
                 reflections: settings.rt_reflections,
                 ambient_occlusion: settings.rt_ambient_occlusion,
                 gi: settings.rt_gi,
+                gi_quality: if settings.rt_gi { settings.rt_gi_quality.min(4) } else { 0 },
                 lamp_shadows: settings.rt_lamp_shadows,
             },
             sky: settings.realistic_sky,

@@ -84,6 +84,7 @@ impl MotionHistory {
 
 /// GPU pipeline and buffers for the dynamic motion vector pass.
 pub struct MotionPass {
+    pub depth_ms: bool,
     layout: wgpu::BindGroupLayout,
     pipeline: wgpu::RenderPipeline,
     uniform: wgpu::Buffer,
@@ -95,7 +96,7 @@ pub struct MotionPass {
 
 impl MotionPass {
     /// Creates the motion pipeline using the same vertex buffer stride as `world.wgsl`.
-    pub fn new(d: &wgpu::Device, shaders: &mut Shaders, vertex_stride: u64) -> Result<MotionPass, String> {
+    pub fn new(d: &wgpu::Device, shaders: &mut Shaders, vertex_stride: u64, depth_ms: bool) -> Result<MotionPass, String> {
         let layout = d.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("motion"),
             entries: &[
@@ -114,7 +115,7 @@ impl MotionPass {
                 wgpu::BindGroupLayoutEntry {
                     binding: 2,
                     visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Depth, view_dimension: wgpu::TextureViewDimension::D2, multisampled: false },
+                    ty: wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Depth, view_dimension: wgpu::TextureViewDimension::D2, multisampled: depth_ms },
                     count: None,
                 },
             ],
@@ -124,7 +125,7 @@ impl MotionPass {
             bind_group_layouts: &[Some(&layout)],
             immediate_size: 0,
         });
-        let module = shaders.module(d, MOTION, &[])?;
+        let module = shaders.module(d, MOTION, if depth_ms { &["DEPTH_MS"] } else { &[] })?;
         let attrs = [wgpu::VertexAttribute { format: wgpu::VertexFormat::Float32x3, offset: 0, shader_location: 0 }];
         let vb = wgpu::VertexBufferLayout { array_stride: vertex_stride, step_mode: wgpu::VertexStepMode::Vertex, attributes: &attrs };
         let targets = [Some(wgpu::ColorTargetState { format: RG16F, blend: None, write_mask: wgpu::ColorWrites::ALL })];
@@ -152,7 +153,7 @@ impl MotionPass {
             usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
-        Ok(MotionPass { layout, pipeline, uniform, instances, capacity, history: MotionHistory::default(), staged: Vec::with_capacity(128) })
+        Ok(MotionPass { depth_ms, layout, pipeline, uniform, instances, capacity, history: MotionHistory::default(), staged: Vec::with_capacity(128) })
     }
 
     pub fn begin_frame(&mut self) {
