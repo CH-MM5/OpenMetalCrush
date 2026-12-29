@@ -251,17 +251,18 @@ impl HardGhostState {
 
 /// How long a solid ghost blends from its new grid slot onto its recorded replay line after the green.
 const HARD_GHOST_GRID_BLEND_S: f64 = 0.8;
-/// FIRM: a rub is carried off the recorded line by at most this far before the helicopter is called. Rubbing and
-/// repeated light bumps stay on the rail well within this; a hard hit or being thrown considerably off releases it.
-const FIRM_RUB_RELEASE_FT: f64 = 10.0;
-/// FIRM: a rub may also twist the ghost this far off its recorded heading before the helicopter is called.
-const FIRM_RUB_RELEASE_YAW: f64 = 0.5;
+/// FIRM: a bump is carried off the recorded line by at most this far before the helicopter is called. A light rub
+/// stays on the rail; a solid hit that knocks the ghost this far off its line goes loose and gets recovered.
+const FIRM_RUB_RELEASE_FT: f64 = 8.0;
+/// FIRM: a bump may also twist the ghost this far off its recorded heading before the helicopter is called.
+const FIRM_RUB_RELEASE_YAW: f64 = 0.4;
 /// FIRM: time constant for a small rub to be interpolated smoothly back onto the recorded line.
 const FIRM_RUB_SPRING_S: f64 = 0.85;
-/// FIRM: a single contact with the live truck changing the ghost's body velocity this much (ft/s) is a hard hit and
-/// releases it at once, rather than waiting for the carried offset to accumulate. Light rubbing changes velocity
-/// only slightly.
-const FIRM_HARD_HIT_DV_FT_S: f64 = 12.0;
+/// FIRM: a single contact with the live truck changing the ghost's body velocity by more than this (ft/s) knocks
+/// it loose at once rather than waiting for the carried offset to accumulate. With the stock collision force now
+/// reaching the ghost body this is a real velocity change; even a moderate race-speed bump sends it to recovery,
+/// while a very light rub still eases back on the rail.
+const FIRM_HARD_HIT_DV_FT_S: f64 = 6.0;
 /// FIRM: a brush against scenery or another ghost only releases a hard hit above this much body-velocity change
 /// (ft/s); a light glance does not call the helicopter or build up into one.
 const FIRM_GLANCING_HIT_DV_FT_S: f64 = 22.0;
@@ -1616,8 +1617,8 @@ mod tests {
 
         // A single contact that kicks the ghost's velocity this hard releases it even without a big offset;
         // a light rub's small velocity change does not.
-        assert!(firm_velocity_kick([0.0, 0.0, 20.0], [0.0, 0.0, 5.0]) > FIRM_HARD_HIT_DV_FT_S, "15 ft/s kick is a hard hit");
-        assert!(firm_velocity_kick([0.0, 0.0, 20.0], [0.0, 0.0, 12.0]) <= FIRM_HARD_HIT_DV_FT_S, "8 ft/s kick is only a rub");
+        assert!(firm_velocity_kick([0.0, 0.0, 20.0], [0.0, 0.0, 12.0]) > FIRM_HARD_HIT_DV_FT_S, "8 ft/s kick knocks it loose for recovery");
+        assert!(firm_velocity_kick([0.0, 0.0, 20.0], [0.0, 0.0, 17.0]) <= FIRM_HARD_HIT_DV_FT_S, "3 ft/s kick is only a light rub");
         assert!(FIRM_GLANCING_HIT_DV_FT_S > FIRM_HARD_HIT_DV_FT_S, "a scenery or ghost brush needs a harder hit than the live truck");
     }
 
