@@ -363,6 +363,10 @@ pub struct ReplayView {
     /// The free camera (B; ui/fly-controller.js), and where the camera last was, which it starts from.
     flyer: omc_rules::fly_controller::FlyController,
     last_camera: CameraInput,
+    /// Wheel-loss masks of the player's truck during the race (playback seconds, missing wheels), set for the
+    /// Mudroom photo capture so the captured frame hides missing wheels, and the replay vehicle they belong to.
+    wheel_timeline: Vec<(f64, [bool; 4])>,
+    wheel_timeline_slot: usize,
     /// The cursor's last place, window pixels, for the free look's movement.
     cursor: Option<(f64, f64)>,
     /// The keys held (replay.js `held`): the arrows and Backspace.
@@ -456,6 +460,8 @@ impl ReplayView {
             names_mode: o.names_mode,
             flyer,
             last_camera: CameraInput { position: [4096.0, 200.0, 4096.0], forward: [0.0, -0.3, 1.0], up: [0.0, 1.0, 0.0], fov_deg: 60.0 },
+            wheel_timeline: Vec::new(),
+            wheel_timeline_slot: 0,
             cursor: None,
             held: Default::default(),
             bar_height: 0.0,
@@ -523,6 +529,13 @@ impl ReplayView {
         self.playback.start_time()
     }
 
+    /// Tells the replay which wheels of which vehicle were missing at each playback second, for the Mudroom photo
+    /// capture (so a shot of a lost wheel hides that wheel).
+    pub fn set_wheel_timeline(&mut self, slot: usize, timeline: Vec<(f64, [bool; 4])>) {
+        self.wheel_timeline_slot = slot;
+        self.wheel_timeline = timeline;
+    }
+
     /// Moves the paused film to `t` seconds for a screenshot capture.
     pub fn photo_seek(&mut self, t: f64) {
         self.playing = false;
@@ -533,6 +546,77 @@ impl ReplayView {
     pub fn photo_camera(&mut self, cam: u8) {
         let view = crate::replay_bar::PHOTO_CAMERAS[(cam as usize).min(2)].0;
         let _ = self.act(crate::replay_bar::ReplayAction::Camera(view));
+    }
+
+    /// Telemetry samples of the player's truck between playback seconds `lo` and `hi` for choosing poster photo
+    /// moments: speed, steering, yaw rate, height over the terrain and impact severity. With a terrain, clearance
+    /// is relative to the truck's usual ride height (the median over the window) so normal suspension height is zero.
+    pub fn photo_action_samples(&self, lo: f64, hi: f64, terrain: Option<&Mtm2Terrain>) -> Vec<crate::photo::PhotoSample> {
+        let duration = self.playback.duration;
+        let lo = lo.clamp(0.0, duration);
+        let hi = hi.clamp(lo, duration);
+        let step = 0.1;
+        let mut times = Vec::new();
+        if hi <= lo {
+            times.push(lo);
+        } else {
+            let mut t = lo;
+            while t < hi - 1e-9 {
+                times.push(t);
+                t += step;
+            }
+            times.push(hi);
+        }
+        let trucks: Vec<Option<_>> = times.iter().map(|&t| self.playback.truck_at(t, 0)).collect();
+        let raw: Vec<f64> = times
+            .iter()
+            .zip(&trucks)
+            .map(|(_t, td)| match (terrain, td) {
+                (Some(tr), Some((truck, _))) => truck.pos[1] - terrain_height_at(tr, truck.pos[0], truck.pos[2]),
+                _ => 0.0,
+            })
+            .collect();
+        let baseline = if terrain.is_some() {
+            let mut sorted = raw.clone();
+            sorted.sort_by(|a, b| a.total_cmp(b));
+            sorted.get(sorted.len() / 2).copied().unwrap_or(0.0)
+        } else {
+            0.0
+        };
+        let mut out = Vec::with_capacity(times.len());
+        for i in 0..times.len() {
+            let Some((truck, damage)) = trucks[i] else { continue };
+            let (yaw_rate, impact) = if i == 0 {
+                (0.0, 0.0)
+            } else {
+                let dt = (times[i] - times[i - 1]).max(0.001);
+                let (prev, prev_damage) = match &trucks[i - 1] {
+                    Some((p, d)) => (p, *d),
+                    None => (&truck, damage),
+                };
+                let mut dyaw = truck.euler[2] - prev.euler[2];
+                let pi = std::f64::consts::PI;
+                while dyaw > pi {
+                    dyaw -= 2.0 * pi;
+                }
+                while dyaw < -pi {
+                    dyaw += 2.0 * pi;
+                }
+                let decel = ((prev.speed - truck.speed) / dt).max(0.0);
+                let damaged = if damage != prev_damage { 60.0 } else { 0.0 };
+                (dyaw.abs() / dt, decel + damaged)
+            };
+            let clearance = if terrain.is_some() { raw[i] - baseline } else { 0.0 };
+            out.push(crate::photo::PhotoSample {
+                t: times[i],
+                speed: truck.speed,
+                steer: truck.steer.abs(),
+                yaw_rate,
+                clearance,
+                impact,
+            });
+        }
+        out
     }
 
     /// A message for the caption bar (`say`), two seconds unless said otherwise.
@@ -1114,6 +1198,21 @@ impl ReplayView {
         let (flash, struck) = self.lightning.update(dt, s.weather, &mut random);
         let thunder = struck && self.playing && self.rate > 0.0;
         let (ambient, sun, _) = omc_rules::lightning::weather_light(s.weather, flash);
+        let truck_looks: Vec<omc_render::extensions::combat_scene::TruckLook> = if self.wheel_timeline.is_empty() {
+            Vec::new()
+        } else {
+            let missing = self
+                .wheel_timeline
+                .iter()
+                .rev()
+                .find(|(t, _)| *t <= self.clock + 1e-6)
+                .map_or([false; 4], |(_, mask)| *mask);
+            let mut looks = vec![omc_render::extensions::combat_scene::TruckLook::default(); self.names.len().max(1)];
+            if let Some(look) = looks.get_mut(self.wheel_timeline_slot) {
+                look.hidden_tires = missing;
+            }
+            looks
+        };
         let input = FrameInput {
             camera,
             trucks: &trucks,
@@ -1126,7 +1225,7 @@ impl ReplayView {
             backdrops: s.backdrops,
             hud: &hud,
             layer: None,
-            race: omc_render::renderer::RaceDraw { lamps: &lamps, lamp_glows: &glows, contact: &contact, pools: &pools, beacon_pools: &beacon_pools, spark_pool, ground_lit: headlights, flags: &self.flags.sheets, ..Default::default() },
+            race: omc_render::renderer::RaceDraw { lamps: &lamps, lamp_glows: &glows, contact: &contact, pools: &pools, beacon_pools: &beacon_pools, spark_pool, ground_lit: headlights, truck_looks: &truck_looks, flags: &self.flags.sheets, ..Default::default() },
         };
         s.renderer.render(&input);
         let positions = poses.iter().map(|p| p.map(|p| p.pos).unwrap_or([0.0; 3])).collect();
@@ -1177,6 +1276,48 @@ mod tests {
         assert_eq!(back.records.len(), replay.records.len());
         assert!(load_rpl(&dir.join("missing.rpl")).is_err());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn photo_action_samples_see_straights_turns_and_hits() {
+        let vehicles = vec![MtmReplayVehicle { truck: "BIGFOOT.TRK".into(), driver: "Mark".into() }];
+        let mut r = ReplayRecorder::new(RecorderConfig { level: "tpark.sit".into(), vehicles, ..Default::default() });
+        for k in 0..=360 {
+            let t = k as f64 / 60.0;
+            let (pos, psi, bvel, steer) = if t < 2.0 {
+                ([t * 50.0, 0.0, 0.0], 0.0, [0.0, 0.0, 50.0], 0.0)
+            } else if t < 3.5 {
+                let dt = t - 2.0;
+                ([100.0 + dt * 30.0, 0.0, 0.0], dt * 1.2, [0.0, 0.0, 30.0], 0.4)
+            } else {
+                let speed = if t < 4.0 { 50.0 } else { (50.0 - (t - 4.0) * 100.0).max(0.0) };
+                ([145.0 + speed * (t - 3.5).max(0.0), 0.0, 0.0], 0.0, [0.0, 0.0, speed], 0.0)
+            };
+            r.update(t, &[TruckSnap { pos, euler: [0.0, 0.0, psi], bvel, steer, ..Default::default() }], &[], &|_| 0, None, None);
+        }
+        let replay = r.build(None);
+        let o = ReplayOptions {
+            stored_view: 2,
+            names_mode: 0,
+            truck_names: vec!["Bigfoot".into()],
+            tr2_trucks: Vec::new(),
+            course: Vec::new(),
+            course_open: false,
+            fly_controls: omc_rules::settings::FlyControls::Traxx,
+            chase_fov: None,
+            strings: Default::default(),
+        };
+        let rig = CameraRig::new(Default::default(), Some(14));
+        let v = ReplayView::new(replay, vec![0], vec!["Mark".into()], &[], &[], rig, 8192.0, true, o);
+        let samples = v.photo_action_samples(0.2, 5.8, None);
+        assert!(samples.len() > 40);
+        let peak = |pick: &dyn Fn(&crate::photo::PhotoSample) -> f64| samples.iter().map(pick).fold(0.0, f64::max);
+        assert!(peak(&|s| if s.speed > 40.0 { s.speed } else { 0.0 }) >= 48.0, "straight speed is sampled");
+        assert!(peak(&|s| s.yaw_rate) >= 0.8, "the turn's yaw rate is sampled");
+        assert!(peak(&|s| s.impact) >= 14.0, "the hard stop registers as a hit");
+        let times = crate::photo::select_action_moments(&samples, 0.2, 5.8, 4);
+        assert_eq!(times.len(), 4);
+        assert!(times.windows(2).all(|w| w[0] < w[1]), "moments are chronological: {times:?}");
     }
 
     /// A ten-second film of two trucks, in its view.

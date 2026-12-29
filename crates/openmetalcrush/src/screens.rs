@@ -59,11 +59,15 @@ struct ArtCache {
     vfs: PodSet,
     images: HashMap<String, Option<Image>>,
     texts: HashMap<String, Option<String>>,
+    /// Decoded poster photos, keyed by a cheap content fingerprint (length + 32 sampled bytes) and verified by
+    /// comparing the cached data URL, so per-frame redraws never re-hash or re-decode a megabyte PNG data URL.
+    photos: HashMap<(usize, [u8; 32]), (String, Option<Image>)>,
+    photo_order: std::collections::VecDeque<(usize, [u8; 32])>,
 }
 
 impl ArtCache {
     fn new(vfs: PodSet) -> ArtCache {
-        ArtCache { vfs, images: HashMap::new(), texts: HashMap::new() }
+        ArtCache { vfs, images: HashMap::new(), texts: HashMap::new(), photos: HashMap::new(), photo_order: std::collections::VecDeque::new() }
     }
 
     fn image(&mut self, key: String, load: impl FnOnce(&PodSet) -> Option<omc_assets::image::Image>) -> Option<Image> {
@@ -120,16 +124,35 @@ impl Art for ArtCache {
         self.text(path.to_string(), |v| ui_art::text_file(v, path))
     }
     fn decode_photo(&mut self, data_url: &str) -> Option<Image> {
-        let mut h: u64 = 0xcbf29ce484222325;
-        for b in data_url.bytes() {
-            h ^= b as u64;
-            h = h.wrapping_mul(0x100000001b3);
+        let bytes = data_url.as_bytes();
+        let len = bytes.len();
+        let mut sample = [0u8; 32];
+        let slots = sample.len();
+        for (i, slot) in sample.iter_mut().enumerate() {
+            let pos = if len <= 1 { 0 } else { i * (len - 1) / (slots - 1) };
+            *slot = bytes.get(pos).copied().unwrap_or(0);
         }
-        self.image(format!("photo:{h:016x}:{}", data_url.len()), |_| {
-            let b64 = data_url.strip_prefix("data:image/png;base64,")?;
+        let key = (len, sample);
+        if let Some((seen, img)) = self.photos.get(&key) {
+            if seen == data_url {
+                return img.clone();
+            }
+        }
+        let decoded = data_url.strip_prefix("data:image/png;base64,").and_then(|b64| {
             let bytes = base64::Engine::decode(&base64::engine::general_purpose::STANDARD, b64).ok()?;
-            omc_assets::image::decode_png_rgba(&bytes).ok()
-        })
+            let img = omc_assets::image::decode_png_rgba(&bytes).ok()?;
+            Some(Image::new(next_art_id(), img.width as u32, img.height as u32, img.rgba))
+        });
+        if let Some(pos) = self.photo_order.iter().position(|k| *k == key) {
+            self.photo_order.remove(pos);
+        }
+        self.photo_order.push_back(key);
+        self.photos.insert(key, (data_url.to_string(), decoded.clone()));
+        while self.photos.len() > 32 {
+            let Some(old) = self.photo_order.pop_front() else { break };
+            self.photos.remove(&old);
+        }
+        decoded
     }
 }
 
@@ -2791,6 +2814,8 @@ fn menu_key(code: KeyCode, shift: bool) -> Option<Key> {
         KeyCode::PageDown => Key::PageDown,
         KeyCode::Home => Key::Home,
         KeyCode::End => Key::End,
+        KeyCode::Equal | KeyCode::NumpadAdd => Key::ZoomIn,
+        KeyCode::Minus | KeyCode::NumpadSubtract => Key::ZoomOut,
         _ => return None,
     })
 }
@@ -3104,6 +3129,21 @@ mod tests {
     }
 
     #[test]
+    fn decoded_photos_are_reused_by_content_without_redecoding_each_frame() {
+        let mut art = ArtCache::new(PodSet::new(Vec::new()));
+        let png = crate::photo::encode_png(8, 8, &[10; 8 * 8 * 4]).unwrap();
+        let url = crate::photo::data_url(&png);
+        let cloned = url.clone();
+        let first = art.decode_photo(&url).expect("decodes");
+        let again = art.decode_photo(&cloned).expect("same content hits the photo cache");
+        assert_eq!(first.id, again.id, "the same PNG data URL reuses the decoded image even from a new string");
+        let other_png = crate::photo::encode_png(8, 8, &[200; 8 * 8 * 4]).unwrap();
+        let other = art.decode_photo(&crate::photo::data_url(&other_png)).expect("decodes another photo");
+        assert_ne!(first.id, other.id);
+        assert!(art.decode_photo("data:image/png;base64,not-a-png").is_none());
+    }
+
+    #[test]
     fn screens_by_name() {
         assert_eq!(route_named("race-select"), Some(Route::Races));
         assert_eq!(route_named("hall"), Some(Route::Hall { track: None, selected: None }));
@@ -3116,6 +3156,10 @@ mod tests {
         assert_eq!(opening_route(Some(("ABC123".into(), "host".into())), Some("start"), true, false), Route::Rooms { invite: Some(("ABC123".into(), "host".into())) });
         assert!(matches!(menu_key(KeyCode::Escape, false), Some(Key::Escape)));
         assert_eq!(menu_key(KeyCode::Tab, true), Some(Key::ShiftTab));
+        assert_eq!(menu_key(KeyCode::Equal, false), Some(Key::ZoomIn));
+        assert_eq!(menu_key(KeyCode::NumpadAdd, true), Some(Key::ZoomIn));
+        assert_eq!(menu_key(KeyCode::Minus, false), Some(Key::ZoomOut));
+        assert_eq!(menu_key(KeyCode::NumpadSubtract, false), Some(Key::ZoomOut));
     }
 
     #[test]

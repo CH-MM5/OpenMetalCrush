@@ -278,17 +278,33 @@
 - **Poster photos from the race replay** (`photo.rs`, `replay_bar::PHOTO_CAMERAS`): after a Mudroom race finishes, the
   race replay is stepped silently through the replay (no race music or FPS overlay) and pre-generates a selection of
   full render-area screenshots at the old central 4:3 crop's detail (`640 x 360` for a 16:9 view, `480 x 360` for
-  4:3): four moments between the green light and the player's finish (never the countdown or after the finish), for
-  each of the three poster cameras `RIGHT`, `BIG FRONT` and `RACE CAM` (the `COCKPIT` and `BLIMP` views are gone; a
-  locked competitor captures only the presenter's camera). The presenter's camera at the middle moment is used
+  4:3): four action moments between the green light and the player's finish (never the countdown or after the finish)
+  chosen from replay telemetry to cover straights, turns, hits and jumps, for each of the three poster cameras
+  `RIGHT`, `BIG FRONT` and `RACE CAM` (the `COCKPIT` and `BLIMP` views are gone; a locked competitor captures 12
+  action moments of only the presenter's camera). When the player's truck loses wheels or suffers other bad damage
+  (parts off or hanging, axles gone, heavy body damage) during the race, extra moments are added at the instant the
+  most wheels were missing (with those wheels hidden in the captured frame) and at the worst damage, so the chooser
+  always offers photos of the truck's worst state. The presenter's camera at the middle moment is used
   automatically. Poster views and the 456 x 620 poster PNG default-zoom each capture to the old centered 4:3 crop
   (`RACE CAM` 1.3x tighter around the truck), so zooming out reveals the rest of the render area without dark
-  matting. The big poster's photo chooser lets the player click any pre-generated screenshot to update the poster
-  instantly without replaying or re-rendering the race (`USE THIS PHOTO` closes the chooser). Scrolling up over the
-  right poster photo or the picker zooms the candidate photos in (up to 4x), and scrolling down zooms out toward the
-  whole render area (stopping when it covers the photo frame, never leaving black bars) so a shot can be inspected
-  before choosing; a non-presenter truck zooms its own lineup photo on the poster instead of the presenter's top
-  photo, a tiny `scroll to zoom` note sits beside the chooser, and the picker header shows the zoom factor. The
+  matting. The big poster's photo chooser shows one large pre-generated screenshot at a time across most of the top
+  of the screen at the exact aspect ratio of the poster slot it fills (the hero or the player's lineup cell for the
+  event's slot layout), while the poster slides down just enough to keep that same source photo visible beneath it;
+  the source photo and the big photo each have black-cased yellow borders, with black-cased yellow magnifier lines
+  running photo to photo along the sides of a dark trapezoid matching the chooser's background, like an area on a
+  map being magnified. Left and right of the big photo sit compact code-drawn rectangle buttons (never stretched
+  bitmap key art): a previous `‹` button above zoom-out on the left, and a next `›` button above zoom-in on the
+  right, all the same width and column-aligned (the arrows are also stepped by the keyboard's left and right
+  arrows); the header holds the faint `scroll to zoom` hint, the `PHOTO` title in neutral grey, and the shot
+  counter/zoom factor. There is no camera-view or timestamp label, stepping to a shot updates the poster instantly
+  without replaying or re-rendering the race (`Continue` closes the chooser), and hovering a zoom button shows its
+  keyboard binding (`-`/Down and `+`/`=`/Up, plus the numpad keys). Scrolling
+  up over the right poster photo or the picker zooms the candidate photo in (up to 4x), and scrolling down zooms out
+  toward the whole render area (stopping when it covers the photo frame, never leaving black bars) so a shot can be
+  inspected before choosing; a non-presenter truck zooms its own lineup photo on the poster instead of the
+  presenter's top photo, a faint `scroll to zoom` hint sits under the arrows, and the picker header shows the zoom
+  factor. Poster drawing borrows event/draft data instead of cloning photo data URLs each frame, decoded photos are
+  reused by content, and photo stepping/zooming defers the mudroom.json save until the chooser closes. The
   chosen zoom is saved on the draft/event photo (`shot.zoom`, persisted by the server and used by the 456 x 620
   poster PNG and replay parity view), so Continue/Back/post keeps the framing; a fresh improved run resets it to 1x. The flyer's main picture and lineup cells draw the chosen replay
   photos; the game also renders the complete 456 x 620 poster PNG (with those photos) and uploads it as

@@ -169,6 +169,9 @@ pub enum Key {
     PageDown,
     Home,
     End,
+    /// Zoom the Mudroom photo chooser in/out (`+`/`=` and `-`).
+    ZoomIn,
+    ZoomOut,
 }
 
 /// One frame's input, in window pixels.

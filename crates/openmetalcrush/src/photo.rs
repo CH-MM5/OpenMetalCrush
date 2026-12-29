@@ -29,14 +29,21 @@ pub struct PhotoCapture {
     pub finish_session: Option<f64>,
 }
 
+/// The playback timeline window of a race: from green light to the player's finish when both are known, otherwise
+/// the film's fractions. Both ends are clamped to the film.
+pub fn capture_window(duration: f64, replay_start: f64, start_session: Option<f64>, finish_session: Option<f64>) -> (f64, f64) {
+    let duration = duration.max(0.0);
+    let lo = start_session.map_or(0.0, |s| (s - replay_start).clamp(0.0, duration));
+    let hi = finish_session.map_or(duration, |s| (s - replay_start).clamp(lo, duration));
+    (lo, hi)
+}
+
 /// `count` screenshot moments (seconds on the playback timeline) for a film of `duration` seconds whose first frame
 /// is at `replay_start` on the session clock. With the race window known, they spread from green to finish;
 /// otherwise they keep the film's fractions.
 pub fn capture_times(duration: f64, replay_start: f64, start_session: Option<f64>, finish_session: Option<f64>, count: usize) -> Vec<f64> {
     let count = count.max(1);
-    let duration = duration.max(0.0);
-    let lo = start_session.map_or(0.0, |s| (s - replay_start).clamp(0.0, duration));
-    let hi = finish_session.map_or(duration, |s| (s - replay_start).clamp(lo, duration));
+    let (lo, hi) = capture_window(duration, replay_start, start_session, finish_session);
     let fractions: Vec<f64> = if count == 4 {
         vec![0.42, 0.58, 0.72, 0.86]
     } else if count == 1 {
@@ -45,6 +52,165 @@ pub fn capture_times(duration: f64, replay_start: f64, start_session: Option<f64
         (0..count).map(|i| 0.22 + 0.72 * i as f64 / (count - 1) as f64).collect()
     };
     fractions.into_iter().map(|f| if hi > lo { lo + (hi - lo) * f } else { lo }).collect()
+}
+
+/// One sampled moment of a race replay for the action-aware photo chooser.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct PhotoSample {
+    /// Playback seconds.
+    pub t: f64,
+    /// Speed over ground, ft/s.
+    pub speed: f64,
+    /// Absolute steering input.
+    pub steer: f64,
+    /// Absolute yaw rate, radians per second.
+    pub yaw_rate: f64,
+    /// Height above the truck's usual ground ride height, ft (positive while airborne).
+    pub clearance: f64,
+    /// Positive impact severity: deceleration plus a damage-code jump.
+    pub impact: f64,
+}
+
+/// The action a poster photo moment should show.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PhotoAction {
+    Straight,
+    Turn,
+    Hit,
+    Jump,
+}
+
+/// How high above the truck's usual ride height counts as a jump, ft.
+pub const JUMP_CLEARANCE_FT: f64 = 2.0;
+/// Deceleration / damage jump that counts as a hit.
+pub const HIT_IMPACT: f64 = 14.0;
+/// Yaw rate (rad/s) or steering input that counts as a turn.
+pub const TURN_YAW: f64 = 0.28;
+pub const TURN_STEER: f64 = 0.25;
+/// A straight is a fast moment with little turning.
+pub const STRAIGHT_YAW: f64 = 0.12;
+pub const STRAIGHT_STEER: f64 = 0.20;
+
+fn action_score(s: &PhotoSample, action: PhotoAction) -> Option<f64> {
+    let air = s.clearance >= JUMP_CLEARANCE_FT;
+    match action {
+        PhotoAction::Jump => air.then_some(s.clearance),
+        PhotoAction::Hit => (s.impact >= HIT_IMPACT).then_some(s.impact),
+        PhotoAction::Turn => {
+            (!air && s.speed >= 8.0 && (s.yaw_rate >= TURN_YAW || s.steer >= TURN_STEER)).then(|| {
+                s.yaw_rate * 24.0 + s.steer * 10.0 + (s.speed / 40.0).min(1.0)
+            })
+        }
+        PhotoAction::Straight => {
+            (!air && s.speed >= 15.0 && s.yaw_rate <= STRAIGHT_YAW && s.steer <= STRAIGHT_STEER).then(|| {
+                s.speed - s.yaw_rate * 90.0 - s.steer * 24.0
+            })
+        }
+    }
+}
+
+/// Picks `count` replay moments that mix straights, turns, hits and jumps: the categories are requested in that
+/// order, best-scoring first, keeping a minimum gap between picks, then returned in chronological order. A category
+/// the race never shows falls back to the best remaining moment, then to evenly spaced times.
+#[cfg(test)]
+pub fn select_action_moments(samples: &[PhotoSample], lo: f64, hi: f64, count: usize) -> Vec<f64> {
+    select_moments(samples, &[], &[], lo, hi, count)
+}
+
+/// The smallest damage score that counts as bad damage worth guaranteeing a photo of.
+pub const BAD_DAMAGE_SCORE: u32 = 4;
+
+/// The wheel-loss event in `[lo, hi]` with the most wheels missing (the first one at that peak).
+pub fn peak_wheel_loss(wheel_losses: &[(f64, u8)], lo: f64, hi: f64) -> Option<f64> {
+    wheel_losses
+        .iter()
+        .filter(|&&(t, lost)| lost > 0 && t >= lo - 1e-9 && t <= hi + 1e-9)
+        .fold(None, |best: Option<(f64, u8)>, &(t, lost)| match best {
+            Some((_, peak)) if peak >= lost => best,
+            _ => Some((t.clamp(lo, hi), lost)),
+        })
+        .map(|(t, _)| t)
+}
+
+/// The worst bad-damage event in `[lo, hi]` (parts off/hanging, axles gone, heavy body damage), first at that peak.
+pub fn peak_damage(damage_peaks: &[(f64, u32)], lo: f64, hi: f64) -> Option<f64> {
+    damage_peaks
+        .iter()
+        .filter(|&&(t, score)| score >= BAD_DAMAGE_SCORE && t >= lo - 1e-9 && t <= hi + 1e-9)
+        .fold(None, |best: Option<(f64, u32)>, &(t, score)| match best {
+            Some((_, peak)) if peak >= score => best,
+            _ => Some((t.clamp(lo, hi), score)),
+        })
+        .map(|(t, _)| t)
+}
+
+/// Like `select_action_moments`, plus an extra moment at the worst wheel loss and at the worst bad damage when
+/// either happened during the race, so the chooser always offers a photo of the truck's worst state.
+pub fn select_moments(
+    samples: &[PhotoSample], wheel_losses: &[(f64, u8)], damage_peaks: &[(f64, u32)], lo: f64, hi: f64, count: usize,
+) -> Vec<f64> {
+    let count = count.max(1);
+    let (lo, hi) = if hi >= lo { (lo, hi) } else { (hi, lo) };
+    let span = (hi - lo).max(0.0);
+    let wheel_peak = peak_wheel_loss(wheel_losses, lo, hi);
+    let damage_peak = peak_damage(damage_peaks, lo, hi).filter(|&dt| wheel_peak.is_none_or(|wt| (dt - wt).abs() >= 0.25));
+    let peaks: Vec<f64> = [wheel_peak, damage_peak].into_iter().flatten().collect();
+    let total = count + peaks.len();
+    let even = |n: usize| -> Vec<f64> {
+        if span <= 0.0 {
+            vec![lo; n]
+        } else {
+            (0..n).map(|i| lo + span * (i as f64 + 0.5) / n as f64).collect()
+        }
+    };
+    if samples.is_empty() {
+        let mut times = even(count);
+        times.extend(peaks);
+        times.sort_by(|a, b| a.total_cmp(b));
+        return times;
+    }
+    let min_gap = (span / total as f64 * 0.45).clamp(0.2, 1.4);
+    let order = [PhotoAction::Straight, PhotoAction::Turn, PhotoAction::Hit, PhotoAction::Jump];
+    let mut chosen_idx: Vec<usize> = Vec::new();
+    let mut times: Vec<f64> = Vec::with_capacity(total);
+    times.extend(peaks);
+    let choose = |action: Option<PhotoAction>, gap: f64, chosen: &[usize], times: &[f64]| -> Option<usize> {
+        samples
+            .iter()
+            .enumerate()
+            .filter(|(i, s)| {
+                !chosen.contains(i)
+                    && s.t >= lo - 1e-9
+                    && s.t <= hi + 1e-9
+                    && times.iter().all(|&t| (s.t - t).abs() >= gap)
+                    && action.is_none_or(|a| action_score(s, a).is_some())
+            })
+            .max_by(|(_, a), (_, b)| {
+                let score = |s: &PhotoSample| {
+                    action
+                        .and_then(|a| action_score(s, a))
+                        .unwrap_or_else(|| order.iter().filter_map(|&a| action_score(s, a)).fold(s.speed * 0.01, f64::max))
+                };
+                score(a).total_cmp(&score(b))
+            })
+            .map(|(i, _)| i)
+    };
+    for k in 0..count {
+        let want = order[k % order.len()];
+        let pick = choose(Some(want), min_gap, &chosen_idx, &times)
+            .or_else(|| choose(Some(want), 0.0, &chosen_idx, &times))
+            .or_else(|| choose(None, min_gap, &chosen_idx, &times))
+            .or_else(|| choose(None, 0.0, &chosen_idx, &times));
+        match pick {
+            Some(i) => {
+                chosen_idx.push(i);
+                times.push(samples[i].t);
+            }
+            None => times.push(if span > 0.0 { lo + span * (k as f64 + 0.5) / count as f64 } else { lo }),
+        }
+    }
+    times.sort_by(|a, b| a.total_cmp(b));
+    times
 }
 
 /// The centered 4:3 crop rectangle of a `w` x `h` camera view: the whole view's height (or width, when narrower than
@@ -254,6 +420,118 @@ mod tests {
         // A missing finish still starts at green.
         let open = capture_times(90.0, 0.0, Some(3.0), None, 4);
         assert!(open.iter().all(|&t| t >= 3.0 && t <= 90.0), "{open:?}");
+    }
+
+    #[test]
+    fn action_moments_mix_straights_turns_hits_and_jumps() {
+        let sample = |t: f64, action: PhotoAction| match action {
+            PhotoAction::Straight => PhotoSample { t, speed: 55.0, steer: 0.02, yaw_rate: 0.02, clearance: 0.0, impact: 0.0 },
+            PhotoAction::Turn => PhotoSample { t, speed: 30.0, steer: 0.45, yaw_rate: 0.7, clearance: 0.0, impact: 0.0 },
+            PhotoAction::Hit => PhotoSample { t, speed: 24.0, steer: 0.0, yaw_rate: 0.1, clearance: 0.0, impact: 42.0 },
+            PhotoAction::Jump => PhotoSample { t, speed: 38.0, steer: 0.0, yaw_rate: 0.05, clearance: 6.5, impact: 0.0 },
+        };
+        // Several samples per action, plus slow/idle noise that should never be picked as an action.
+        let mut samples: Vec<PhotoSample> = (0..40)
+            .map(|i| {
+                let t = i as f64 * 0.25 + 1.0;
+                match i % 10 {
+                    0 | 1 | 2 | 3 => sample(t, PhotoAction::Straight),
+                    4 | 5 | 6 => sample(t, PhotoAction::Turn),
+                    7 | 8 => sample(t, PhotoAction::Hit),
+                    9 => sample(t, PhotoAction::Jump),
+                    _ => unreachable!(),
+                }
+            })
+            .collect();
+        samples[1].speed = 2.0; // slow straight candidate, should lose to the fast one
+        let four = select_action_moments(&samples, 1.0, 10.75, 4);
+        assert_eq!(four.len(), 4);
+        assert!(four.windows(2).all(|w| w[0] < w[1]), "chronological: {four:?}");
+        let kinds: Vec<PhotoAction> = four
+            .iter()
+            .map(|&t| {
+                let i = ((t - 1.0) / 0.25).round() as usize;
+                match i % 10 {
+                    0..=3 => PhotoAction::Straight,
+                    4..=6 => PhotoAction::Turn,
+                    7..=8 => PhotoAction::Hit,
+                    _ => PhotoAction::Jump,
+                }
+            })
+            .collect();
+        for want in [PhotoAction::Straight, PhotoAction::Turn, PhotoAction::Hit, PhotoAction::Jump] {
+            assert!(kinds.contains(&want), "the four moments include a {want:?}: {kinds:?}");
+        }
+        let twelve = select_action_moments(&samples, 1.0, 10.75, 12);
+        assert_eq!(twelve.len(), 12);
+        assert!(twelve.windows(2).all(|w| w[0] < w[1]), "chronological: {twelve:?}");
+        let jump_count = twelve.iter().filter(|&&t| ((t - 1.0) / 0.25).round() as usize % 10 == 9).count();
+        assert!(jump_count >= 3, "jumps repeat across the 12 locked-camera moments: {jump_count}");
+        // Missing action categories fall back cleanly to evenly spaced times.
+        let fallback = select_action_moments(&[], 2.0, 6.0, 4);
+        assert_eq!(fallback, vec![2.5, 3.5, 4.5, 5.5]);
+        let flat = vec![PhotoSample { t: 1.0, speed: 0.0, ..Default::default() }; 3];
+        let flat_times = select_action_moments(&flat, 0.0, 3.0, 4);
+        assert_eq!(flat_times.len(), 4);
+        assert!(flat_times.iter().all(|&t| (0.0..=3.0).contains(&t)));
+    }
+
+    #[test]
+    fn a_wheel_loss_adds_the_moment_the_most_wheels_were_missing() {
+        let sample = |t: f64, action: PhotoAction| match action {
+            PhotoAction::Straight => PhotoSample { t, speed: 55.0, steer: 0.02, yaw_rate: 0.02, clearance: 0.0, impact: 0.0 },
+            PhotoAction::Turn => PhotoSample { t, speed: 30.0, steer: 0.45, yaw_rate: 0.7, clearance: 0.0, impact: 0.0 },
+            PhotoAction::Hit => PhotoSample { t, speed: 24.0, steer: 0.0, yaw_rate: 0.1, clearance: 0.0, impact: 42.0 },
+            PhotoAction::Jump => PhotoSample { t, speed: 38.0, steer: 0.0, yaw_rate: 0.05, clearance: 6.5, impact: 0.0 },
+        };
+        let samples: Vec<PhotoSample> = (0..40)
+            .map(|i| {
+                let t = i as f64 * 0.25 + 1.0;
+                let action = match i % 10 {
+                    0..=3 => PhotoAction::Straight,
+                    4..=6 => PhotoAction::Turn,
+                    7..=8 => PhotoAction::Hit,
+                    _ => PhotoAction::Jump,
+                };
+                sample(t, action)
+            })
+            .collect();
+        // Lost a wheel at 3.0, lost three at 7.0, lost one more at 8.0: the peak is 3 wheels at 7.0.
+        let losses = [(3.0, 1), (7.0, 3), (8.0, 1)];
+        let times = select_moments(&samples, &losses, &[], 1.0, 10.75, 4);
+        assert_eq!(times.len(), 5, "the four action moments plus the peak wheel-loss moment");
+        assert!(times.iter().any(|&t| (t - 7.0).abs() < 1e-9), "the moment the most wheels were missing is always included: {times:?}");
+        assert!(times.windows(2).all(|w| w[0] < w[1]), "chronological: {times:?}");
+        // The other four categories stay covered even with the extra wheel moment.
+        let kinds: Vec<PhotoAction> = times
+            .iter()
+            .filter(|t| (**t - 7.0).abs() > 1e-9)
+            .map(|&t| {
+                let i = ((t - 1.0) / 0.25).round() as usize;
+                match i % 10 {
+                    0..=3 => PhotoAction::Straight,
+                    4..=6 => PhotoAction::Turn,
+                    7..=8 => PhotoAction::Hit,
+                    _ => PhotoAction::Jump,
+                }
+            })
+            .collect();
+        for want in [PhotoAction::Straight, PhotoAction::Turn, PhotoAction::Hit, PhotoAction::Jump] {
+            assert!(kinds.contains(&want), "the action mix still has a {want:?}: {kinds:?}");
+        }
+        // Bad damage (parts off/hanging, axles, heavy body damage) also gets its own worst-damage moment.
+        let damage = [(2.5, 2), (6.0, 9), (9.0, 5)];
+        let with_damage = select_moments(&samples, &[], &damage, 1.0, 10.75, 4);
+        assert_eq!(with_damage.len(), 5, "the four action moments plus the worst-damage moment");
+        assert!(with_damage.iter().any(|&t| (t - 6.0).abs() < 1e-9), "the worst damage moment is included: {with_damage:?}");
+        // A peak near the worst wheel loss does not duplicate the same moment.
+        let near = select_moments(&samples, &losses, &[(7.05, 9)], 1.0, 10.75, 4);
+        assert_eq!(near.len(), 5);
+        assert!(!near.iter().any(|&t| (t - 7.05).abs() < 1e-9), "a damage peak at the wheel-loss moment is folded into it: {near:?}");
+        // Events outside the race window do not count, and no losses/damage keeps the original count.
+        assert!(peak_wheel_loss(&losses, 8.5, 10.0).is_none());
+        assert!(peak_damage(&damage, 6.5, 8.5).is_none());
+        assert_eq!(select_moments(&samples, &[], &[], 1.0, 10.75, 4).len(), 4);
     }
 
     #[test]

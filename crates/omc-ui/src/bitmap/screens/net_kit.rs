@@ -184,6 +184,11 @@ pub mod test_support {
             self.frame_input(screen, net, Input { pointer, wheel, wheel_x, now_ms: self.now + 16.0, ..Default::default() })
         }
 
+        /// One frame with the pointer hovering at a stage point and no click.
+        pub fn frame_hover(&mut self, screen: &mut dyn Screen, net: &NetView, pointer: [f32; 2]) -> (Nav, Vec<MenuAction>) {
+            self.frame_input(screen, net, Input { pointer: Some(pointer), now_ms: self.now + 16.0, ..Default::default() })
+        }
+
         fn frame_input(&mut self, screen: &mut dyn Screen, net: &NetView, input: Input) -> (Nav, Vec<MenuAction>) {
             self.now += 16.0;
             let fonts = Fonts::default();

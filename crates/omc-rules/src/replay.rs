@@ -750,30 +750,25 @@ impl Playback {
     }
 
     /// The trucks' poses, their damage codes and the poses of the objects that have moved by `t` seconds.
-    pub fn at(&self, t: f64) -> PlayedFrame {
+    pub fn truck_at(&self, t: f64, i: usize) -> Option<(PlayedTruck, u32)> {
         let w = self.world_ft;
-        let mut out = PlayedFrame::default();
-        for i in 0..self.vehicle_count {
-            let Some(Some(list)) = self.vehicles.get(i) else {
-                out.trucks.push(None);
-                out.damage.push(0);
-                continue;
-            };
-            let (a, b, k, before, after) = between(list, t);
-            let (ea, eb, e0, e3) = (list[a], list[b], list[before], list[after]);
-            let (ra, rb, r0, r3) = (ea.rec, eb.rec, e0.rec, e3.rec);
-            // Either side of the world's seam two frames are a world apart: each is taken as the copy beside the later one.
-            let p0 = nearest_copy(r0.ipos, rb.ipos, w);
-            let p1 = nearest_copy(ra.ipos, rb.ipos, w);
-            let p3 = nearest_copy(r3.ipos, rb.ipos, w);
-            let pos: [f64; 3] = std::array::from_fn(|n| curve(p0[n], e0.t, p1[n], ea.t, rb.ipos[n], eb.t, p3[n], e3.t, k));
-            // Angles the same way, each frame turned to lie the short way round from the next.
-            let euler: [f64; 3] = std::array::from_fn(|n| {
-                let a1 = near_angle(ra.angles[n], rb.angles[n]);
-                curve(near_angle(r0.angles[n], a1), e0.t, a1, ea.t, rb.angles[n], eb.t, near_angle(r3.angles[n], rb.angles[n]), e3.t, k)
-            });
-            let bv: [f64; 3] = std::array::from_fn(|n| lerp(ra.bvel[n], rb.bvel[n], k));
-            out.trucks.push(Some(PlayedTruck {
+        let Some(Some(list)) = self.vehicles.get(i) else { return None };
+        let (a, b, k, before, after) = between(list, t);
+        let (ea, eb, e0, e3) = (list[a], list[b], list[before], list[after]);
+        let (ra, rb, r0, r3) = (ea.rec, eb.rec, e0.rec, e3.rec);
+        // Either side of the world's seam two frames are a world apart: each is taken as the copy beside the later one.
+        let p0 = nearest_copy(r0.ipos, rb.ipos, w);
+        let p1 = nearest_copy(ra.ipos, rb.ipos, w);
+        let p3 = nearest_copy(r3.ipos, rb.ipos, w);
+        let pos: [f64; 3] = std::array::from_fn(|n| curve(p0[n], e0.t, p1[n], ea.t, rb.ipos[n], eb.t, p3[n], e3.t, k));
+        // Angles the same way, each frame turned to lie the short way round from the next.
+        let euler: [f64; 3] = std::array::from_fn(|n| {
+            let a1 = near_angle(ra.angles[n], rb.angles[n]);
+            curve(near_angle(r0.angles[n], a1), e0.t, a1, ea.t, rb.angles[n], eb.t, near_angle(r3.angles[n], rb.angles[n]), e3.t, k)
+        });
+        let bv: [f64; 3] = std::array::from_fn(|n| lerp(ra.bvel[n], rb.bvel[n], k));
+        Some((
+            PlayedTruck {
                 pos,
                 matrix: matrix_of(euler),
                 euler,
@@ -787,8 +782,26 @@ impl Playback {
                 throttle: lerp(ra.throttle, rb.throttle, k),
                 forward: lerp(ra.bvel[2], rb.bvel[2], k),
                 brake: ra.brake_front.max(ra.brake_rear),
-            }));
-            out.damage.push(ra.damage.max(0.0) as u32);
+            },
+            ra.damage.max(0.0) as u32,
+        ))
+    }
+
+    /// The trucks' poses, their damage codes and the poses of the objects that moved by `t` seconds.
+    pub fn at(&self, t: f64) -> PlayedFrame {
+        let w = self.world_ft;
+        let mut out = PlayedFrame::default();
+        for i in 0..self.vehicle_count {
+            match self.truck_at(t, i) {
+                Some((truck, damage)) => {
+                    out.trucks.push(Some(truck));
+                    out.damage.push(damage);
+                }
+                None => {
+                    out.trucks.push(None);
+                    out.damage.push(0);
+                }
+            }
         }
         for (sit_index, list) in &self.objects {
             if t < list[0].t {

@@ -5,11 +5,12 @@
 //! drawn helmet portraits and open slots.
 
 use super::Screen;
-use crate::bitmap::context::{GhostRaceParams, GhostRaceRun, MenuAction, MenuContext, RaceRequest};
+use crate::bitmap::context::{Art, GhostRaceParams, GhostRaceRun, MenuAction, MenuContext, RaceRequest};
 use crate::bitmap::menus::{modal_box, Nav};
-use crate::bitmap::nav::{Dir, Rect};
+use crate::bitmap::nav::{Dir, NavPress, Rect};
 use crate::bitmap::stage::{frame, Bar, BarAction, FrameSpec};
 use crate::bitmap::ui::{Align, ButtonStyle, FontKind, Key, Skin, Ui, PRESS_SOUND};
+use omc_rules::catalog::Catalog;
 use omc_rules::mudroom::*;
 use omc_rules::settings::WeatherChoice;
 
@@ -49,16 +50,25 @@ const SHARE_RECT: Rect = [508.0, 342.0, 115.0, 40.0];
 const EVENT_ACTION_RECT: Rect = [520.0, 68.0, 112.0, 26.0];
 /// Under the toggle on the presenter's own cancelled poster: remove it from this client's wall.
 const EVENT_DISCARD_RECT: Rect = [520.0, 100.0, 112.0, 26.0];
-/// The photo chooser's side panel centred between the big poster's visible right edge (493) and the menu art's
-/// right edge (640), above the lower-right Continue key.
-const PICKER_X: f32 = 501.5;
-const PICKER_TOP: f32 = 80.0;
-const PICKER_W: f32 = 130.0;
-const PICKER_GRID_X: f32 = PICKER_X + 4.0;
-const PICKER_GRID_W: f32 = 122.0;
-const PICKER_GRID_Y: f32 = 108.0;
-const PICKER_COLS: usize = 2;
-const PICKER_GAP: f32 = 4.0;
+/// The photo chooser's big panel across the top of the screen, layered over the poster's small hero photo, above
+/// the lower-right Continue key. It shows one large photo at the aspect ratio of the poster slot it fills, with
+/// the previous/next arrows to its left and right.
+const PICKER_TOP: f32 = 10.0;
+const PICKER_PAD: f32 = 6.0;
+const PICKER_HEADER_H: f32 = 16.0;
+const PICKER_MAX_W: f32 = 484.0;
+const PICKER_MAX_H: f32 = 256.0;
+const PICKER_BTN_W: f32 = 64.0;
+const PICKER_ZOOM_H: f32 = 32.0;
+/// The previous/next rectangle buttons are compact (not stretched full-height art).
+const PICKER_ARROW_H: f32 = 48.0;
+const PICKER_BTN_GAP: f32 = 8.0;
+const PICKER_COLUMN_GAP: f32 = 6.0;
+/// Gap between the big magnified view and the source photo still visible on the poster below it.
+const PICKER_SOURCE_GAP: f32 = 20.0;
+const PICKER_YELLOW: [u8; 4] = [242, 183, 5, 255];
+const PICKER_BLACK: [u8; 4] = [10, 9, 8, 255];
+const PICKER_TRAPEZOID: [u8; 4] = [22, 20, 18, 238];
 /// Effective zoom (relative to covering the frame with the whole image) is clamped to this range: below 1 would
 /// show dark matting, so zooming out stops at the whole render area filling the frame.
 const PHOTO_EFFECTIVE_MAX: f32 = 8.0;
@@ -86,13 +96,15 @@ pub struct Mudroom {
     confirm: Option<EventAction>,
     /// Photo-chooser zoom (1.0 = the old 4:3 default; saved on the draft/event photo as it changes).
     photo_zoom: f32,
+    /// The chooser's current candidate index (one photo is shown at a time).
+    photo_index: usize,
     /// The chooser was open on the previous frame (loads the saved photo zoom when it opens).
     picker_active: bool,
 }
 
 impl Default for Mudroom {
     fn default() -> Mudroom {
-        Mudroom { view: View::Wall, wall_scroll: 0.0, toast: None, share_tag: None, confirm: None, photo_zoom: 1.0, picker_active: false }
+        Mudroom { view: View::Wall, wall_scroll: 0.0, toast: None, share_tag: None, confirm: None, photo_zoom: 1.0, photo_index: 0, picker_active: false }
     }
 }
 
@@ -159,6 +171,14 @@ impl Mudroom {
                     mud.draft.photo_image = std::env::var("OMC_MUDROOM_PHOTO").ok();
                     mud.draft.ghost_replay = Some("MTM2REPLAY 1 photo test".into());
                     mud.draft.ghost_truck = Some("BIGFOOT.TRK".into());
+                    if std::env::var_os("OMC_MUDROOM_PICKER").is_some() {
+                        if let Some(image) = mud.draft.photo_image.clone() {
+                            mud.photo_choices = (0..12)
+                                .map(|i| MudroomPhotoChoice { camera: i % 3, time_ms: 1_000 + i as u32 * 500, image: image.clone() })
+                                .collect();
+                            mud.photo_editing = true;
+                        }
+                    }
                 }
                 mud.finish_draft_run(99_900, 0);
                 if let Some(id) = mud.post_draft(&name, now_unix_ms()) {
@@ -171,8 +191,13 @@ impl Mudroom {
     }
 
     fn set_view(&mut self, ctx: &mut MenuContext, view: View) {
+        if ctx.data.mudroom.photo_editing {
+            // Leaving an open chooser (Escape/Back) still persists the photo chosen in memory.
+            ctx.data.dirty.mudroom = true;
+        }
         ctx.data.mudroom.photo_editing = false;
         self.photo_zoom = 1.0;
+        self.photo_index = 0;
         self.picker_active = false;
         // Leaving the editor with a recorded time saves the event (and any edits) before switching away.
         if self.view == View::Make && ctx.data.mudroom.draft.has_time() {
@@ -430,16 +455,16 @@ fn draw_landscape(ui: &mut Ui, r: Rect, condition: &str, seed: usize) {
     }
 }
 
-fn draw_photo(ui: &mut Ui, ctx: &mut MenuContext, r: Rect, shot: &MudroomShot, rules: &MudroomRules, smooth: bool, zoom: f32) {
+fn draw_photo(ui: &mut Ui, art: &mut dyn Art, catalog: &Catalog, r: Rect, shot: &MudroomShot, rules: &MudroomRules, smooth: bool, zoom: f32) {
     let old_clip = ui.clip_push(r);
     let stem = {
         let file = rules.resolved_track_file();
-        ctx.catalog
+        catalog
             .track(&file)
             .and_then(|t| omc_rules::menu_data::track_preview_bmp(Some(t)).map(String::from))
             .unwrap_or_else(|| rules.resolved_track_stem())
     };
-    let img = ctx.art.track_picture(&stem);
+    let img = art.track_picture(&stem);
     let mut real = false;
     if let Some(img) = img {
         real = true;
@@ -467,9 +492,9 @@ fn draw_photo(ui: &mut Ui, ctx: &mut MenuContext, r: Rect, shot: &MudroomShot, r
     ui.clip_pop(old_clip);
 }
 
-fn draw_badge_tag(ui: &mut Ui, ctx: &mut MenuContext, r: Rect, full: bool) {
+fn draw_badge_tag(ui: &mut Ui, art: &mut dyn Art, r: Rect, full: bool) {
     let name = if full { "EFULLBTN" } else { "EOPENBTN" };
-    if let Some(img) = ctx.art.ui_image(name) {
+    if let Some(img) = art.ui_image(name) {
         ui.image(&img, [0.0, 0.0, img.width as f32, img.height as f32], r, true);
     } else {
         let bg = if full { [176, 34, 34, 255] } else { [242, 205, 32, 255] };
@@ -479,8 +504,8 @@ fn draw_badge_tag(ui: &mut Ui, ctx: &mut MenuContext, r: Rect, full: bool) {
     }
 }
 
-fn draw_ghost_badge(ui: &mut Ui, ctx: &mut MenuContext, r: Rect) {
-    if let Some(img) = ctx.art.ui_image("GHSTBTN") {
+fn draw_ghost_badge(ui: &mut Ui, art: &mut dyn Art, r: Rect) {
+    if let Some(img) = art.ui_image("GHSTBTN") {
         ui.image(&img, [0.0, 0.0, img.width as f32, img.height as f32], r, true);
     } else {
         ui.fill(r, [246, 214, 36, 255]);
@@ -562,16 +587,44 @@ fn draw_image_zoom(ui: &mut Ui, img: &crate::bitmap::draw::Image, r: Rect, smoot
     ui.clip_pop(old);
 }
 
-/// The photo chooser's tile size and panel height for `n` choices (two columns, all fitting above Continue).
-fn picker_metrics(n: usize) -> (f32, f32, f32) {
-    let rows = ((n + PICKER_COLS - 1) / PICKER_COLS).max(1);
-    let avail_h = (402.0 - 8.0 - PICKER_GRID_Y).max(24.0);
-    let max_w = (PICKER_GRID_W - PICKER_GAP * (PICKER_COLS as f32 - 1.0)) / PICKER_COLS as f32;
-    let max_h = (avail_h - PICKER_GAP * (rows as f32 - 1.0)) / rows as f32;
-    let tw = max_w.min(max_h * 4.0 / 3.0);
-    let th = tw * 0.75;
-    let grid_h = rows as f32 * th + (rows as f32 - 1.0) * PICKER_GAP;
-    (tw, th, PICKER_GRID_Y + grid_h + 8.0 - PICKER_TOP)
+/// Where the one-at-a-time photo chooser and its controls sit for a poster slot of `slot_aspect` (width / height).
+struct PickerLayout {
+    panel: Rect,
+    header: Rect,
+    /// The yellow rectangle around just the big photo.
+    frame: Rect,
+    preview: Rect,
+    /// The compact rectangular left/right arrow buttons flanking the photo, with the zoom buttons beneath them.
+    prev: Rect,
+    next: Rect,
+    zoom_out: Rect,
+    zoom_in: Rect,
+}
+
+fn picker_layout(slot_aspect: f32) -> PickerLayout {
+    let aspect = if slot_aspect.is_finite() { slot_aspect.clamp(0.3, 4.0) } else { 4.0 / 3.0 };
+    let preview_w = PICKER_MAX_W.min(PICKER_MAX_H * aspect).max(24.0);
+    let preview_h = (preview_w / aspect).max(24.0);
+    let side_w = PICKER_BTN_W + PICKER_COLUMN_GAP;
+    let content_w = preview_w + side_w * 2.0;
+    let panel_w = content_w + PICKER_PAD * 2.0;
+    let panel_x = ((640.0 - panel_w) / 2.0).max(0.0);
+    let header_y = PICKER_TOP + PICKER_PAD;
+    let header = [panel_x + PICKER_PAD, header_y, content_w, PICKER_HEADER_H];
+    let body_top = header_y + PICKER_HEADER_H + 4.0;
+    let left_x = panel_x + PICKER_PAD;
+    let preview_x = left_x + side_w;
+    let right_x = preview_x + preview_w + PICKER_COLUMN_GAP;
+    let preview = [preview_x, body_top, preview_w, preview_h];
+    let frame = [preview_x - 2.0, body_top - 2.0, preview_w + 4.0, preview_h + 4.0];
+    let zoom_y = body_top + preview_h - PICKER_ZOOM_H;
+    let arrow_y = body_top + ((preview_h - PICKER_ZOOM_H - PICKER_BTN_GAP - PICKER_ARROW_H).max(0.0) / 2.0).round();
+    let prev = [left_x, arrow_y, PICKER_BTN_W, PICKER_ARROW_H];
+    let next = [right_x, arrow_y, PICKER_BTN_W, PICKER_ARROW_H];
+    let zoom_out = [left_x, zoom_y, PICKER_BTN_W, PICKER_ZOOM_H];
+    let zoom_in = [right_x, zoom_y, PICKER_BTN_W, PICKER_ZOOM_H];
+    let panel = [panel_x, PICKER_TOP, panel_w, preview_h + PICKER_PAD * 2.0 + PICKER_HEADER_H + 4.0];
+    PickerLayout { panel, header, frame, preview, prev, next, zoom_out, zoom_in }
 }
 
 /// The big poster's hero photo rectangle on the stage (where wheel scrolling zooms the chosen photo).
@@ -581,62 +634,210 @@ fn big_hero_rect() -> Rect {
     [lx(12.0), ly(22.0), 203.0 * BIG_SCALE, 102.0 * BIG_SCALE]
 }
 
+/// The poster rectangle a player's photo fills in the current view: the hero photo for the draft/host, or the
+/// player's own lineup picture cell for a non-presenter racer (with the aspect ratio of the event's slot layout).
+fn slot_photo_rect(view: &View, mud: &MudroomData) -> Option<Rect> {
+    match view {
+        View::Make => Some(big_hero_rect()),
+        View::Detail(id) | View::Posted(id) => {
+            let ev = mud.event(id)?;
+            let pid = mud.player_id.as_str();
+            if ev.host_id == pid {
+                return Some(big_hero_rect());
+            }
+            let i = ev.racers.iter().position(|r| r.id == pid)?;
+            if i == 0 {
+                return Some(big_hero_rect());
+            }
+            let cell = *lineup_cells(ev.rules.slots.clamp(2, 8)).get(i - 1)?;
+            let pic = lineup_picture(cell);
+            Some([BIG_X + pic[0] * BIG_SCALE, BIG_Y + pic[1] * BIG_SCALE, pic[2] * BIG_SCALE, pic[3] * BIG_SCALE])
+        }
+        View::Wall => None,
+    }
+}
+
+/// How far the big poster slides down while the photo chooser is open, so the source photo on the poster stays
+/// visible beneath the magnified view with room for the yellow connector lines.
+fn picker_poster_shift(view: &View, mud: &MudroomData) -> f32 {
+    if !mud.photo_editing || mud.photo_choices.is_empty() {
+        return 0.0;
+    }
+    let Some(slot) = slot_photo_rect(view, mud) else { return 0.0 };
+    let lay = picker_layout(slot[2] / slot[3].max(1.0));
+    (lay.panel[1] + lay.panel[3] + PICKER_SOURCE_GAP - slot[1]).max(0.0)
+}
+
+/// Where the source photo sits on the poster while the chooser is open (the poster is shifted down for it).
+fn picker_source_rect(view: &View, mud: &MudroomData) -> Option<Rect> {
+    let mut r = slot_photo_rect(view, mud)?;
+    r[1] += picker_poster_shift(view, mud);
+    Some(r)
+}
+
+fn outline_rect(ui: &mut Ui, r: Rect, t: f32, color: [u8; 4]) {
+    let [x, y, w, h] = r;
+    ui.fill([x, y, w, t], color);
+    ui.fill([x, y + h - t, w, t], color);
+    ui.fill([x, y, t, h], color);
+    ui.fill([x + w - t, y, t, h], color);
+}
+
+fn draw_yellow_line(ui: &mut Ui, a: [f32; 2], b: [f32; 2], thickness: f32, color: [u8; 4]) {
+    let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
+    let len = (dx * dx + dy * dy).sqrt();
+    if len < 0.01 {
+        return;
+    }
+    let cx = (a[0] + b[0]) / 2.0;
+    let cy = (a[1] + b[1]) / 2.0;
+    ui.fill_rotated([cx - len / 2.0, cy - thickness / 2.0, len, thickness], color, dy.atan2(dx));
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum TrapezoidStyle {
+    Dark,
+    Yellow,
+    Stripes,
+}
+
+fn picker_trapezoid_style() -> TrapezoidStyle {
+    match std::env::var("OMC_MUDROOM_TRAPEZOID").ok().as_deref() {
+        Some("yellow") => TrapezoidStyle::Yellow,
+        Some("stripes") => TrapezoidStyle::Stripes,
+        _ => TrapezoidStyle::Dark,
+    }
+}
+
+/// A trapezoid between the outer box's bottom edge and the source photo's top edge, with the connector lines
+/// running along its slanted sides.
+fn line_x_at_y(a: [f32; 2], b: [f32; 2], y: f32) -> f32 {
+    let dy = b[1] - a[1];
+    if dy.abs() < 0.001 {
+        a[0]
+    } else {
+        a[0] + (b[0] - a[0]) * ((y - a[1]) / dy)
+    }
+}
+
+fn draw_trapezoid(ui: &mut Ui, top_l: [f32; 2], top_r: [f32; 2], bot_r: [f32; 2], bot_l: [f32; 2], style: TrapezoidStyle) {
+    let (y0, y1) = (top_l[1], bot_l[1]);
+    if (y1 - y0).abs() < 0.01 {
+        return;
+    }
+    let y_min = y0.min(y1);
+    let y_max = y0.max(y1);
+    let row = y_min.floor() as i32;
+    let end = y_max.ceil() as i32;
+    for rowi in row..end {
+        let y = (rowi as f32).max(y_min);
+        let row_h = ((rowi + 1) as f32).min(y_max) - y;
+        if row_h <= 0.0 {
+            continue;
+        }
+        let f = ((y + row_h / 2.0 - y0) / (y1 - y0)).clamp(0.0, 1.0);
+        let xl = top_l[0] + (bot_l[0] - top_l[0]) * f;
+        let xr = top_r[0] + (bot_r[0] - top_r[0]) * f;
+        if xr <= xl {
+            continue;
+        }
+        let color = match style {
+            TrapezoidStyle::Dark => PICKER_TRAPEZOID,
+            TrapezoidStyle::Yellow => PICKER_YELLOW,
+            TrapezoidStyle::Stripes => {
+                if ((rowi - row) / 4) % 2 == 0 {
+                    PICKER_YELLOW
+                } else {
+                    PICKER_BLACK
+                }
+            }
+        };
+        ui.fill([xl, y, xr - xl, row_h], color);
+    }
+}
+
+/// The photo currently stored for the player in the current view (draft photo, racer lineup shot, or host hero).
+fn picker_photo<'a>(view: &View, mud: &'a MudroomData) -> Option<&'a str> {
+    match view {
+        View::Make => mud.draft.photo_image.as_deref(),
+        View::Detail(id) | View::Posted(id) => {
+            let ev = mud.event(id)?;
+            let pid = mud.player_id.as_str();
+            ev.racers
+                .iter()
+                .find(|r| r.id == pid)
+                .and_then(|r| r.shot_image.as_deref())
+                .or_else(|| if ev.host_id == pid { ev.photo_image.as_deref() } else { None })
+        }
+        View::Wall => None,
+    }
+}
+
+fn draw_picker_tooltip(ui: &mut Ui, anchor: Rect, text: &str) {
+    let font = FontKind::ArialPx(8, true);
+    let w = ui.text_width(font, text) + 12.0;
+    let h = ui.line_height(font) + 6.0;
+    let x = (anchor[0] + anchor[2] / 2.0 - w / 2.0).clamp(2.0, 638.0 - w);
+    let y = (anchor[1] - h - 3.0).max(2.0);
+    ui.round_box([x, y, w, h], 3.0, 1.0, [16, 14, 12, 245], [10, 9, 8, 250], PICKER_YELLOW, None);
+    text_center(ui, font, x + w / 2.0, (y + (h - ui.line_height(font)) / 2.0).round(), text, [255, 246, 222, 255]);
+}
+
 /// The draft/event title as typed: upper-case and at most 24 characters (the server and poster rule).
 fn draft_title(raw: &str) -> String {
     raw.to_uppercase().chars().take(24).collect()
 }
 
-#[derive(Clone)]
-struct SheetRacer {
-    id: String,
-    name: String,
+struct SheetRacer<'a> {
+    id: &'a str,
+    name: &'a str,
     best_ms: u32,
     /// Attempts spent (the poster marks the fastest "Fastest" once every truck has used all attempts).
     attempts: u32,
-    shot: Option<MudroomShot>,
+    shot: Option<&'a MudroomShot>,
     /// The photo captured from that racer's replay (a PNG data URL).
-    shot_image: Option<String>,
+    shot_image: Option<&'a str>,
 }
 
-struct Sheet {
-    title: String,
-    host_name: String,
-    rules: MudroomRules,
-    photo: MudroomShot,
+struct Sheet<'a> {
+    title: &'a str,
+    host_name: &'a str,
+    rules: &'a MudroomRules,
+    photo: &'a MudroomShot,
     has_photo: bool,
     time_ms: Option<u32>,
     /// The presenter's replay photo (data URL), shown instead of the drawn track picture when present.
-    photo_image: Option<String>,
+    photo_image: Option<&'a str>,
     /// The host cancelled the event: draw the CANCELLED stamp over the poster.
     cancelled: bool,
     /// Local-only event (not uploaded to the Mudroom server yet) vs a server-shared event.
     local: bool,
     /// Everyone in event order (host first).
-    racers: Vec<SheetRacer>,
+    racers: Vec<SheetRacer<'a>>,
 }
 
-impl Sheet {
-    fn from_event(e: &MudroomEvent) -> Sheet {
+impl<'a> Sheet<'a> {
+    fn from_event(e: &'a MudroomEvent) -> Sheet<'a> {
         Sheet {
-            title: e.title.clone(),
-            host_name: e.host_name.clone(),
-            rules: e.rules.clone(),
-            photo: e.photo.clone(),
+            title: &e.title,
+            host_name: &e.host_name,
+            rules: &e.rules,
+            photo: &e.photo,
             has_photo: true,
             time_ms: Some(e.best_ms()),
-            photo_image: e.photo_image.clone(),
+            photo_image: e.photo_image.as_deref(),
             cancelled: e.cancelled,
             local: e.local,
             racers: e
                 .racers
                 .iter()
                 .map(|r| SheetRacer {
-                    id: r.id.clone(),
-                    name: r.name.clone(),
+                    id: &r.id,
+                    name: &r.name,
                     best_ms: r.best_ms,
                     attempts: r.attempts,
-                    shot: r.shot.clone(),
-                    shot_image: r.shot_image.clone(),
+                    shot: r.shot.as_ref(),
+                    shot_image: r.shot_image.as_deref(),
                 })
                 .collect(),
         }
@@ -680,8 +881,9 @@ fn draw_share_status_tag(ui: &mut Ui, button: Rect, text: &str, copied: bool) {
 }
 
 /// Draws a flyer sheet at `(ox, oy)` scaled by `scale`; `compact` omits lineup times/wheels for the wall summary.
+#[allow(clippy::too_many_arguments)]
 fn draw_sheet(
-    ui: &mut Ui, ctx: &mut MenuContext, s: &Sheet, ox: f32, oy: f32, scale: f32, compact: bool, placeholder_title: bool,
+    ui: &mut Ui, art: &mut dyn Art, catalog: &Catalog, s: &Sheet, ox: f32, oy: f32, scale: f32, compact: bool, placeholder_title: bool,
     zoom_racer: Option<&str>,
 ) -> Rect {
     let rect = [ox, oy, SHEET_W * scale, SHEET_H * scale];
@@ -689,7 +891,7 @@ fn draw_sheet(
     let ly = |v: f32| oy + v * scale;
     let fp = |px: f32| (px * scale).round().clamp(6.0, 48.0) as u8;
     // Paper and tape (PSTRBTN), or a code-drawn sheet.
-    if let Some(img) = ctx.art.ui_image("PSTRBTN") {
+    if let Some(img) = art.ui_image("PSTRBTN") {
         ui.image(&img, [0.0, 0.0, img.width as f32, img.height as f32], rect, true);
     } else {
         ui.fill([lx(2.0), ly(4.0), 224.0 * scale, 304.0 * scale], [0, 0, 0, 90]);
@@ -704,14 +906,14 @@ fn draw_sheet(
     // own lineup tile instead of the presenter's top photo.
     let hero_zoom = if zoom_racer.is_none() { s.photo.zoom } else { 1.0 };
     if s.has_photo {
-        let replay_photo = s.photo_image.as_deref().and_then(|data| ctx.art.decode_photo(data));
+        let replay_photo = s.photo_image.and_then(|data| art.decode_photo(data));
         if let Some(img) = replay_photo.as_ref() {
             draw_image_zoom(ui, img, hero, scale > 1.1, hero_zoom, s.photo.cam);
         } else {
-            draw_photo(ui, ctx, hero, &s.photo, &s.rules, scale > 1.1, hero_zoom);
+            draw_photo(ui, art, catalog, hero, s.photo, s.rules, scale > 1.1, hero_zoom);
         }
-        draw_ghost_badge(ui, ctx, [lx(12.0), ly(22.0), 50.0 * scale, 45.0 * scale]);
-        draw_badge_tag(ui, ctx, [lx(139.0), ly(21.0), 76.0 * scale, 22.0 * scale], s.full());
+        draw_ghost_badge(ui, art, [lx(12.0), ly(22.0), 50.0 * scale, 45.0 * scale]);
+        draw_badge_tag(ui, art, [lx(139.0), ly(21.0), 76.0 * scale, 22.0 * scale], s.full());
     } else {
         ui.fill(hero, [236, 226, 204, 255]);
         let dashed = [170, 150, 120, 255];
@@ -794,10 +996,10 @@ fn draw_sheet(
         let tall = cell[3] >= 80.0;
         let racer = s.racers.get(1 + i);
         if let Some(r) = racer {
-            let tile_zoom = if zoom_racer.is_some_and(|id| id == r.id) { r.shot.as_ref().map_or(1.0, |s| s.zoom) } else { 1.0 };
-            match r.shot_image.as_deref().and_then(|data| ctx.art.decode_photo(data)) {
-                Some(img) => draw_image_zoom(ui, &img, image, scale > 1.1, tile_zoom, r.shot.as_ref().map_or(0, |s| s.cam)),
-                None => draw_helmet(ui, image, &r.name, r.shot.as_ref(), false),
+            let tile_zoom = if zoom_racer.is_some_and(|id| id == r.id) { r.shot.map_or(1.0, |s| s.zoom) } else { 1.0 };
+            match r.shot_image.and_then(|data| art.decode_photo(data)) {
+                Some(img) => draw_image_zoom(ui, &img, image, scale > 1.1, tile_zoom, r.shot.map_or(0, |s| s.cam)),
+                None => draw_helmet(ui, image, r.name, r.shot, false),
             }
             ui.fill(footer, [246, 237, 216, 255]);
             ui.fill([footer[0], footer[1], footer[2], (1.0 * scale).max(1.0)], [188, 168, 136, 255]);
@@ -880,6 +1082,23 @@ fn silver_button(ui: &mut Ui, ctx: &mut MenuContext, key: &str, rect: Rect, labe
     }
 }
 
+/// A compact code-drawn rectangle key for the picker's previous/next arrows and zoom buttons: crisp at any
+/// resolution and never a stretched bitmap key.
+fn picker_rect_button(ui: &mut Ui, key: &str, rect: Rect, symbol: &str, px: u8, enabled: bool) -> bool {
+    let hit = ui.hit_button(key, rect, enabled);
+    let hot = enabled && ui.hovered_rect(rect);
+    let (top, bottom, edge, fg) = if !enabled {
+        ([22, 20, 18, 236], [12, 11, 10, 242], [78, 72, 62, 255], [110, 104, 92, 255])
+    } else if hot {
+        ([48, 42, 32, 250], [24, 21, 16, 252], [255, 222, 96, 255], [255, 255, 255, 255])
+    } else {
+        ([27, 24, 20, 246], [14, 12, 10, 250], GOLD, [242, 236, 222, 255])
+    };
+    ui.round_box(rect, 3.0, 1.5, top, bottom, edge, Some([255, 255, 255, 24]));
+    ui.text_in(FontKind::ArialPx(px, true), rect, symbol, fg, Align::Centre);
+    hit
+}
+
 impl Mudroom {
     /// The wall: art backdrop, New Event plate, scrolling flyer row and the wall's scroll buttons.
     fn wall(&mut self, ui: &mut Ui, ctx: &mut MenuContext) -> Nav {
@@ -952,7 +1171,7 @@ impl Mudroom {
             self.wall_scroll = (self.wall_scroll + step).clamp(0.0, max_scroll);
         }
         ui.clip_to(Some(WALL_CLIP));
-        let events = mud.events.clone();
+        let events = &mud.events;
         // The New Event plate scrolls off to the left with the posters.
         let new_img = ctx.art.ui_image("NEWEVBTN");
         let new_rect: Rect = [7.0 - self.wall_scroll, 127.0, 114.0, 168.0];
@@ -986,7 +1205,7 @@ impl Mudroom {
             let hit = [clipped_x, WALL_TOP, clipped_w, WALL_SHEET_H];
             let hovered = ui.hovered_rect(hit);
             let sheet = Sheet::from_event(ev);
-            draw_sheet(ui, ctx, &sheet, x, WALL_TOP, WALL_SCALE, true, false, None);
+            draw_sheet(ui, &mut *ctx.art, ctx.catalog, &sheet, x, WALL_TOP, WALL_SCALE, true, false, None);
             if hovered {
                 ui.frame_rect([x + 1.0, WALL_TOP + 1.0, WALL_SHEET_W - 2.0, WALL_SHEET_H - 2.0], [255, 222, 96, 200]);
             }
@@ -1043,112 +1262,168 @@ impl Mudroom {
         }
     }
 
-    /// The big poster's pre-captured photo chooser: the race's full render-area screenshots sit in a gold-framed column beside
-    /// the poster (never over it), leaving the hero photo and whole flyer visible. The stored photo is one of the
-    /// choices and is selected by default; clicking any shot applies it immediately.
+    /// The big poster's pre-captured photo chooser: one enlarged screenshot at a time across the top of the screen,
+    /// shown at the aspect ratio of the poster slot it fills, with the poster's source photo still visible below it.
+    /// Black-cased yellow magnifier lines run photo to photo along a grey trapezoid, with both photos boxed in
+    /// yellow; two compact rectangle arrows flank the big photo, and the stored photo is selected by default.
     fn photo_picker(&mut self, ui: &mut Ui, ctx: &mut MenuContext) {
-        let choices = ctx.data.mudroom.photo_choices.clone();
-        let pid = ctx.data.mudroom.player_id.clone();
-        let current = match &ctx.data.mudroom.open {
-            MudroomOpen::Make => ctx.data.mudroom.draft.photo_image.clone(),
-            MudroomOpen::Detail { id } | MudroomOpen::Posted { id } => ctx.data.mudroom.event(id).and_then(|ev| {
-                ev.racers
-                    .iter()
-                    .find(|r| r.id == pid)
-                    .and_then(|r| r.shot_image.clone())
-                    .or_else(|| if ev.host_id == pid { ev.photo_image.clone() } else { None })
-            }),
-            MudroomOpen::Wall => None,
-        };
-        let n = choices.len();
-        let cols = PICKER_COLS;
-        let gap = PICKER_GAP;
-        let (panel_x, panel_w) = (PICKER_X, PICKER_W);
-        let (px, pw) = (PICKER_GRID_X, PICKER_GRID_W);
-        // The side panel sits above the lower-right Continue key (top 410); keep its bottom at 402.
-        let panel_top = PICKER_TOP;
-        let grid_y = PICKER_GRID_Y;
-        let (tw, th, panel_h) = picker_metrics(n);
-        ui.round_box([panel_x, panel_top, panel_w, panel_h], 6.0, 1.0, [18, 16, 14, 242], [10, 9, 8, 248], GOLD, None);
-        let header = [px, panel_top + 5.0, pw, 18.0];
-        ui.round_box(header, 3.0, 0.0, GOLD, [232, 172, 5, 255], GOLD, None);
-        let hf = FontKind::ArialPx(10, true);
-        let hlh = ui.line_height(hf);
-        text_center(ui, hf, header[0] + header[2] / 2.0, (header[1] + (header[3] - hlh) / 2.0).round(), "PHOTO", INK);
-        if (self.photo_zoom - 1.0).abs() > 0.001 {
-            let z = format!("{:.1}×", self.photo_zoom);
-            let zf = FontKind::ArialPx(8, true);
-            let zw = ui.text_width(zf, &z);
-            ui.text_clipped(zf, header[0] + header[2] - zw - 3.0, header[1] + 6.0, &z, INK, Some(header));
-        }
-        // A tiny hint on the empty left column while the photo chooser is open.
-        let hint = "scroll to zoom";
-        let hint_f = FontKind::ArialPx(8, true);
-        let hw = ui.text_width(hint_f, hint) + 14.0;
-        let hr = [12.0, 132.0, hw, 18.0];
-        ui.round_box(hr, 4.0, 1.0, [18, 16, 14, 210], [10, 9, 8, 230], [242, 183, 5, 130], None);
-        text_center(ui, hint_f, hr[0] + hr[2] / 2.0, (hr[1] + (hr[3] - ui.line_height(hint_f)) / 2.0).round(), hint, [255, 246, 222, 255]);
-        let mut picked: Option<MudroomPhotoChoice> = None;
+        let n = ctx.data.mudroom.photo_choices.len();
         if n == 0 {
-            text_center(ui, FontKind::ArialPx(8, true), px + pw / 2.0, grid_y + 16.0, "NO PHOTO", [190, 186, 176, 255]);
+            return;
         }
-        for (i, c) in choices.iter().enumerate() {
-            let row = i / cols;
-            let col = i % cols;
-            let in_row = (n - row * cols).min(cols);
-            let row_w = in_row as f32 * tw + (in_row as f32 - 1.0) * gap;
-            let rx = px + (pw - row_w) / 2.0 + col as f32 * (tw + gap);
-            let ry = grid_y + row as f32 * (th + gap);
-            let rect = [rx, ry, tw, th];
-            if let Some(img) = ctx.art.decode_photo(&c.image) {
-                draw_image_zoom(ui, &img, rect, true, self.photo_zoom, c.camera);
+        if self.photo_index >= n {
+            self.photo_index = n - 1;
+        }
+        let idx = self.photo_index;
+        let slot = slot_photo_rect(&self.view, &ctx.data.mudroom).unwrap_or_else(big_hero_rect);
+        let source = picker_source_rect(&self.view, &ctx.data.mudroom).unwrap_or(slot);
+        let aspect = slot[2] / slot[3].max(1.0);
+        let lay = picker_layout(aspect);
+        let mut key_step = 0i32;
+        let mut zoom_step = 0i32;
+        for k in &ui.input.keys {
+            match k {
+                Key::Arrow(Dir::Left) | Key::Nav(NavPress::Move(Dir::Left)) => key_step -= 1,
+                Key::Arrow(Dir::Right) | Key::Nav(NavPress::Move(Dir::Right)) => key_step += 1,
+                Key::Arrow(Dir::Up) | Key::ZoomIn => zoom_step += 1,
+                Key::Arrow(Dir::Down) | Key::ZoomOut => zoom_step -= 1,
+                _ => {}
+            }
+        }
+        let src_box = [source[0] - 2.0, source[1] - 2.0, source[2] + 4.0, source[3] + 4.0];
+        let src_outer = [src_box[0] - 2.0, src_box[1] - 2.0, src_box[2] + 4.0, src_box[3] + 4.0];
+        let preview_left = [lay.preview[0], lay.preview[1] + lay.preview[3]];
+        let preview_right = [lay.preview[0] + lay.preview[2], lay.preview[1] + lay.preview[3]];
+        let source_left = [src_outer[0], src_outer[1]];
+        let source_right = [src_outer[0] + src_outer[2], src_outer[1]];
+        let panel_bottom_y = lay.panel[1] + lay.panel[3];
+        let trap_left = [line_x_at_y(preview_left, source_left, panel_bottom_y), panel_bottom_y];
+        let trap_right = [line_x_at_y(preview_right, source_right, panel_bottom_y), panel_bottom_y];
+        // Projection trapezoid between the chooser panel and the source photo on the poster.
+        draw_trapezoid(ui, trap_left, trap_right, source_right, source_left, picker_trapezoid_style());
+        let bare = std::env::var_os("OMC_MUDROOM_BARE").is_some();
+        if !bare {
+            ui.round_box(lay.panel, 6.0, 1.5, [18, 16, 14, 242], [10, 9, 8, 248], [96, 92, 84, 255], None);
+            ui.round_box(lay.header, 3.0, 0.0, [58, 56, 52, 255], [38, 37, 34, 255], [136, 132, 124, 255], None);
+            let hf = FontKind::ArialPx(10, true);
+            let hlh = ui.line_height(hf);
+            text_center(ui, hf, lay.header[0] + lay.header[2] / 2.0, (lay.header[1] + (lay.header[3] - hlh) / 2.0).round(), "PHOTO", [242, 236, 222, 255]);
+            let hint_f = FontKind::ArialPx(7, true);
+            ui.text_clipped(
+                hint_f,
+                lay.header[0] + 5.0,
+                (lay.header[1] + (lay.header[3] - ui.line_height(hint_f)) / 2.0).round(),
+                "scroll to zoom",
+                [184, 170, 142, 220],
+                Some(lay.header),
+            );
+            let mut info = format!("{} / {}", idx + 1, n);
+            if (self.photo_zoom - 1.0).abs() > 0.001 {
+                info.push_str(&format!("  {:.1}×", self.photo_zoom));
+            }
+            let zf = FontKind::ArialPx(8, true);
+            let zw = ui.text_width(zf, &info);
+            ui.text_clipped(
+                zf,
+                lay.header[0] + lay.header[2] - zw - 5.0,
+                (lay.header[1] + (lay.header[3] - ui.line_height(zf)) / 2.0).round(),
+                &info,
+                [232, 226, 212, 255],
+                Some(lay.header),
+            );
+        }
+        // The yellow rectangle wraps just the big photo, with the black casing behind.
+        let frame = lay.frame;
+        let frame_outer = [frame[0] - 2.0, frame[1] - 2.0, frame[2] + 4.0, frame[3] + 4.0];
+        outline_rect(ui, frame_outer, 4.0, PICKER_BLACK);
+        outline_rect(ui, frame, 2.0, PICKER_YELLOW);
+        // Yellow magnifier lines run from the big photo's bottom corners down to the source photo's top corners,
+        // with the black casing line behind each yellow line. The preview and controls draw over them.
+        for (a, b) in [(preview_left, source_left), (preview_right, source_right)] {
+            draw_yellow_line(ui, a, b, 5.0, PICKER_BLACK);
+            draw_yellow_line(ui, a, b, 2.5, PICKER_YELLOW);
+        }
+        {
+            let mud = &ctx.data.mudroom;
+            let choice = &mud.photo_choices[idx];
+            if let Some(img) = ctx.art.decode_photo(&choice.image) {
+                draw_image_zoom(ui, &img, lay.preview, true, self.photo_zoom, choice.camera);
             } else {
-                ui.fill(rect, [30, 30, 34, 255]);
-            }
-            let strip = [rx, ry + th - 11.0, tw, 11.0];
-            ui.fill(strip, [0, 0, 0, 176]);
-            let label = format!("{} {}", CAMS[c.camera.min(2) as usize], fmt_time(c.time_ms.max(1)));
-            let lf = FontKind::ArialPx(fit_font(ui, &label, tw - 4.0, 6, 4, true), true);
-            let lw = ui.text_width(lf, &label);
-            ui.text_clipped(lf, rx + (tw - lw) / 2.0, ry + th - 10.0, &label, [255, 255, 255, 255], Some(strip));
-            let selected = current.as_deref() == Some(c.image.as_str());
-            let edge = if selected { GOLD } else { [150, 132, 106, 255] };
-            tile_border(ui, rect, edge, if selected { 2.5 } else { 1.0 });
-            if ui.hit_button(&format!("mudroom.shot.{i}"), rect, true) {
-                picked = Some(c.clone());
+                ui.fill(lay.preview, [30, 30, 34, 255]);
             }
         }
-        if let Some(c) = picked {
-            ctx.data.mudroom.choose_photo(c.camera, c.image);
-            if matches!(ctx.data.mudroom.open, MudroomOpen::Make) {
-                let name = player_name(ctx);
-                ctx.data.mudroom.sync_saved_draft(&name, now_unix_ms());
+        tile_border(ui, lay.preview, PICKER_BLACK, 2.5);
+        let prev_hit = picker_rect_button(ui, "mudroom.photo.prev", lay.prev, "‹", 28, n > 1);
+        let next_hit = picker_rect_button(ui, "mudroom.photo.next", lay.next, "›", 28, n > 1);
+        let zoom_out_hot = ui.hovered_rect(lay.zoom_out);
+        let zoom_in_hot = ui.hovered_rect(lay.zoom_in);
+        let can_zoom_out = self.photo_zoom > PHOTO_ZOOM_MIN + 1e-3;
+        let can_zoom_in = self.photo_zoom < PHOTO_ZOOM_MAX - 1e-3;
+        let zoom_out_hit = picker_rect_button(ui, "mudroom.zoom_out", lay.zoom_out, "−", 20, can_zoom_out);
+        let zoom_in_hit = picker_rect_button(ui, "mudroom.zoom_in", lay.zoom_in, "+", 20, can_zoom_in);
+        // The source photo on the poster: black casing behind the yellow box.
+        outline_rect(ui, src_outer, 4.0, PICKER_BLACK);
+        outline_rect(ui, src_box, 2.0, PICKER_YELLOW);
+        if zoom_out_hot {
+            draw_picker_tooltip(ui, lay.zoom_out, "Zoom out  (- / Down)");
+        }
+        if zoom_in_hot {
+            draw_picker_tooltip(ui, lay.zoom_in, "Zoom in  (+ / = / Up)");
+        }
+        if zoom_out_hit {
+            zoom_step -= 1;
+        }
+        if zoom_in_hit {
+            zoom_step += 1;
+        }
+        if zoom_step != 0 {
+            let next = (self.photo_zoom * 1.25_f32.powi(zoom_step)).clamp(PHOTO_ZOOM_MIN, PHOTO_ZOOM_MAX);
+            if (next - self.photo_zoom).abs() > 1e-4 {
+                self.photo_zoom = next;
+                ctx.data.mudroom.set_photo_zoom(next);
             }
-            ctx.data.dirty.mudroom = true;
+        }
+        let mut next_index: Option<usize> = None;
+        if n > 1 {
+            if prev_hit {
+                next_index = Some((idx + n - 1) % n);
+            } else if next_hit {
+                next_index = Some((idx + 1) % n);
+            } else if key_step != 0 {
+                next_index = Some((idx + key_step.rem_euclid(n as i32) as usize) % n);
+            }
+        }
+        if let Some(next) = next_index {
+            if next != idx {
+                self.photo_index = next;
+                let (camera, image) = {
+                    let choice = &ctx.data.mudroom.photo_choices[next];
+                    (choice.camera, choice.image.clone())
+                };
+                ctx.data.mudroom.choose_photo(camera, image);
+                if matches!(ctx.data.mudroom.open, MudroomOpen::Make) {
+                    let name = player_name(ctx);
+                    ctx.data.mudroom.sync_saved_draft(&name, now_unix_ms());
+                }
+            }
         }
     }
 
     /// The poster photo that scrolling zooms: the presenter's hero photo (or the draft's photo), or for a
     /// non-presenter truck its own lineup tile on the poster.
     fn photo_wheel_rect(&self, ctx: &MenuContext) -> Option<Rect> {
-        match &self.view {
-            View::Make => Some(big_hero_rect()),
-            View::Detail(id) | View::Posted(id) => {
-                let ev = ctx.data.mudroom.event(id)?;
-                let pid = ctx.data.mudroom.player_id.as_str();
-                if ev.host_id == pid {
-                    return Some(big_hero_rect());
-                }
-                let i = ev.racers.iter().position(|r| r.id == pid)?;
-                if i == 0 {
-                    return Some(big_hero_rect());
-                }
-                let cell = *lineup_cells(ev.rules.slots.clamp(2, 8)).get(i - 1)?;
-                let pic = lineup_picture(cell);
-                Some([BIG_X + pic[0] * BIG_SCALE, BIG_Y + pic[1] * BIG_SCALE, pic[2] * BIG_SCALE, pic[3] * BIG_SCALE])
-            }
-            View::Wall => None,
-        }
+        slot_photo_rect(&self.view, &ctx.data.mudroom)
+    }
+
+    /// The index of the stored photo in the chooser's candidates (0 when it is not one of them).
+    fn stored_photo_index(&self, ctx: &MenuContext) -> usize {
+        let current = picker_photo(&self.view, &ctx.data.mudroom);
+        ctx.data
+            .mudroom
+            .photo_choices
+            .iter()
+            .position(|c| Some(c.image.as_str()) == current)
+            .unwrap_or(0)
     }
 
     /// The zoom saved with the photo being chosen (draft photo, the host's poster photo, or the non-presenter
@@ -1170,10 +1445,13 @@ impl Mudroom {
     }
 
     /// Scroll up on the right poster photo or in the photo chooser to zoom in, down to zoom out (0.5x to 4x).
-    /// The chosen zoom is saved immediately on the draft/event photo so Continue/Back/post keeps it.
-    fn zoom_photo_wheel(&mut self, ui: &Ui, ctx: &mut MenuContext, choices: usize, poster_photo: Option<Rect>) {
-        let (_, _, panel_h) = picker_metrics(choices);
-        let picker = [PICKER_X, PICKER_TOP, PICKER_W, panel_h];
+    /// The chosen zoom is saved on the draft/event photo immediately in memory, and persisted when the chooser closes.
+    fn zoom_photo_wheel(&mut self, ui: &Ui, ctx: &mut MenuContext, poster_photo: Option<Rect>) {
+        let aspect = poster_photo.map_or_else(|| {
+            let r = big_hero_rect();
+            r[2] / r[3].max(1.0)
+        }, |r| r[2] / r[3].max(1.0));
+        let picker = picker_layout(aspect).panel;
         let mut wheel = poster_photo.map_or(0.0, |r| ui.wheel_over(r));
         if wheel == 0.0 {
             wheel = ui.wheel_over(picker);
@@ -1184,7 +1462,6 @@ impl Mudroom {
             if (next - self.photo_zoom).abs() > 1e-4 {
                 self.photo_zoom = next;
                 ctx.data.mudroom.set_photo_zoom(next);
-                ctx.data.dirty.mudroom = true;
             }
         }
     }
@@ -1202,18 +1479,40 @@ impl Mudroom {
             self.set_view(ctx, View::Wall);
             return Nav::Stay;
         }
-        // The event is looked up at the start; actions modify data after drawing.
-        let Some(ev) = ctx.data.mudroom.event(id).cloned() else {
-            self.set_view(ctx, View::Wall);
-            return Nav::Stay;
-        };
         let name = player_name(ctx);
         let pid = ctx.data.mudroom.player_id.clone();
+        // Small summary only: the poster itself is drawn from borrowed event data (never cloned with its photos).
+        let info = {
+            let Some(ev) = ctx.data.mudroom.event(id) else {
+                self.set_view(ctx, View::Wall);
+                return Nav::Stay;
+            };
+            let me = ev.racer(&pid);
+            let joined = me.is_some();
+            let can_race = joined || !ev.full();
+            (
+                ev.id.clone(),
+                ev.slug.clone(),
+                ev.host_id.clone(),
+                ev.cancelled,
+                ev.local,
+                joined,
+                can_race,
+                ev.is_mine(&pid),
+                me.map_or(0, |r| r.attempts),
+                ev.rules.attempts,
+            )
+        };
+        let (ev_id, ev_slug, ev_host, cancelled, local, joined, can_race, is_mine, attempts, limit) = info;
         // Opening an event's page counts as viewing it, so the private server keeps returning it to this client.
-        ctx.data.mudroom.remember_event(&ev.id, &ev.slug);
-        let sheet = Sheet::from_event(&ev);
-        let zoom_racer = (ev.host_id != pid).then_some(pid.as_str());
-        draw_sheet(ui, ctx, &sheet, BIG_X, BIG_Y, BIG_SCALE, false, false, zoom_racer);
+        ctx.data.mudroom.remember_event(&ev_id, &ev_slug);
+        let poster_dy = picker_poster_shift(&self.view, &ctx.data.mudroom);
+        {
+            let ev = ctx.data.mudroom.event(&ev_id).expect("the event was just found");
+            let sheet = Sheet::from_event(ev);
+            let zoom_racer = (ev.host_id != pid).then_some(pid.as_str());
+            draw_sheet(ui, &mut *ctx.art, ctx.catalog, &sheet, BIG_X, BIG_Y + poster_dy, BIG_SCALE, false, false, zoom_racer);
+        }
         if ctx.data.mudroom.photo_editing && !ctx.data.mudroom.photo_choices.is_empty() {
             self.photo_picker(ui, ctx);
             self.continue_button(ui, ctx);
@@ -1221,31 +1520,26 @@ impl Mudroom {
         }
         // Back under the boots; Share above GO, with attempts-left above GO whenever this racer can take the event.
         let mut toast_msg = None;
-        let me = ev.racer(&pid);
-        let joined = me.is_some();
-        let can_race = joined || !ev.full();
-        if ev.cancelled {
+        if cancelled {
             // Cancelled by its host: the poster stays on the wall marked CANCELLED, but no one can race it.
             let _ = action_button(ui, ctx, "mudroom.race", GO_RECT, "CANCELLED", false, "GOOFF");
         } else if can_race {
-            let attempts = me.map_or(0, |r| r.attempts);
-            let limit = ev.rules.attempts;
             let left = limit < 0 || (attempts as i32) < limit;
             let label = if left { "GO" } else { "OUT OF ATTEMPTS" };
             if action_button(ui, ctx, "mudroom.race", GO_RECT, label, left, "GOOFF") {
-                match self.start_race(ctx, &ev, "event", &name) {
+                match self.start_race(ctx, &ev_id, "event", &name) {
                     Ok(()) => {}
                     Err(m) => toast_msg = Some(m),
                 }
             }
             draw_attempts_left(ui, &attempts_left_text(limit, attempts));
-        } else if !ev.is_mine(&pid) {
+        } else if !joined && !is_mine {
             // A full event keeps the standard GO key in its disabled state; EVENT FULL sits under it.
             let _ = action_button(ui, ctx, "mudroom.race", GO_RECT, "GO", false, "GOOFF");
             text_center(ui, FontKind::ArialPx(8, true), GO_RECT[0] + GO_RECT[2] / 2.0, GO_RECT[1] + GO_RECT[3] + 3.0, "EVENT FULL", [244, 112, 78, 255]);
         }
-        self.share_button(ui, ctx, "mudroom.share", SHARE_RECT, Some(&ev.id), Some(&ev.slug), ev.local);
-        self.event_action_controls(ui, ctx, &ev, &pid);
+        self.share_button(ui, ctx, "mudroom.share", SHARE_RECT, Some(&ev_id), Some(&ev_slug), local);
+        self.event_action_controls(ui, ctx, &ev_id, &ev_host, cancelled, local, &pid);
         if let Some(m) = toast_msg {
             self.toast(m, ctx.now_ms);
         }
@@ -1256,27 +1550,29 @@ impl Mudroom {
     /// The event page's upper-right rectangular controls: a Cancel Event / Uncancel Event toggle for the
     /// presenter's own poster (immediate, no confirmation), or Discard Poster for any other poster. A cancelled own
     /// poster also offers Discard Poster below the toggle so it can be removed from this client's wall.
-    fn event_action_controls(&mut self, ui: &mut Ui, ctx: &mut MenuContext, ev: &MudroomEvent, pid: &str) {
-        if ev.host_id == pid {
-            let label = if ev.cancelled { "Uncancel Event" } else { "Cancel Event" };
+    fn event_action_controls(
+        &mut self, ui: &mut Ui, ctx: &mut MenuContext, id: &str, host_id: &str, cancelled: bool, local: bool, pid: &str,
+    ) {
+        if host_id == pid {
+            let label = if cancelled { "Uncancel Event" } else { "Cancel Event" };
             if ui.button_sound("mudroom.cancel", EVENT_ACTION_RECT, label, ButtonStyle::Normal, true, "STARTOFF") {
-                let target = !ev.cancelled;
-                if ev.local {
-                    ctx.data.mudroom.set_event_cancelled(&ev.id, target);
+                let target = !cancelled;
+                if local {
+                    ctx.data.mudroom.set_event_cancelled(id, target);
                     ctx.data.dirty.mudroom = true;
                     self.toast(if target { "Event cancelled." } else { "Event uncancelled." }, ctx.now_ms);
                 } else {
-                    ctx.data.mudroom.request_cancel = Some(MudroomCancelRequest { event_id: ev.id.clone(), cancelled: target });
+                    ctx.data.mudroom.request_cancel = Some(MudroomCancelRequest { event_id: id.to_string(), cancelled: target });
                     self.toast(if target { "Cancelling event…" } else { "Restoring event…" }, ctx.now_ms);
                 }
             }
-            if ev.cancelled
+            if cancelled
                 && ui.button_sound("mudroom.discard", EVENT_DISCARD_RECT, "Discard Poster", ButtonStyle::Normal, true, "STARTOFF")
             {
-                self.confirm = Some(EventAction { id: ev.id.clone() });
+                self.confirm = Some(EventAction { id: id.to_string() });
             }
         } else if ui.button_sound("mudroom.discard", EVENT_ACTION_RECT, "Discard Poster", ButtonStyle::Normal, true, "STARTOFF") {
-            self.confirm = Some(EventAction { id: ev.id.clone() });
+            self.confirm = Some(EventAction { id: id.to_string() });
         }
     }
 
@@ -1289,8 +1585,15 @@ impl Mudroom {
     }
 
     /// Starts a Mudroom race on an event, or the draft's `GO`.
-    fn start_race(&mut self, ctx: &mut MenuContext, ev: &MudroomEvent, kind: &str, name: &str) -> Result<(), String> {
-        let rules = ev.rules.clone();
+    fn start_race(&mut self, ctx: &mut MenuContext, event_id: &str, kind: &str, name: &str) -> Result<(), String> {
+        let pid = ctx.data.mudroom.player_id.clone();
+        let (rules, joined_index, conditions) = {
+            let Some(ev) = ctx.data.mudroom.event(event_id) else {
+                return Err("That event is no longer on the wall.".into());
+            };
+            let joined = ev.racers.iter().position(|r| r.id == pid).unwrap_or(ev.racers.len());
+            (ev.rules.clone(), joined, ev.conditions.clone())
+        };
         let track_file = mudroom_track_for(ctx, &rules);
         let Some(track) = ctx.catalog.track(&track_file).cloned() else {
             return Err(format!("{} is not in this install: add the track to race this event.", rules.track));
@@ -1348,8 +1651,8 @@ impl Mudroom {
         let req = if req.mode == "freeroam" { RaceRequest { mode: "circuit".into(), ..req } } else { req };
         let _ = name;
         let mud = &mut ctx.data.mudroom;
-        mud.pending_race = Some(MudroomPendingRace { kind: kind.into(), event_id: ev.id.clone() });
-        mud.open = MudroomOpen::Detail { id: ev.id.clone() };
+        mud.pending_race = Some(MudroomPendingRace { kind: kind.into(), event_id: event_id.to_string() });
+        mud.open = MudroomOpen::Detail { id: event_id.to_string() };
         ctx.data.dirty.mudroom = true;
         ctx.actions.push(MenuAction::StartRace(req));
         Ok(())
@@ -1445,54 +1748,52 @@ impl Mudroom {
         // While the EVENT NAME box is still focused, the flyer follows the text being typed, not only the value
         // committed when the field loses focus.
         let typed_title = ui.editing_text("mudroom.title").map(draft_title);
-        // Snapshot the draft for drawing the preview; edit the real draft through controls.
-        let draft = ctx.data.mudroom.draft.clone();
-        let editing_racers: Vec<SheetRacer> = draft
-            .edit_id
-            .as_deref()
-            .and_then(|id| ctx.data.mudroom.event(id))
-            .map(|e| {
-                e.racers
-                    .iter()
-                    .skip(1)
-                    .map(|r| SheetRacer {
-                        id: r.id.clone(),
-                        name: r.name.clone(),
-                        best_ms: r.best_ms,
-                        attempts: r.attempts,
-                        shot: r.shot.clone(),
-                        shot_image: r.shot_image.clone(),
-                    })
-                    .collect()
-            })
-            .unwrap_or_default();
-        let mut racers = Vec::new();
-        racers.push(SheetRacer {
-            id: ctx.data.mudroom.player_id.clone(),
-            name: name.clone(),
-            best_ms: draft.time_ms.unwrap_or(0),
-            attempts: draft.runs,
-            shot: Some(draft.shot()),
-            shot_image: draft.photo_image.clone(),
-        });
-        racers.extend(editing_racers);
-        // The flyer's time to beat is the fastest finished time across everyone in the lineup (just the draft's own
-        // run until other racers exist, and an edit preview matches the posted event's overall best).
-        let preview_best = racers.iter().filter(|r| r.best_ms > 0).map(|r| r.best_ms).min().or(draft.time_ms);
-        let preview_local = draft.edit_id.as_deref().and_then(|id| ctx.data.mudroom.event(id)).map_or(true, |e| e.local);
-        let preview = Sheet {
-            title: typed_title.unwrap_or_else(|| draft.title.clone()),
-            host_name: name.clone(),
-            rules: draft.rules(),
-            photo: draft.shot(),
-            has_photo: draft.has_time(),
-            time_ms: preview_best,
-            photo_image: draft.photo_image.clone(),
-            cancelled: false,
-            local: preview_local,
-            racers,
-        };
-        draw_sheet(ui, ctx, &preview, BIG_X, BIG_Y, BIG_SCALE, false, true, None);
+        // Draw the live preview from borrowed draft/event data (never cloning the photos every frame).
+        let preview_title = typed_title.unwrap_or_else(|| ctx.data.mudroom.draft.title.clone());
+        let preview_rules = ctx.data.mudroom.draft.rules();
+        let preview_shot = ctx.data.mudroom.draft.shot();
+        let poster_dy = picker_poster_shift(&self.view, &ctx.data.mudroom);
+        {
+            let mud = &ctx.data.mudroom;
+            let draft = &mud.draft;
+            let editing = draft.edit_id.as_deref().and_then(|id| mud.event(id));
+            let mut racers: Vec<SheetRacer> = Vec::new();
+            racers.push(SheetRacer {
+                id: mud.player_id.as_str(),
+                name: name.as_str(),
+                best_ms: draft.time_ms.unwrap_or(0),
+                attempts: draft.runs,
+                shot: Some(&preview_shot),
+                shot_image: draft.photo_image.as_deref(),
+            });
+            if let Some(e) = editing {
+                racers.extend(e.racers.iter().skip(1).map(|r| SheetRacer {
+                    id: &r.id,
+                    name: &r.name,
+                    best_ms: r.best_ms,
+                    attempts: r.attempts,
+                    shot: r.shot.as_ref(),
+                    shot_image: r.shot_image.as_deref(),
+                }));
+            }
+            // The flyer's time to beat is the fastest finished time across everyone in the lineup (just the draft's
+            // own run until other racers exist, and an edit preview matches the posted event's overall best).
+            let preview_best = racers.iter().filter(|r| r.best_ms > 0).map(|r| r.best_ms).min().or(draft.time_ms);
+            let preview_local = editing.map_or(true, |e| e.local);
+            let preview = Sheet {
+                title: &preview_title,
+                host_name: &name,
+                rules: &preview_rules,
+                photo: &preview_shot,
+                has_photo: draft.has_time(),
+                time_ms: preview_best,
+                photo_image: draft.photo_image.as_deref(),
+                cancelled: false,
+                local: preview_local,
+                racers,
+            };
+            draw_sheet(ui, &mut *ctx.art, ctx.catalog, &preview, BIG_X, BIG_Y + poster_dy, BIG_SCALE, false, true, None);
+        }
         if ctx.data.mudroom.photo_editing && !ctx.data.mudroom.photo_choices.is_empty() {
             self.photo_picker(ui, ctx);
             self.continue_button(ui, ctx);
@@ -1506,11 +1807,17 @@ impl Mudroom {
         let mut draft_changed = false;
         let label_f = FontKind::ArialPx(9, true);
         let label_c = [210, 206, 194, 255];
-        let has_time = draft.has_time();
+        let has_time = ctx.data.mudroom.draft.has_time();
         let field_x = px + 2.0;
         let field_w = pw - 4.0;
-        let make_event = draft.edit_id.as_deref().and_then(|id| ctx.data.mudroom.event(id));
-        let make_share = make_event.map(|e| (e.id.clone(), e.slug.clone(), e.local));
+        let make_share = ctx
+            .data
+            .mudroom
+            .draft
+            .edit_id
+            .as_deref()
+            .and_then(|id| ctx.data.mudroom.event(id))
+            .map(|e| (e.id.clone(), e.slug.clone(), e.local));
         // Roomier left column: event name, photo row, then full-width stacked TRUCKS / ATTEMPTS / GHOST selects.
         let mud = &mut ctx.data.mudroom;
         let title_r = [field_x, py + 14.0, field_w, 26.0];
@@ -1560,6 +1867,8 @@ impl Mudroom {
         // disabled when attempts are spent.
         let can = mud.draft.can_run();
         let label = mud.draft.race_again_label().replace(" · ", "\n");
+        let attempt_limit = mud.draft.attempts;
+        let runs = mud.draft.runs;
         let go_key = if has_time { "mudroom.again" } else { "mudroom.set_time" };
         if action_button(ui, ctx, go_key, GO_RECT, &label, can, "GOOFF") {
             if has_time {
@@ -1568,7 +1877,7 @@ impl Mudroom {
                 do_set_time = true;
             }
         }
-        draw_attempts_left(ui, &attempts_left_text(draft.attempts, draft.runs));
+        draw_attempts_left(ui, &attempts_left_text(attempt_limit, runs));
         let draft_edit_actions = (do_race_again, do_set_time, do_photo);
         // Apply the simple control edits now that the borrow of ctx.data has ended.
         let (race_again, set_time, photo) = draft_edit_actions;
@@ -1615,14 +1924,20 @@ impl Mudroom {
             self.set_view(ctx, View::Wall);
             return Nav::Stay;
         }
-        let Some(ev) = ctx.data.mudroom.event(id).cloned() else {
-            self.set_view(ctx, View::Wall);
-            return Nav::Stay;
-        };
-        let sheet = Sheet::from_event(&ev);
         let pid = ctx.data.mudroom.player_id.clone();
-        let zoom_racer = (ev.host_id != pid).then_some(pid.as_str());
-        draw_sheet(ui, ctx, &sheet, BIG_X, BIG_Y, BIG_SCALE, false, false, zoom_racer);
+        let (ev_id, ev_slug, ev_host, ev_cancelled, ev_local, zoom_racer_id) = {
+            let Some(ev) = ctx.data.mudroom.event(id) else {
+                self.set_view(ctx, View::Wall);
+                return Nav::Stay;
+            };
+            (ev.id.clone(), ev.slug.clone(), ev.host_id.clone(), ev.cancelled, ev.local, (ev.host_id != pid).then(|| pid.clone()))
+        };
+        let poster_dy = picker_poster_shift(&self.view, &ctx.data.mudroom);
+        {
+            let ev = ctx.data.mudroom.event(&ev_id).expect("the event was just found");
+            let sheet = Sheet::from_event(ev);
+            draw_sheet(ui, &mut *ctx.art, ctx.catalog, &sheet, BIG_X, BIG_Y + poster_dy, BIG_SCALE, false, false, zoom_racer_id.as_deref());
+        }
         if ctx.data.mudroom.photo_editing && !ctx.data.mudroom.photo_choices.is_empty() {
             self.photo_picker(ui, ctx);
             self.continue_button(ui, ctx);
@@ -1633,8 +1948,8 @@ impl Mudroom {
         ui.fill(flag, GOLD);
         ui.text_in(FontKind::ArialPx(9, true), flag, "MINE", INK, Align::Centre);
         // Controls only: Share at the usual bottom-right action spot and Back under the boots; the poster carries the event.
-        self.share_button(ui, ctx, "mudroom.posted.share", SHARE_RECT, Some(&ev.id), Some(&ev.slug), ev.local);
-        self.event_action_controls(ui, ctx, &ev, &pid);
+        self.share_button(ui, ctx, "mudroom.posted.share", SHARE_RECT, Some(&ev_id), Some(&ev_slug), ev_local);
+        self.event_action_controls(ui, ctx, &ev_id, &ev_host, ev_cancelled, ev_local, &pid);
         self.back_button(ui, ctx);
         Nav::Stay
     }
@@ -1756,10 +2071,14 @@ impl Screen for Mudroom {
         if picking {
             if !self.picker_active {
                 self.photo_zoom = self.stored_photo_zoom(ctx);
+                self.photo_index = self.stored_photo_index(ctx);
                 self.picker_active = true;
             }
-            let poster_photo = self.photo_wheel_rect(ctx);
-            self.zoom_photo_wheel(ui, ctx, ctx.data.mudroom.photo_choices.len(), poster_photo);
+            let poster_photo = self.photo_wheel_rect(ctx).map(|mut r| {
+                r[1] += picker_poster_shift(&self.view, &ctx.data.mudroom);
+                r
+            });
+            self.zoom_photo_wheel(ui, ctx, poster_photo);
         } else {
             self.picker_active = false;
         }
@@ -2025,19 +2344,22 @@ mod tests {
             Mudroom::new(ctx)
         });
         let _ = h.frame(&mut s, &net, None, "", vec![]);
-        // Wheel up over the big poster's photo zooms in; the picker zooms further.
-        let _ = h.frame_scroll(&mut s, &net, Some([325.0, 113.0]), -1.0, 0.0);
+        // Wheel up over the big poster's shifted source photo zooms in; the picker zooms further.
+        let shift = picker_poster_shift(&s.view, &h.data.mudroom);
+        let source_at = [325.0, 113.0 + shift];
+        let _ = h.frame_scroll(&mut s, &net, Some(source_at), -1.0, 0.0);
         let hero_zoom = s.photo_zoom;
         assert!(hero_zoom > 1.05, "wheel up over the poster photo zooms in: {hero_zoom}");
-        let _ = h.frame_scroll(&mut s, &net, Some([550.0, 130.0]), -1.0, 0.0);
+        let picker_at = [320.0, 130.0];
+        let _ = h.frame_scroll(&mut s, &net, Some(picker_at), -1.0, 0.0);
         assert!(s.photo_zoom > hero_zoom, "wheel up over the picker zooms in too: {}", s.photo_zoom);
         // Wheel down zooms back out below 1x to the 0.5x minimum, showing the whole photo; elsewhere does nothing.
         for _ in 0..40 {
-            let _ = h.frame_scroll(&mut s, &net, Some([550.0, 130.0]), 2.0, 0.0);
+            let _ = h.frame_scroll(&mut s, &net, Some(picker_at), 2.0, 0.0);
         }
         assert_eq!(s.photo_zoom, PHOTO_ZOOM_MIN);
         for _ in 0..40 {
-            let _ = h.frame_scroll(&mut s, &net, Some([325.0, 113.0]), -2.0, 0.0);
+            let _ = h.frame_scroll(&mut s, &net, Some(source_at), -2.0, 0.0);
         }
         assert_eq!(s.photo_zoom, PHOTO_ZOOM_MAX);
         let _ = h.frame_scroll(&mut s, &net, Some([50.0, 250.0]), -1.0, 0.0);
@@ -2075,10 +2397,7 @@ mod tests {
             m
         });
         let _ = h.frame(&mut s, &net, None, "", vec![]);
-        // Scrolling on the presenter's top poster photo does not zoom it for a non-presenter racer.
-        let _ = h.frame_scroll(&mut s, &net, Some([325.0, 113.0]), -1.0, 0.0);
-        assert_eq!(s.photo_zoom, 1.0, "the top/presenter poster photo must not zoom for a non-presenter");
-        // Scrolling on the racer's own lineup tile zooms it (and the candidate photos).
+        // The racer's photo target is their own lineup tile, never the presenter's top poster photo.
         let pid = h.data.mudroom.player_id.clone();
         let open = h.data.mudroom.open.clone();
         let MudroomOpen::Detail { id } = open else { panic!("detail") };
@@ -2086,7 +2405,19 @@ mod tests {
         let i = ev.racers.iter().position(|r| r.id == pid).unwrap();
         let cell = lineup_cells(ev.rules.slots.clamp(2, 8))[i - 1];
         let pic = lineup_picture(cell);
-        let at = [BIG_X + (pic[0] + pic[2] / 2.0) * BIG_SCALE, BIG_Y + (pic[1] + pic[3] / 2.0) * BIG_SCALE];
+        let own = [BIG_X + pic[0] * BIG_SCALE, BIG_Y + pic[1] * BIG_SCALE, pic[2] * BIG_SCALE, pic[3] * BIG_SCALE];
+        let slot = slot_photo_rect(&s.view, &h.data.mudroom).expect("a photo slot");
+        assert!((slot[0] - own[0]).abs() < 0.01 && (slot[1] - own[1]).abs() < 0.01 && (slot[2] - own[2]).abs() < 0.01, "the non-presenter targets their own lineup tile: {slot:?} vs {own:?}");
+        assert!((slot[2] / slot[3] - own[2] / own[3]).abs() < 0.01);
+        let lay = picker_layout_for(&s, &h.data.mudroom);
+        let source = picker_source_rect(&s.view, &h.data.mudroom).expect("the lineup source photo");
+        assert!(source[1] >= lay.panel[1] + lay.panel[3] + PICKER_SOURCE_GAP - 0.01, "the lineup source stays visible below the big view");
+        assert!(source[1] + source[3] <= 480.0, "the shifted poster keeps the lineup source on screen: {source:?}");
+        // Scrolling away from the photo and the big picker leaves the zoom alone.
+        let _ = h.frame_scroll(&mut s, &net, Some([50.0, 380.0]), -1.0, 0.0);
+        assert_eq!(s.photo_zoom, 1.0, "scrolling outside the photo and picker does not zoom");
+        // Scrolling on the racer's own lineup tile zooms it (and the candidate photos).
+        let at = [BIG_X + (pic[0] + pic[2] / 2.0) * BIG_SCALE, BIG_Y + (pic[1] + pic[3] / 2.0) * BIG_SCALE + picker_poster_shift(&s.view, &h.data.mudroom)];
         let _ = h.frame_scroll(&mut s, &net, Some(at), -1.0, 0.0);
         let zoom = s.photo_zoom;
         assert!(zoom > 1.05, "their own lineup photo zooms: {zoom}");
@@ -2097,8 +2428,17 @@ mod tests {
         assert!((ev.racers.iter().find(|r| r.id == pid).unwrap().shot.as_ref().unwrap().zoom - zoom).abs() < 0.001);
     }
 
+    fn picker_layout_for(screen: &Mudroom, mud: &MudroomData) -> PickerLayout {
+        let slot = slot_photo_rect(&screen.view, mud).unwrap_or_else(big_hero_rect);
+        picker_layout(slot[2] / slot[3].max(1.0))
+    }
+
+    fn rect_center(r: Rect) -> [f32; 2] {
+        [r[0] + r[2] / 2.0, r[1] + r[3] / 2.0]
+    }
+
     #[test]
-    fn pre_generated_photos_offer_big_front_and_update_the_poster_on_click() {
+    fn one_at_a_time_photo_picker_uses_compact_rectangle_arrows_and_updates_the_poster() {
         let mut h = Harness::new();
         let net = NetView::default();
         let (mut s, _) = h.with(&net, |ctx| {
@@ -2117,28 +2457,142 @@ mod tests {
             Mudroom::new(ctx)
         });
         let _ = h.frame(&mut s, &net, None, "", vec![]);
+        let lay = picker_layout_for(&s, &h.data.mudroom);
+        let slot = slot_photo_rect(&s.view, &h.data.mudroom).unwrap();
+        assert!((lay.preview[2] / lay.preview[3] - slot[2] / slot[3]).abs() < 0.001, "the preview keeps the poster slot's aspect ratio");
+        assert!(lay.preview[2] >= 360.0 && lay.preview[3] >= 180.0, "the hero preview is big across the top: {:?}", lay.preview);
+        for b in [lay.prev, lay.next, lay.zoom_out, lay.zoom_in] {
+            assert!(b[2] == PICKER_BTN_W, "all four rectangle buttons share the same width: {b:?}");
+        }
+        assert!(lay.prev[3] == PICKER_ARROW_H && lay.next[3] == PICKER_ARROW_H, "the left/right buttons are compact rectangles: {:?} {:?}", lay.prev, lay.next);
+        assert!(lay.prev[3] <= 56.0 && lay.prev[2] / lay.prev[3] <= 1.6, "arrows are not stretched full-height keys: {:?}", lay.prev);
+        assert!(lay.prev[1] >= lay.preview[1] && lay.prev[1] + lay.prev[3] < lay.zoom_out[1], "arrows sit above the zoom row: {:?} vs {:?}", lay.prev, lay.zoom_out);
+        assert!(lay.prev[0] + lay.prev[2] <= lay.preview[0] && lay.next[0] >= lay.preview[0] + lay.preview[2], "previous/next sit left and right of the photo");
+        assert!(lay.zoom_out[0] == lay.prev[0] && lay.zoom_in[0] == lay.next[0], "zoom-out aligns with previous, zoom-in with next");
+        assert!(lay.zoom_out[1] > lay.prev[1] + lay.prev[3] && lay.zoom_in[1] > lay.next[1] + lay.next[3], "zoom buttons sit beneath the big arrows");
+        assert!(lay.frame[0] <= lay.preview[0] && lay.frame[1] <= lay.preview[1] && lay.frame[0] + lay.frame[2] >= lay.preview[0] + lay.preview[2] && lay.frame[1] + lay.frame[3] >= lay.preview[1] + lay.preview[3], "the yellow rectangle surrounds just the big photo: {:?} vs {:?}", lay.frame, lay.preview);
+        assert!(lay.frame[0] + lay.frame[2] < lay.next[0] && lay.prev[0] + lay.prev[2] < lay.frame[0], "the buttons sit outside the photo's yellow rectangle");
+
         assert!(h.texts.iter().any(|t| t == "PHOTO"), "{:?}", h.texts);
+        assert!(h.texts.iter().any(|t| t == "1 / 3"), "one photo at a time with an index: {:?}", h.texts);
+        assert!(h.texts.iter().any(|t| t == "scroll to zoom"), "the zoom hint lives subtly under the chooser: {:?}", h.texts);
+        let source = picker_source_rect(&s.view, &h.data.mudroom).expect("the poster source photo");
+        assert!(source[1] >= lay.panel[1] + lay.panel[3] + PICKER_SOURCE_GAP - 0.01, "the source photo stays visible below the big view");
+        assert!(source[1] + source[3] <= 480.0 && source[0] >= 0.0 && source[0] + source[2] <= 640.0, "the source photo stays on screen: {source:?}");
+        assert!(picker_poster_shift(&s.view, &h.data.mudroom) > 0.0, "the poster slides down to clear the big view");
         assert!(!h.texts.iter().any(|t| t.contains("KEEP") || t.contains("CLICK TO USE")), "no descriptive copy or keep button: {:?}", h.texts);
-        assert!(h.texts.iter().any(|t| t == "RIGHT 00:01.00"), "{:?}", h.texts);
-        assert!(h.texts.iter().any(|t| t == "BIG FRONT 00:01.50"), "{:?}", h.texts);
-        assert!(h.texts.iter().any(|t| t == "RACE CAM 00:02.00"), "{:?}", h.texts);
+        assert!(
+            !h.texts.iter().any(|t| t.contains("RIGHT") || t.contains("BIG FRONT") || t.contains("RACE CAM") || t.contains("00:01.") || t.contains("00:02.")),
+            "the picker shows neither the camera view nor the timestamp: {:?}",
+            h.texts
+        );
         assert!(!h.texts.iter().any(|t| t.contains("USE THIS PHOTO")), "the chooser has no Use This Photo button: {:?}", h.texts);
         assert!(h.texts.iter().any(|t| t == "Continue"), "after a race the lower-right button says Continue: {:?}", h.texts);
-        // Second tile (BIG FRONT): choosing it updates the draft camera and photo without leaving the chooser.
-        let _ = h.frame(&mut s, &net, Some([602.0, 130.0]), "", vec![]);
+        // Right arrow steps to the second shot and updates the draft camera and photo without leaving the chooser.
+        h.data.dirty.mudroom = false;
+        let _ = h.frame(&mut s, &net, Some(rect_center(lay.next)), "", vec![]);
         assert_eq!(h.data.mudroom.draft.cam, 1);
         assert_eq!(h.data.mudroom.draft.photo_image.as_deref(), Some("data:image/png;base64,BBBB"));
         assert!(h.data.mudroom.photo_editing);
+        assert!(!h.data.dirty.mudroom, "stepping through photos does not rewrite mudroom.json every click");
+        // The keyboard arrows (the app maps left/right to NavPress::Move) step the picker too.
+        let _ = h.frame(&mut s, &net, None, "", vec![Key::Nav(NavPress::Move(Dir::Right))]);
+        assert_eq!(h.data.mudroom.draft.photo_image.as_deref(), Some("data:image/png;base64,CCCC"), "keyboard right steps to the next photo");
+        let _ = h.frame(&mut s, &net, None, "", vec![Key::Nav(NavPress::Move(Dir::Left))]);
+        assert_eq!(h.data.mudroom.draft.photo_image.as_deref(), Some("data:image/png;base64,BBBB"), "keyboard left steps back");
+        let _ = h.frame(&mut s, &net, None, "", vec![Key::Arrow(Dir::Right)]);
+        assert_eq!(h.data.mudroom.draft.photo_image.as_deref(), Some("data:image/png;base64,CCCC"));
+        let _ = h.frame(&mut s, &net, Some(rect_center(lay.prev)), "", vec![]);
+        assert_eq!(h.data.mudroom.draft.photo_image.as_deref(), Some("data:image/png;base64,BBBB"));
         // Continue in the lower-right corner closes the chooser (staying in the editor); Back returns to the wall.
         let _ = h.frame(&mut s, &net, Some([565.0, 430.0]), "", vec![]);
         assert!(!h.data.mudroom.photo_editing);
+        assert!(h.data.dirty.mudroom, "Continue persists the chosen photo");
         assert_eq!(h.data.mudroom.open, MudroomOpen::Make, "closing the chooser stays in the editor");
         let _ = h.frame(&mut s, &net, Some([66.0, 430.0]), "", vec![]);
         assert_eq!(h.data.mudroom.open, MudroomOpen::Wall);
     }
 
     #[test]
-    fn a_slower_attempt_keeps_the_best_photo_as_a_selected_chooser_option() {
+    fn zoom_buttons_are_big_show_their_keybindings_on_hover_and_step_the_photo() {
+        let mut h = Harness::new();
+        let net = NetView::default();
+        let (mut s, _) = h.with(&net, |ctx| {
+            let mud = &mut ctx.data.mudroom;
+            mud.new_draft();
+            mud.draft.title = "ZOOM BUTTONS".into();
+            mud.finish_draft_run(99_000, 0);
+            mud.photo_choices = (0..3)
+                .map(|c| MudroomPhotoChoice {
+                    camera: c,
+                    time_ms: 1_000 + u32::from(c) * 500,
+                    image: format!("data:image/png;base64,{}", ["AAAA", "BBBB", "CCCC"][c as usize]),
+                })
+                .collect();
+            mud.photo_editing = true;
+            Mudroom::new(ctx)
+        });
+        let _ = h.frame(&mut s, &net, None, "", vec![]);
+        let lay = picker_layout_for(&s, &h.data.mudroom);
+        assert!(lay.zoom_in[2] >= 60.0 && lay.zoom_in[3] >= 30.0 && lay.zoom_out[2] >= 60.0 && lay.zoom_out[3] >= 30.0, "the zoom buttons are big: {:?} {:?}", lay.zoom_out, lay.zoom_in);
+        assert!(lay.zoom_out[0] == lay.prev[0] && lay.zoom_in[0] == lay.next[0], "left column aligns previous with zoom-out, right column aligns next with zoom-in");
+        assert!(lay.zoom_out[1] > lay.prev[1] + lay.prev[3] && lay.zoom_in[1] > lay.next[1] + lay.next[3], "zoom buttons sit at the bottom of the side columns");
+        // Hovering a zoom button tells its keyboard binding.
+        let _ = h.frame_hover(&mut s, &net, rect_center(lay.zoom_in));
+        assert!(h.texts.iter().any(|t| t == "Zoom in  (+ / = / Up)"), "zoom-in hover shows the keybinding: {:?}", h.texts);
+        assert!(!h.texts.iter().any(|t| t.contains("Zoom out")), "only the hovered button's tooltip shows: {:?}", h.texts);
+        let _ = h.frame_hover(&mut s, &net, rect_center(lay.zoom_out));
+        assert!(h.texts.iter().any(|t| t == "Zoom out  (- / Down)"), "zoom-out hover shows the keybinding: {:?}", h.texts);
+        assert!(!h.texts.iter().any(|t| t.contains("Zoom in")), "only the hovered button's tooltip shows: {:?}", h.texts);
+        // Clicking the buttons zooms in and out without rewriting mudroom.json yet.
+        h.data.dirty.mudroom = false;
+        let _ = h.frame(&mut s, &net, Some(rect_center(lay.zoom_in)), "", vec![]);
+        assert!(s.photo_zoom > 1.2, "the zoom-in button enlarges the photo: {}", s.photo_zoom);
+        assert_eq!(h.data.mudroom.draft.zoom, s.photo_zoom);
+        let zoomed = s.photo_zoom;
+        let _ = h.frame(&mut s, &net, Some(rect_center(lay.zoom_out)), "", vec![]);
+        assert!(s.photo_zoom < zoomed, "the zoom-out button shrinks the photo: {} vs {zoomed}", s.photo_zoom);
+        assert!(!h.data.dirty.mudroom, "zoom button clicks defer the mudroom.json write until Continue");
+        // The same zoom steps work from the keyboard (+ / = and -).
+        let before = s.photo_zoom;
+        let _ = h.frame(&mut s, &net, None, "", vec![Key::ZoomIn]);
+        assert!(s.photo_zoom > before, "keyboard zoom-in works: {} vs {before}", s.photo_zoom);
+        let zoomed = s.photo_zoom;
+        let _ = h.frame(&mut s, &net, None, "", vec![Key::ZoomOut]);
+        assert!(s.photo_zoom < zoomed, "keyboard zoom-out works: {} vs {zoomed}", s.photo_zoom);
+        // Up and down arrow keys also zoom in and out.
+        let before = s.photo_zoom;
+        let _ = h.frame(&mut s, &net, None, "", vec![Key::Arrow(Dir::Up)]);
+        assert!(s.photo_zoom > before, "keyboard up arrow zooms in: {} vs {before}", s.photo_zoom);
+        let zoomed = s.photo_zoom;
+        let _ = h.frame(&mut s, &net, None, "", vec![Key::Arrow(Dir::Down)]);
+        assert!(s.photo_zoom < zoomed, "keyboard down arrow zooms out: {} vs {zoomed}", s.photo_zoom);
+    }
+
+    #[test]
+    fn photo_picker_preview_matches_every_lineup_slot_layout() {
+        // Each poster layout cell shape (2-slot wide, 3-slot portrait, 4..8 slot rows) has its own aspect ratio.
+        for slots in SLOT_OPTS {
+            let cells = lineup_cells(slots);
+            for cell in cells {
+                let pic = lineup_picture(cell);
+                let aspect = pic[2] / pic[3];
+                let lay = picker_layout(aspect);
+                assert!((lay.preview[2] / lay.preview[3] - aspect).abs() < 0.001, "slots {slots}: preview keeps {aspect}");
+            }
+        }
+        let hero = big_hero_rect();
+        let lay = picker_layout(hero[2] / hero[3]);
+        assert!((lay.preview[2] / lay.preview[3] - hero[2] / hero[3]).abs() < 0.001);
+        assert!(lay.panel[0] >= 0.0 && lay.panel[0] + lay.panel[2] <= 640.0, "the big panel fits the screen width");
+        assert!(lay.preview[2] >= 360.0, "the hero photo fills most of the top width");
+        assert!(lay.prev[0] < lay.preview[0] && lay.next[0] > lay.preview[0], "arrows sit left and right of the photo");
+        assert!(lay.prev[2] == lay.zoom_in[2] && lay.next[2] == lay.zoom_out[2], "previous/next and zoom buttons have the same width");
+        assert!((lay.frame[2] - lay.preview[2] - 4.0).abs() < 0.01 && (lay.frame[3] - lay.preview[3] - 4.0).abs() < 0.01, "the yellow rectangle hugs just the big photo");
+    }
+
+    #[test]
+    fn a_slower_attempt_keeps_the_best_photo_as_the_selected_chooser_option() {
         let mut h = Harness::new();
         let net = NetView::default();
         let (mut s, _) = h.with(&net, |ctx| {
@@ -2163,14 +2617,22 @@ mod tests {
             Mudroom::new(ctx)
         });
         let _ = h.frame(&mut s, &net, None, "", vec![]);
+        let lay = picker_layout_for(&s, &h.data.mudroom);
         assert!(h.texts.iter().any(|t| t == "PHOTO"), "the picker heading is a single word: {:?}", h.texts);
-        assert!(h.texts.iter().any(|t| t == "BIG FRONT 01:39.00"), "the old shot is an option: {:?}", h.texts);
+        assert!(h.texts.iter().any(|t| t == "1 / 4"), "the stored shot is the selected first option: {:?}", h.texts);
+        assert_eq!(s.photo_index, 0, "the stored photo is selected by default");
+        assert!(
+            !h.texts.iter().any(|t| t.contains("BIG FRONT") || t.contains("RIGHT") || t.contains("RACE CAM")),
+            "no camera view name in the picker: {:?}",
+            h.texts
+        );
+        assert!(!h.texts.iter().any(|t| t == "BIG FRONT 01:39.00"), "no camera view and timestamp label: {:?}", h.texts);
         assert!(!h.texts.iter().any(|t| t.contains("KEEP") || t.contains("NEW SHOTS") || t.contains("CLICK")), "no keep button or descriptive copy: {:?}", h.texts);
-        // The stored best photo is current by default; choosing another applies it, and the old option remains.
+        // The stored best photo is current by default; stepping to another applies it, and the old option remains.
         assert_eq!(h.data.mudroom.draft.photo_image.as_deref(), Some("data:image/png;base64,OLD"));
-        let _ = h.frame(&mut s, &net, Some([602.0, 130.0]), "", vec![]);
+        let _ = h.frame(&mut s, &net, Some(rect_center(lay.next)), "", vec![]);
         assert_eq!(h.data.mudroom.draft.photo_image.as_deref(), Some("data:image/png;base64,NEW0"));
-        let _ = h.frame(&mut s, &net, Some([539.0, 130.0]), "", vec![]);
+        let _ = h.frame(&mut s, &net, Some(rect_center(lay.prev)), "", vec![]);
         assert_eq!(h.data.mudroom.draft.photo_image.as_deref(), Some("data:image/png;base64,OLD"));
         // Continue closes the chooser keeping the stored photo; the editor uses the same one-word PHOTO button.
         let _ = h.frame(&mut s, &net, Some([565.0, 430.0]), "", vec![]);
@@ -2732,7 +3194,7 @@ mod tests {
     }
 
     #[test]
-    fn a_photo_click_on_an_event_updates_the_racers_shot() {
+    fn stepping_the_picker_on_an_event_updates_the_racers_shot() {
         let mut h = Harness::new();
         let net = NetView::default();
         let (mut s, _) = h.with(&net, |ctx| {
@@ -2755,7 +3217,9 @@ mod tests {
             m
         });
         let _ = h.frame(&mut s, &net, None, "", vec![]);
-        let _ = h.frame(&mut s, &net, Some([539.0, 130.0]), "", vec![]);
+        let lay = picker_layout_for(&s, &h.data.mudroom);
+        let _ = h.frame(&mut s, &net, Some(rect_center(lay.next)), "", vec![]);
+        let _ = h.frame(&mut s, &net, Some(rect_center(lay.prev)), "", vec![]);
         let pid = h.data.mudroom.player_id.clone();
         let open = h.data.mudroom.open.clone();
         let MudroomOpen::Detail { id } = open else { panic!("detail") };

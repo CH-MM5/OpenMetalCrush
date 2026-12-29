@@ -3766,10 +3766,41 @@ impl App {
         self.photo_choices.clear();
         let cam = capture.cam.min(2);
         let cams: Vec<u8> = if capture.locked { vec![cam] } else { vec![0, 1, 2] };
-        // 12 choices for every player: 4 moments across the 3 cameras for the presenter, or 12 moments of the
-        // presenter's single camera for a locked competitor.
+        // 12 action choices for every player: 4 action moments (straight, turn, hit, jump) across the 3 cameras for
+        // the presenter, or 12 action moments of the presenter's single camera for a locked competitor. If the
+        // player lost wheels, one extra moment shows the instant the most wheels were missing.
         let moments = if capture.locked { 12 } else { 4 };
-        let times = crate::photo::capture_times(dur, first, capture.start_session, capture.finish_session, moments);
+        let (lo, hi) = crate::photo::capture_window(dur, first, capture.start_session, capture.finish_session);
+        let wheel_timeline: Vec<(f64, [bool; 4])> = self.wheel_timeline.iter().map(|&(clock, mask)| (clock - first, mask)).collect();
+        let wheel_losses: Vec<(f64, u8)> = wheel_timeline
+            .iter()
+            .map(|(t, mask)| (*t, mask.iter().filter(|&&missing| missing).count() as u8))
+            .collect();
+        let damage_peaks: Vec<(f64, u32)> = self.damage_peaks.iter().map(|&(clock, score)| (clock - first, score)).collect();
+        let times = match self.replay.as_ref() {
+            Some(view) => {
+                let samples = view.photo_action_samples(lo, hi, self.terrain.as_ref());
+                crate::photo::select_moments(&samples, &wheel_losses, &damage_peaks, lo, hi, moments)
+            }
+            None => {
+                let mut times = crate::photo::capture_times(dur, first, capture.start_session, capture.finish_session, moments);
+                let wheel_peak = crate::photo::peak_wheel_loss(&wheel_losses, lo, hi);
+                if let Some(t) = wheel_peak {
+                    times.push(t);
+                }
+                if let Some(t) = crate::photo::peak_damage(&damage_peaks, lo, hi) {
+                    if wheel_peak.is_none_or(|wt| (t - wt).abs() >= 0.25) {
+                        times.push(t);
+                    }
+                }
+                times.sort_by(|a, b| a.total_cmp(b));
+                times
+            }
+        };
+        let wheel_slot = self.desk.borrow().player;
+        if let Some(view) = self.replay.as_mut() {
+            view.set_wheel_timeline(wheel_slot, wheel_timeline);
+        }
         for t in times {
             for &c in &cams {
                 self.photo_jobs.push((c, t));
