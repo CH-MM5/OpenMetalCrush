@@ -283,9 +283,9 @@ mod tests {
             // Ray-traced ambient occlusion (rt.rs), its rays in the pass's group 1.
             (GTAO, &["RTAO", "RT_IN_POST"]),
             (GTAO, &["DEPTH_MS", "RTAO", "RT_IN_POST"]),
-            (GTAO, &["RTAO", "RT_IN_POST", "RTAO_KEPT"]),
             (RCAS, &[]),
             (MOTION, &[]),
+            (MOTION, &["DEPTH_MS"]),
             (SSR_CAPTURE, &[]),
             (SSR_CAPTURE, &["DEPTH_MS"]),
             (WATER, &["SSR"]),
@@ -429,7 +429,6 @@ mod tests {
             (GTAO, &["RTAO", "RT_IN_POST"], true),
             (RTGI, &[], false),
             (RTGI, &["RTGI", "RT_IN_POST"], true),
-            (GTAO, &["RTAO", "RT_IN_POST", "RTAO_KEPT"], true),
         ] {
             let shader_defs: HashMap<String, ShaderDefValue> = defs.iter().map(|d| (d.to_string(), ShaderDefValue::Bool(true))).collect();
             let module = s
@@ -507,7 +506,7 @@ mod metal_rays {
             (crate::ground::GROUND, &["RT_SHADOWS"]),
             (WATER, &["RT_REFLECTIONS", "RT_SHADOWS"]),
             (GLOW, &["RT_LAMP_SHADOWS"]),
-            (GTAO, &["RTAO", "RT_IN_POST", "RTAO_KEPT"]),
+            (GTAO, &["RTAO", "RT_IN_POST"]),
             (RTGI, &["RTGI", "RT_IN_POST"]),
             (TRACKS, &["RT_SHADOWS"]),
         ];

@@ -132,10 +132,12 @@ impl Chain {
         !self.lens && self.samples == 1 && !self.taa && !self.gtao && !self.rtgi && !self.ssr && !self.rcas && self.spatial.is_none() && !self.scaled
     }
 
-    /// The ray-traced ambient occlusion keeps its own frames (gtao.wgsl `RTAO_KEPT`): with TAA, whose matrices of the
-    /// frame before it reprojects them by. One ray a point a frame then, not two.
-    pub fn rtao_kept(&self) -> bool {
-        self.rtao && self.taa
+    pub fn needs_motion(&self) -> bool {
+        self.taau || self.rtao
+    }
+
+    fn ao_phase(&self, frame: u32) -> f32 {
+        if self.rtao { (frame % 32) as f32 } else { 0.0 }
     }
 
     /// Whether the scene's depth texture is multisampled and read by post passes (GTAO or RTGI with MSAA).
@@ -324,8 +326,8 @@ struct Targets {
     depth: wgpu::TextureView,
     /// Per-object motion vectors (`Rg16Float`, `scene_size`) for TAAU.
     motion: Option<Picture>,
-    /// Half-resolution GTAO output (`Rg16Float`: visibility, linear depth); with `Chain::rtao_kept`, two
-    /// (`Rgba16Float`: visibility, linear depth, frames averaged), this frame's and the frame before's, by TAA's slot.
+    /// Half-resolution GTAO output (`Rg16Float`: visibility, linear depth); with `Chain::rtao`, two
+    /// (`Rgba16Float`: visibility, linear depth, history length, packed world normal), alternating each frame.
     ao_half: Vec<Picture>,
     /// Scene color after GTAO modulation when further passes follow.
     ao_out: Option<Picture>,
@@ -449,8 +451,7 @@ impl Post {
         let taa_defs: Vec<&'static str> = [(chain.taau, "TAAU"), (!chain.lens, "TAA_OUT"), (chain.ao_in_taa(), "TAA_AO")].iter().filter(|(on, _)| *on).map(|(_, d)| *d).collect();
         for &pass in &passes {
             let (src, defs, entry, formats): (_, &[&'static str], _, Vec<wgpu::TextureFormat>) = match pass {
-                PostPass::Gtao if chain.rtao_kept() => (GTAO, if depth_ms { &["DEPTH_MS", "RTAO", "RT_IN_POST", "RTAO_KEPT"] } else { &["RTAO", "RT_IN_POST", "RTAO_KEPT"] }, "fs_rtao", vec![HDR]),
-                PostPass::Gtao if chain.rtao => (GTAO, if depth_ms { &["DEPTH_MS", "RTAO", "RT_IN_POST"] } else { &["RTAO", "RT_IN_POST"] }, "fs_rtao", vec![RG16F]),
+                PostPass::Gtao if chain.rtao => (GTAO, if depth_ms { &["DEPTH_MS", "RTAO", "RT_IN_POST"] } else { &["RTAO", "RT_IN_POST"] }, "fs_rtao", vec![HDR]),
                 PostPass::Gtao => (GTAO, if depth_ms { &["DEPTH_MS"] } else { &[] }, "fs_gtao", vec![RG16F]),
                 PostPass::GtaoApply => (GTAO, if depth_ms { &["DEPTH_MS"] } else { &[] }, "fs_gtao_apply", vec![scene_fmt]),
                 PostPass::Rtgi => (RTGI, if depth_ms { &["DEPTH_MS", "RTGI", "RT_IN_POST"] } else { &["RTGI", "RT_IN_POST"] }, "fs_rtgi", vec![HDR, RG16F]),
@@ -573,14 +574,14 @@ impl Post {
                 view_formats: &[],
             })
             .create_view(&Default::default());
-        let motion = c.taau.then(|| picture(d, "motion vectors", size, RG16F, 1, true));
+        let motion = c.needs_motion().then(|| picture(d, "motion vectors", size, RG16F, 1, true));
         let half = [size[0].div_ceil(2), size[1].div_ceil(2)];
         // Ray-traced global illumination is the heaviest pass on high-resolution displays: cap its traced rays by
         // tracing at a coarser fraction of the scene when the picture is large, and let the bilateral upscale
         // reconstruct the full-resolution colour.
         let gi_div = rtgi_divisor(size);
         let gi_size = [size[0].div_ceil(gi_div), size[1].div_ceil(gi_div)];
-        let ao_half: Vec<Picture> = match (c.gtao, c.rtao_kept()) {
+        let ao_half: Vec<Picture> = match (c.gtao, c.rtao) {
             (false, _) => Vec::new(),
             (true, false) => vec![picture(d, "gtao half", half, RG16F, 1, true)],
             (true, true) => vec![picture(d, "rtao kept", half, HDR, 1, true), picture(d, "rtao kept", half, HDR, 1, true)],
@@ -636,7 +637,7 @@ impl Post {
             match pass {
                 PostPass::Gtao => {
                     // What the frames before found, and the trucks' motion vectors to find it by.
-                    if c.rtao_kept() {
+                    if c.rtao {
                         t[0] = ao_at(1 - written);
                         if let Some(m) = motion.as_ref() {
                             t[2] = &m.view;
@@ -832,7 +833,7 @@ impl Post {
             gi_sun_light: light.sun_light,
             gi_sky: light.sky,
             gi_ground: light.ground,
-            sky: [f.shift[0], f.shift[1], unshifted_clouds as u32 as f32, 0.0],
+            sky: [f.shift[0], f.shift[1], unshifted_clouds as u32 as f32, self.chain.ao_phase(self.frame)],
         };
         q.write_buffer(&self.pipes.post_buf, 0, bytemuck::bytes_of(&u));
     }
@@ -931,6 +932,22 @@ mod tests {
 
     fn chain(s: Settings) -> Chain {
         Chain::new(&RenderVisuals::from_settings(&s, true), [1920, 1080], |_, _| true, wgpu::TextureFormat::Bgra8UnormSrgb)
+    }
+
+    #[test]
+    fn ao_has_independent_history_with_and_without_gi() {
+        for aa in [AaChoice::Off, AaChoice::Msaa, AaChoice::Taa, AaChoice::Smaa] {
+            for rt_gi in [false, true] {
+                let c = chain(Settings { aa, rt_gi, rt_ambient_occlusion: true, ..Default::default() });
+                assert!(c.rtao && c.needs_motion());
+                assert_eq!(c.ao_phase(31), 31.0);
+                assert_eq!(c.ao_phase(32), 0.0);
+                assert_eq!(c.ao_phase(33), 1.0);
+            }
+        }
+        let raster = chain(Settings { aa: AaChoice::Off, ambient_occlusion: true, ..Default::default() });
+        assert!(!raster.needs_motion());
+        assert_eq!(raster.ao_phase(7), 0.0);
     }
 
     /// The ambient occlusion by rays runs in GTAO's passes, in their place.

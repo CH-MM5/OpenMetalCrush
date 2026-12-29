@@ -3754,7 +3754,7 @@ impl Renderer {
             // picture size (full display scale when TAAU upscales before the lens).
             let dense = if p.chain.taau { self.scale.min(2.0).max(1.0) } else { (self.scale.min(2.0) * self.visuals.render_scale).max(1.0) };
             p.prepare(&self.device, &self.queue, scene_sz, out_size, dense);
-            if p.chain.taa {
+            if p.chain.taa || p.chain.rtao {
                 taa_frame = Some(p.taa.settle(drawn_proj, view, proj));
             }
         }
@@ -3881,7 +3881,7 @@ impl Renderer {
         }
         if let (Some(t), true) = (&self.track, lamps_lit) {
             // The particles' pass resolves the samples where it follows.
-            let target = GlowTarget { view: glow_at.view, resolve: if after_lamps { None } else { glow_at.resolve }, depth: depth_view, keep_depth: after_lamps };
+            let target = GlowTarget { view: glow_at.view, resolve: if after_lamps { None } else { glow_at.resolve }, depth: depth_view, keep_depth: after_lamps || post.is_some_and(|p| p.chain.rtao) };
             let shafts = self.shafts.as_ref().map(|b| (&b.0, shaft_ranges.as_slice(), mapped_beams));
             let beam_depth = (self.pipelines.set.shaft_depth && traced_lamps).then(|| beam_depth_group(&self.device, &self.pipelines, depth_view));
             draw_glow(&mut encoder, target, &self.pipelines, t, self.glow.as_ref().map(|g| &g.0), shafts, beam_depth.as_ref(), &main_glow, timer, &mut stats);
