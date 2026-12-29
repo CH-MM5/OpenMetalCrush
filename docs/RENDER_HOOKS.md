@@ -262,7 +262,9 @@ the particles and the lamps plug in here. Line numbers are as Wave A left them.
   `frame`) reads the answers, writes the changed instance counts and the boxes asked; the race camera's pass takes the
   slot's query set and `draw_world` asks the boxes after the solid scene and the vegetation; the queries are resolved
   after the pass, mapped after the submit and read after the poll, as the pass times are. The ground's chunks left out
-  are skipped in `Ground::draw` (`hidden`). Only `WorldDraw::occlusion` culls: the mirror's and the water's pictures
+  are skipped in `Ground::draw` (`hidden`). A placed model with a placement come loose (`Occlusion::pin_slot`, the
+  frame the simulation first moves it) is pinned: never left out for being out of view or hidden, since its box is
+  where it was placed, not where it is drawn. Only `WorldDraw::occlusion` culls: the mirror's and the water's pictures
   pass None, and the shadows have their own bundles. A part that adds a static draw to `Scenery::statics` is culled
   with its model when its first instance has a box in `Track::object_boxes`.
 - **The frame rate limit** is the app's (`app::FramePacer`): `about_to_wait` asks for a redraw only once one is due,

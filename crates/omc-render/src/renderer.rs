@@ -2740,7 +2740,17 @@ impl Renderer {
                 let ground = t.ground.as_ref();
                 match t.occlusion.as_mut() {
                     Some((o, _, _)) => {
-                        // What came loose last frame is never left out for being out of view from now on.
+                        // What the simulation moves is never left out: its box is where it was placed, not where it
+                        // is drawn now. Pin it the frame it first moves, before this frame's picture is prepared.
+                        for m in f.moved {
+                            if let Some(slots) = t.moving.slots.get(&m.sit_index) {
+                                for ms in slots {
+                                    if !self.shadow_frames.loose.contains_key(&ms.slot) {
+                                        o.pin_slot(ms.slot);
+                                    }
+                                }
+                            }
+                        }
                         for slot in self.came_loose.drain(..) {
                             o.pin_slot(slot);
                         }

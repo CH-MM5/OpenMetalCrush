@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Rendering
+
+- **Knocked objects no longer vanish.** A placed model with a placement knocked loose from the simulation (signs, cones, crates, posts) keeps its old occlusion box where it was placed, so Skip hidden scenery (and near-camera frustum tests) could write its instance count to 0 while the collision box, drawn from the simulation's moved pose, stayed visible. The model is now pinned the frame it starts moving and is never left out or asked about its old box, so it draws at the new pose until the end of the race (`occlusion.rs` `prepare_culled`, `renderer.rs`).
+
 ## v0.8.2_b2
 
 ### Saved races
