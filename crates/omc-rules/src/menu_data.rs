@@ -157,6 +157,44 @@ pub fn txv_rows(track: &CatalogTrack, t: &dyn Fn(&str) -> String) -> Vec<(String
     track.txv.iter().map(row).filter(|(_, v)| !v.is_empty()).collect()
 }
 
+/// A track's length in miles or kilometres, or `None` when its SIT names none (never 0). The SIT stores feet.
+pub fn track_distance(track: &CatalogTrack, units: &str) -> Option<f64> {
+    let ft = track.track_length.filter(|&l| l > 0.0)?;
+    let miles = ft / 5280.0;
+    Some(if units == "kph" { miles * 1.609344 } else { miles })
+}
+
+/// The unit heading of the track list's length column: "mi" or "km".
+pub fn length_unit(units: &str) -> &'static str {
+    if units == "kph" { "km" } else { "mi" }
+}
+
+/// A track's length as the list shows it: one decimal place, no unit (the column heading names it), or blank when unknown.
+pub fn track_distance_text(track: &CatalogTrack, units: &str) -> String {
+    track_distance(track, units).map(|d| format!("{d:.1}")).unwrap_or_default()
+}
+
+/// The tracks by length, shortest first; tracks with no known length stay at the end in their own order.
+pub fn sort_tracks_by_length(tracks: &mut [CatalogTrack]) {
+    tracks.sort_by(|a, b| {
+        let key = |t: &CatalogTrack| track_distance(t, "mph").unwrap_or(f64::INFINITY);
+        key(a).partial_cmp(&key(b)).unwrap_or(std::cmp::Ordering::Equal)
+    });
+}
+
+/// The tracks by length, longest first; tracks with no known length stay at the end in their own order.
+pub fn sort_tracks_by_length_desc(tracks: &mut [CatalogTrack]) {
+    tracks.sort_by(|a, b| {
+        let key = |t: &CatalogTrack| track_distance(t, "mph");
+        match (key(a), key(b)) {
+            (Some(x), Some(y)) => y.partial_cmp(&x).unwrap_or(std::cmp::Ordering::Equal),
+            (Some(_), None) => std::cmp::Ordering::Less,
+            (None, Some(_)) => std::cmp::Ordering::Greater,
+            (None, None) => std::cmp::Ordering::Equal,
+        }
+    });
+}
+
 /// `trackInfoRows`: what a track's SIT (or level) says of it, for the track's details, `(label, value)` rows, the
 /// empty ones left out. `type_label` is the type as the list shows it; `t` translates the values that are words.
 pub fn track_info_rows(track: &CatalogTrack, type_label: &str, units: &str, t: &dyn Fn(&str) -> String) -> Vec<(&'static str, String)> {
@@ -167,10 +205,9 @@ pub fn track_info_rows(track: &CatalogTrack, type_label: &str, units: &str, t: &
         ("Location", track.locale.trim().to_string()),
         ("Author", track.author.clone().unwrap_or_default()),
     ];
-    if let Some(len) = track.track_length.filter(|&l| l > 0.0) {
-        let miles = len / 5280.0;
-        let dist = if units == "kph" { format!("{:.2} km", miles * 1.609344) } else { format!("{miles:.2} mi") };
-        rows.push(("Length", format!("{} ft ({dist})", thousands(len.round() as i64))));
+    if let Some(dist) = track_distance(track, units) {
+        let len = track.track_length.unwrap_or(0.0);
+        rows.push(("Length", format!("{} ft ({dist:.2} {})", thousands(len.round() as i64), length_unit(units))));
     }
     if track.checkpoints > 0 {
         rows.push(("Checkpoints", track.checkpoints.to_string()));
@@ -281,6 +318,29 @@ mod tests {
         assert_eq!(race_length_label("rally"), "Laps");
         let g = Garage { transfer_setting: 1500, tire_cut: 1, suspension: 0, ..default_garage() };
         assert_eq!(garage_summary(&g), "1500 m/s");
+    }
+
+    // OpenMTM2 tests/menu-data.test.mjs, "the track list's length column".
+    #[test]
+    fn the_track_lists_length_column() {
+        let track = |name: &str, ft: Option<f64>| CatalogTrack { name: name.into(), track_length: ft, ..Default::default() };
+        assert_eq!(length_unit("mph"), "mi");
+        assert_eq!(length_unit("kph"), "km");
+        assert_eq!(track_distance(&track("Mud Run", Some(10560.0)), "mph"), Some(2.0));
+        assert!((track_distance(&track("Mud Run", Some(10560.0)), "kph").unwrap() - 3.218688).abs() < 1e-9);
+        assert_eq!(track_distance(&track("Unknown", Some(0.0)), "mph"), None);
+        assert_eq!(track_distance(&track("Unknown", None), "mph"), None);
+        assert_eq!(track_distance_text(&track("Mud Run", Some(10560.0)), "mph"), "2.0");
+        assert_eq!(track_distance_text(&track("Mud Run", Some(10560.0)), "kph"), "3.2");
+        assert_eq!(track_distance_text(&track("Half", Some(2640.0)), "mph"), "0.5");
+        assert_eq!(track_distance_text(&track("Unknown", Some(0.0)), "mph"), "");
+        let mut tracks = vec![track("Long", Some(10560.0)), track("Unknown", None), track("Short", Some(2640.0)), track("Zero", Some(0.0))];
+        sort_tracks_by_length(&mut tracks);
+        assert_eq!(tracks.iter().map(|t| t.name.as_str()).collect::<Vec<_>>(), ["Short", "Long", "Unknown", "Zero"]);
+        sort_tracks_by_length_desc(&mut tracks);
+        assert_eq!(tracks.iter().map(|t| t.name.as_str()).collect::<Vec<_>>(), ["Long", "Short", "Unknown", "Zero"]);
+        let rows = track_info_rows(&track("Mud Run", Some(10560.0)), "Circuit", "kph", &|s| s.to_string());
+        assert_eq!(rows.iter().find(|(l, _)| *l == "Length").map(|(_, v)| v.as_str()), Some("10,560 ft (3.22 km)"));
     }
 
     #[test]

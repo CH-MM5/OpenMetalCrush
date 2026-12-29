@@ -1921,8 +1921,9 @@ impl<'a> Ui<'a> {
         self.list_rows(font, key, r, rows, cols, selected, enabled, false, None, &[])
     }
 
-    /// `list_in`, with a small gold icon at the right of each row whose `marks` entry is true. Clicking a row's
-    /// icon reports `ListEvent::icon_clicked` instead of picking the row; the last column leaves room for it.
+    /// `list_in`, with a small gold icon to the left of each row's first column when its `marks` entry is true.
+    /// Clicking a row's icon reports `ListEvent::icon_clicked` instead of picking the row; the first column leaves
+    /// room for it.
     #[allow(clippy::too_many_arguments)]
     pub fn list_in_marks(&mut self, font: FontKind, key: &str, r: Rect, rows: &[Vec<String>], cols: &[f32], selected: Option<usize>, enabled: bool, marks: &[bool]) -> ListEvent {
         self.list_rows(font, key, r, rows, cols, selected, enabled, false, None, marks)
@@ -1930,7 +1931,13 @@ impl<'a> Ui<'a> {
 
     #[allow(clippy::too_many_arguments)]
     pub fn list_rows(&mut self, font: FontKind, key: &str, r: Rect, rows: &[Vec<String>], cols: &[f32], selected: Option<usize>,
-        enabled: bool, reveal: bool, mut icon: Option<&mut dyn FnMut(usize) -> Option<Image>>, marks: &[bool]) -> ListEvent {
+        enabled: bool, reveal: bool, icon: Option<&mut dyn FnMut(usize) -> Option<Image>>, marks: &[bool]) -> ListEvent {
+        self.list_rows_aligned(font, key, r, rows, cols, selected, enabled, reveal, icon, marks, Align::Left)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn list_rows_aligned(&mut self, font: FontKind, key: &str, r: Rect, rows: &[Vec<String>], cols: &[f32], selected: Option<usize>,
+        enabled: bool, reveal: bool, mut icon: Option<&mut dyn FnMut(usize) -> Option<Image>>, marks: &[bool], last_align: Align) -> ListEvent {
         let illustrated = icon.is_some();
         let standings = illustrated && matches!(key, "results.table" | "hall.table");
         let id = Id::of(key);
@@ -2004,13 +2011,17 @@ impl<'a> Ui<'a> {
         }
         top = top.clamp(0.0, max_top);
         let body = [r[0], r[1], r[2] - if illustrated && n > visible { gutter } else { 0.0 }, r[3]];
+        let marks_active = marks.iter().any(|&m| m);
+        let margin = if illustrated { 1.0 } else { 8.0 };
+        let mark_lead = if marks_active && !standings { 14.0 } else { 0.0 };
         if enabled && self.click_in(body) {
             self.state.focus = Some(id);
             if let Some(p) = p {
                 let k = top.floor() as usize + ((p[1] - r[1]) / row_h).floor().max(0.0) as usize;
                 if k < n {
-                    // The icon hotspot sits just left of the scroll bar's strip.
-                    let icon_hit = marks.get(k).copied().unwrap_or(false) && p[0] >= r[0] + body[2] - 30.0 && p[0] < r[0] + body[2] - 12.0;
+                    // The icon hotspot is the mark's slot before the row's first column.
+                    let mark_left = r[0] + if illustrated { 38.0 } else { 3.0 };
+                    let icon_hit = mark_lead > 0.0 && marks.get(k).copied().unwrap_or(false) && p[0] >= mark_left && p[0] < mark_left + mark_lead;
                     if icon_hit {
                         ev.icon_clicked = Some(k);
                     } else {
@@ -2030,17 +2041,17 @@ impl<'a> Ui<'a> {
         // Drawn.
         let first = top.floor() as usize;
         let drawn = if illustrated { (r[3] / row_h).ceil() as usize } else { visible };
-        let marks_active = marks.iter().any(|&m| m);
         for (vis, k) in (first..n).take(drawn).enumerate() {
             let start = self.out.over.len();
+            let bg = [r[0], r[1] + vis as f32 * row_h, r[2], row_h];
             let rr = [r[0], r[1] + vis as f32 * row_h, body[2], row_h];
             if illustrated && Some(k) == selected {
-                self.fill(rr, if standings { [0, 0, 255, 255] } else { [0, 0, 0, 255] });
+                self.fill(bg, if standings { [0, 0, 255, 255] } else { [0, 0, 0, 255] });
             } else if Some(k) == selected {
-                self.fill(rr, [0xf2, 0xc1, 0x4e, 70]);
-                self.frame_rect(rr, [0xf2, 0xc1, 0x4e, 160]);
+                self.fill(bg, [0xf2, 0xc1, 0x4e, 70]);
+                self.frame_rect(bg, [0xf2, 0xc1, 0x4e, 160]);
             } else if self.hovered(rr) {
-                self.fill(rr, [255, 255, 255, 24]);
+                self.fill(bg, [255, 255, 255, 24]);
             }
             let mut x = rr[0] + 3.0;
             if let Some(load) = icon.as_mut() {
@@ -2055,15 +2066,10 @@ impl<'a> Ui<'a> {
                 x = rr[0] + if standings { cols[0] } else { 38.0 };
             }
             let last = rows[k].len().saturating_sub(1);
-            for (c, cell) in rows[k].iter().enumerate().skip(usize::from(standings)) {
-                let w = if c == last { rr[0] + rr[2] - x - if illustrated { 1.0 } else { 8.0 } - if marks_active { 20.0 } else { 0.0 } } else { cols.get(c).copied().unwrap_or(80.0) };
-                let color = if Some(k) == selected { WHITE } else if illustrated { [0, 0, 0, 255] } else { TEXT };
-                self.text_in(font, [x, rr[1], w, rr[3]], cell, color, Align::Left);
-                x += w;
-            }
-            if marks.get(k).copied().unwrap_or(false) {
-                // A small gold trophy for a track with a saved Hall of Fame recording (OMC only; nothing fancy).
-                let (c, ix, iy) = (GOLD, rr[0] + rr[2] - 26.0, rr[1] + ((rr[3] - 10.0) / 2.0).round());
+            if mark_lead > 0.0 && marks.get(k).copied().unwrap_or(false) {
+                // A small gold trophy just left of the track's name for a track with a saved Hall of Fame recording
+                // (OMC only; nothing fancy).
+                let (c, ix, iy) = (GOLD, x + 1.0, rr[1] + ((rr[3] - 10.0) / 2.0).round());
                 self.fill([ix + 2.0, iy, 6.0, 3.0], c);
                 self.fill([ix + 1.0, iy + 2.0, 1.0, 2.0], c);
                 self.fill([ix + 8.0, iy + 2.0, 1.0, 2.0], c);
@@ -2071,9 +2077,21 @@ impl<'a> Ui<'a> {
                 self.fill([ix + 2.0, iy + 6.0, 6.0, 2.0], c);
                 self.fill([ix + 1.0, iy + 9.0, 8.0, 1.0], c);
             }
+            for (c, cell) in rows[k].iter().enumerate().skip(usize::from(standings)) {
+                let base = cols.get(c).copied().unwrap_or(80.0);
+                let text_x = x + if c == 0 { mark_lead } else { 0.0 };
+                let (w, advance) = if c == last {
+                    (rr[0] + rr[2] - text_x - margin, 0.0)
+                } else {
+                    (base - if c == 0 { mark_lead } else { 0.0 }, base)
+                };
+                let color = if Some(k) == selected { WHITE } else if illustrated { [0, 0, 0, 255] } else { TEXT };
+                self.text_in(font, [text_x, rr[1], w, rr[3]], cell, color, if c == last { last_align } else { Align::Left });
+                x += advance;
+            }
             // Clip the partial last row, including the icon, to the bottom of the art.
             if vis >= visible {
-                let clip = self.map.to_window(body);
+                let clip = self.map.to_window([r[0], r[1], r[2], r[3]]);
                 for quad in &mut self.out.over[start..] {
                     let c = quad.clip.get_or_insert(clip);
                     c[3] = c[3].min(clip[1] + clip[3] - c[1]).max(0.0);

@@ -24,13 +24,29 @@ use crate::bitmap::ui::{colors, Align, ButtonStyle, FontKind, Ui, INFO_SHADOW, S
 use super::drivers::short_pod_path;
 use omc_rules::catalog::CatalogTrack;
 use omc_rules::extensions::{self as ext, Manifest};
-use omc_rules::menu_data::{race_type_name, track_group, track_groups, track_info_rows, track_preview_bmp, track_type_line, track_type_text, txv_rows, GAME_MODES};
+use omc_rules::menu_data::{length_unit, race_type_name, sort_tracks_by_length, sort_tracks_by_length_desc, track_distance_text, track_group, track_groups, track_info_rows, track_preview_bmp, track_type_line, track_type_text, txv_rows, GAME_MODES};
 use omc_rules::extensions::mutators::field_for;
-use omc_rules::settings::{Physics, WeatherChoice};
+use omc_rules::settings::{Physics, Units, WeatherChoice};
 use omc_rules::weather::{allowed_pairs, allowed_weathers, plain_weather, resolve_weather, time_of, weather_code, weather_name_in, FIRST_PAIR, TIME_NAMES, WEATHER_NAMES};
 use serde_json::Value;
 
 const SUPPORTED: [&str; 5] = ["circuit", "rally", "summit", "drag", "freeroam"];
+
+/// Which column the track list is sorted by (A-Z), or none for the catalogue's order.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SortKey {
+    Name,
+    Type,
+}
+
+/// What the length column shows and whether it orders the list: hidden by default, clicking MI cycles the four.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum LengthMode {
+    Hidden,
+    Shown,
+    Asc,
+    Desc,
+}
 
 pub struct Races {
     track: String,
@@ -57,6 +73,10 @@ pub struct Races {
     tab: &'static str,
     /// The track chosen before a track-locking extension took its own (`trackBeforeExtension`).
     track_before_extension: Option<String>,
+    /// The track list sorted by Track Name or Track Type (A-Z), or off in the catalogue's order.
+    sort: Option<SortKey>,
+    /// The length column hidden (default), shown, or sorted shortest/longest first.
+    length_mode: LengthMode,
 }
 
 /// The Mode list (`modes`): the core modes, then every extension available for the installed tracks; none in a CP4
@@ -123,6 +143,8 @@ impl Races {
             details: false,
             tab: "",
             track_before_extension: None,
+            sort: None,
+            length_mode: LengthMode::Hidden,
         };
         // A track-locking extension takes its own track; the one chosen before comes back with another mode.
         let track = match (track, ext::extension_by_id(&r.game_mode).filter(|e| e.track_locked)) {
@@ -323,6 +345,24 @@ impl Races {
         self.laps = self.length_for(ctx, &track).to_string();
         self.remember(ctx);
     }
+
+    fn toggle_sort(&mut self, kind: SortKey) {
+        if matches!(self.length_mode, LengthMode::Asc | LengthMode::Desc) {
+            self.length_mode = LengthMode::Shown;
+        }
+        self.sort = if self.sort == Some(kind) { None } else { Some(kind) };
+    }
+
+    /// Clicking MI cycles hidden -> shown -> shortest first -> longest first -> hidden.
+    fn cycle_length(&mut self) {
+        self.length_mode = match self.length_mode {
+            LengthMode::Hidden => LengthMode::Shown,
+            LengthMode::Shown => LengthMode::Asc,
+            LengthMode::Asc => LengthMode::Desc,
+            LengthMode::Desc => LengthMode::Hidden,
+        };
+        self.sort = None;
+    }
 }
 
 impl Screen for Races {
@@ -354,6 +394,8 @@ impl Screen for Races {
         let out =
             frame(ui, ctx, &FrameSpec { title: "Races", backdrop: Some("RACES"), current: Some(BarAction::Races), go_enabled: playable && short.is_none(), ..Default::default() });
         let art = out.art;
+        let units = if ctx.data.settings.units == Units::Kph { "kph" } else { "mph" };
+        let filter_pad = if art { 7.0 } else { 3.0 };
         let mut nav = out.action.map(Nav::Bar).unwrap_or(Nav::Stay);
         let r = |classic: [f32; 4], modern: [f32; 4]| if art { classic } else { modern };
         // Without the art (user 2026-12-25): a tab per game and the list down the left, the track's picture as high as
@@ -405,11 +447,13 @@ impl Screen for Races {
                 types.push(l);
             }
         }
-        // As wide as the types under it, which start where its caption does, and the list's scroll bar.
-        let type_w = types.iter().map(|l| ui.text_width(FontKind::Px(12), l) + TYPE_INSET + 14.0).fold(ui.text_width(FontKind::Body, &type_caption) + 26.0, f32::max).clamp(72.0, 120.0).ceil();
-        let filter_r = if art { [42.0, 98.0, 152.0, 22.0] } else { [list_r[0], 93.0, list_r[2] - type_w, 24.0] };
+        // The modern list's columns: Track Name 39%, Track Type 45%, length 16%.
+        let name_w = list_r[2] * 0.39;
+        let type_col_w = list_r[2] * 0.45;
+        let length_col_w = list_r[2] - name_w - type_col_w;
+        let filter_r = if art { [42.0, 98.0, 152.0, 22.0] } else { [list_r[0], 93.0, name_w, 24.0] };
         if !art || ctx.data.settings.track_filter_open {
-            ui.text_field_styled("races.filter", filter_r, &mut self.filter, 40, FontKind::Filter, [0x10, 0x14, 0x1f, 255], [0x6c, 0x7f, 0xb3, 255], 7.0);
+            ui.text_field_styled("races.filter", filter_r, &mut self.filter, 40, FontKind::Filter, [0x10, 0x14, 0x1f, 255], [0x6c, 0x7f, 0xb3, 255], filter_pad);
         }
         let typed = ui.editing_text("races.filter").map(String::from).unwrap_or_else(|| self.filter.clone());
         if ctx.data.settings.track_filter != typed {
@@ -418,9 +462,11 @@ impl Screen for Races {
         }
         if typed.is_empty() && (!art || ctx.data.settings.track_filter_open) {
             let lh = ui.line_height(FontKind::Filter);
-            ui.text(FontKind::Filter, filter_r[0] + 7.0, (filter_r[1] + (filter_r[3] - lh) / 2.0).round(), &ctx.tr("Filter tracks"), if art { [187, 187, 187, 255] } else { [0xb8, 0xc0, 0xd8, 255] });
+            ui.text(FontKind::Filter, filter_r[0] + filter_pad, (filter_r[1] + (filter_r[3] - lh) / 2.0).round(), &ctx.tr("Filter tracks"), if art { [187, 187, 187, 255] } else { [0xb8, 0xc0, 0xd8, 255] });
         }
         if art {
+            // The art's purple header stays as painted: the funnels sit in their header sections, invisible hits over
+            // Track Name and Track Type sort them, and the length unit is drawn in the art's right cell.
             let search = [171.0, 124.0, 22.0, 17.0];
             if ui.button("races.search", search, &ctx.tr("Filter tracks"), ButtonStyle::Hotspot, true) {
                 ctx.data.settings.track_filter_open = !ctx.data.settings.track_filter_open;
@@ -428,12 +474,32 @@ impl Screen for Races {
                 if ctx.data.settings.track_filter_open { ui.begin_text("races.filter", filter_r, &self.filter); }
             }
             ui.funnel(search, ctx.data.settings.track_filter_open);
-            let types = [294.0, 124.0, 22.0, 17.0];
+            let types = [270.0, 124.0, 22.0, 17.0];
             if ui.button("races.types", types, &ctx.tr("Track Type"), ButtonStyle::Hotspot, true) {
                 ctx.data.settings.track_type_open = !ctx.data.settings.track_type_open;
                 ctx.data.dirty.settings = true;
             }
             ui.funnel(types, ctx.data.settings.track_type_open);
+            for (kind, key, r) in [
+                (Some(SortKey::Name), "races.sortName", [42.0, 123.0, 152.0, 18.0]),
+                (Some(SortKey::Type), "races.sortType", [194.0, 123.0, 100.0, 18.0]),
+            ] {
+                if ui.hit_button(key, r, true) {
+                    if let Some(kind) = kind {
+                        self.toggle_sort(kind);
+                    }
+                }
+            }
+            let len_r = [294.0, 124.0, 22.0, 16.0];
+            if ui.hit_button("races.sortLength", len_r, true) {
+                self.cycle_length();
+            }
+            let label = ctx.tr(length_unit(units)).to_uppercase();
+            let color = if ui.hovered_rect(len_r) { [255, 255, 0, 255] } else { colors::WHITE };
+            for (dx, dy) in [(-1.0, -1.0), (1.0, -1.0), (-1.0, 1.0), (1.0, 1.0)] {
+                ui.text_in(FontKind::Button, [len_r[0] + dx, len_r[1] + dy, len_r[2], len_r[3]], &label, [0, 0, 0, 255], Align::Centre);
+            }
+            ui.text_in_shadowed(FontKind::Button, len_r, &label, color, Align::Centre, SOFT_SHADOW);
         }
         let query = if !art || ctx.data.settings.track_filter_open { typed.as_str() } else { "" };
         let words: Vec<String> = query.to_lowercase().split_whitespace().map(String::from).collect();
@@ -443,14 +509,14 @@ impl Screen for Races {
             let mut options = vec![ctx.tr("All")];
             options.extend(types.iter().cloned());
             ti = ctx.data.settings.track_type.as_ref().and_then(|f| types.iter().position(|t| t == f)).map_or(0, |i| i + 1);
-            let type_r = if art { [194.0, 98.0, 122.0, 22.0] } else { [list_r[0] + list_r[2] - type_w, 93.0, type_w, 24.0] };
+            let type_r = if art { [194.0, 98.0, 100.0, 22.0] } else { [list_r[0] + name_w, 93.0, type_col_w, 24.0] };
             let caption = (!art).then_some((type_caption.as_str(), ti != 0));
             if ui.select_captioned("races.type", type_r, &options, &mut ti, true, caption) {
                 ctx.data.settings.track_type = (ti > 0).then(|| types[ti - 1].clone());
                 ctx.data.dirty.settings = true;
             }
         }
-        let tracks: Vec<CatalogTrack> = playable_here
+        let mut tracks: Vec<CatalogTrack> = playable_here
             .into_iter()
             .filter(|t| ti == 0 || type_label(ctx, t, art) == types[ti - 1])
             .filter(|t| {
@@ -458,13 +524,70 @@ impl Screen for Races {
                 words.iter().all(|w| text.contains(w))
             })
             .collect();
+        let mut rows_r = list_r;
         if !art {
             ui.fill(list_r, [0x0d, 0x12, 0x20, 255]);
+            rows_r[1] += 14.0;
+            rows_r[3] -= 14.0;
+            let head_cols = [
+                (Some(SortKey::Name), "races.sortName", ctx.tr("Track Name").to_uppercase(), list_r[0], name_w),
+                (Some(SortKey::Type), "races.sortType", ctx.tr("Track Type").to_uppercase(), list_r[0] + name_w, type_col_w),
+                (None, "races.sortLength", ctx.tr(length_unit(units)).to_uppercase(), list_r[0] + name_w + type_col_w, length_col_w),
+            ];
+            for (kind, key, label, x, w) in head_cols {
+                let r = [x, list_r[1], w, 14.0];
+                let active = match kind {
+                    Some(kind) => self.sort == Some(kind),
+                    None => self.length_mode != LengthMode::Hidden,
+                };
+                let arrow_up = match kind {
+                    Some(_) => active.then_some(true),
+                    None => match self.length_mode {
+                        LengthMode::Asc => Some(true),
+                        LengthMode::Desc => Some(false),
+                        _ => None,
+                    },
+                };
+                if ui.hit_button(key, r, true) {
+                    match kind {
+                        Some(kind) => self.toggle_sort(kind),
+                        None => self.cycle_length(),
+                    }
+                }
+                let lit = active || ui.hovered_rect(r);
+                ui.text_in(FontKind::TableHead, r, &label, if lit { colors::WHITE } else { colors::GOLD }, Align::Centre);
+                if let Some(up) = arrow_up {
+                    let cx = (r[0] + r[2] / 2.0).round();
+                    let ax = cx - ui.text_width(FontKind::TableHead, &label) / 2.0 - 6.0;
+                    let ay = r[1] + 5.0;
+                    for row in 0..3 {
+                        let ww = (if up { row } else { 2 - row } * 2 + 1) as f32;
+                        ui.fill([ax - ww / 2.0, ay + row as f32, ww, 1.0], colors::WHITE);
+                    }
+                }
+            }
             if tracks.is_empty() {
-                ui.text_in(FontKind::Px(12), [list_r[0] + 4.0, list_r[1] + 2.0, list_r[2] - 8.0, 18.0], &ctx.tr("No track matches."), colors::MUTED, Align::Left);
+                ui.text_in(FontKind::Px(12), [rows_r[0] + 4.0, rows_r[1] + 2.0, rows_r[2] - 8.0, 18.0], &ctx.tr("No track matches."), colors::MUTED, Align::Left);
             }
         }
-        let rows: Vec<Vec<String>> = tracks.iter().map(|t| vec![t.name.clone(), type_label(ctx, t, art)]).collect();
+        if let Some(kind) = self.sort {
+            match kind {
+                SortKey::Name => tracks.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase())),
+                SortKey::Type => tracks.sort_by(|a, b| type_label(ctx, a, art).to_lowercase().cmp(&type_label(ctx, b, art).to_lowercase())),
+            }
+        } else if self.length_mode == LengthMode::Asc {
+            sort_tracks_by_length(&mut tracks);
+        } else if self.length_mode == LengthMode::Desc {
+            sort_tracks_by_length_desc(&mut tracks);
+        }
+        let rows: Vec<Vec<String>> = tracks
+            .iter()
+            .map(|t| vec![
+                t.name.clone(),
+                type_label(ctx, t, art),
+                if self.length_mode == LengthMode::Hidden { String::new() } else { track_distance_text(t, units) },
+            ])
+            .collect();
         // Tracks with a saved Hall of Fame recording that can be raced against as a ghost get a small icon; clicking
         // it opens the Hall of Fame on that track (OMC only).
         let replay_marks: Vec<bool> = tracks.iter().map(|t| ctx.data.track_has_hall_replay(&t.file)).collect();
@@ -482,9 +605,9 @@ impl Screen for Races {
                 .or_else(|| ctx.art.ui_image("TN-NEW"))
         };
         let ev = if art {
-            ui.list_rows(FontKind::Px(12), "races.tracks", list_r, &rows, &[114.0], at, true, reveal, Some(&mut icon), &replay_marks)
+            ui.list_rows_aligned(FontKind::Px(12), "races.tracks", rows_r, &rows, &[114.0, 83.0], at, true, reveal, Some(&mut icon), &replay_marks, Align::Right)
         } else {
-            ui.list_rows(FontKind::Px(12), "races.tracks", list_r, &rows, &[list_r[2] - type_w + TYPE_INSET - 3.0], at, true, reveal, None, &replay_marks)
+            ui.list_rows(FontKind::Px(12), "races.tracks", rows_r, &rows, &[name_w - 3.0, type_col_w], at, true, reveal, None, &replay_marks)
         };
         if let Some(k) = ev.icon_clicked {
             nav = Nav::Go(Route::Hall { track: Some(tracks[k].file.clone()), selected: None });
@@ -999,9 +1122,9 @@ mod tests {
         ]
     }
 
-    // Modern stage geometry for the track list's first row: its icon hotspot is 286..304, around y 158..173.
-    const ICON_ROW_0: [f32; 2] = [295.4, 165.0];
-    const ICON_ROW_1: [f32; 2] = [295.0, 180.0];
+    // Modern stage geometry for the track list's first row: its mark slot is x 32..46, rows start at y 133 (15 px high).
+    const ICON_ROW_0: [f32; 2] = [39.0, 140.0];
+    const ICON_ROW_1: [f32; 2] = [39.0, 155.0];
 
     #[test]
     fn a_saved_hof_recording_shows_an_icon_that_opens_its_track_s_hall_board() {
@@ -1020,7 +1143,7 @@ mod tests {
         assert_eq!(nav, Nav::Go(Route::Hall { track: Some("TPARK.SIT".into()), selected: None }));
         assert_eq!(h.race_config.as_ref().map(|c| c.track.as_str()), Some("OTHER.SIT"), "icon click does not select the row");
         // Clicking the row's text still picks the track as before.
-        let (nav, _) = h.frame(screen.as_mut(), &net, Some([100.0, 165.0]), "", vec![]);
+        let (nav, _) = h.frame(screen.as_mut(), &net, Some([100.0, 140.0]), "", vec![]);
         assert_eq!(nav, Nav::Stay);
         // The other track has no recording: its icon area is an ordinary row click.
         let (nav, _) = h.frame(screen.as_mut(), &net, Some(ICON_ROW_1), "", vec![]);
@@ -1041,5 +1164,53 @@ mod tests {
         h.data.hall_replays.insert("abc-1".into(), crate::bitmap::context::HallReplayInfo { weather: 0, physics: None, difficulty: None });
         let (nav, _) = h.frame(screen.as_mut(), &net, Some(ICON_ROW_0), "", vec![]);
         assert_eq!(nav, Nav::Go(Route::Hall { track: Some("TPARK.SIT".into()), selected: None }));
+    }
+
+    #[test]
+    fn clicking_the_length_header_cycles_hidden_shown_ascending_descending() {
+        let mut h = Harness::new();
+        h.catalog.tracks = vec![
+            CatalogTrack { file: "MEDIUM.SIT".into(), name: "Medium".into(), race_type: "circuit".into(), track_length: Some(5280.0), ..Default::default() },
+            CatalogTrack { file: "SHORT.SIT".into(), name: "Short".into(), race_type: "circuit".into(), track_length: Some(2640.0), ..Default::default() },
+            CatalogTrack { file: "LONG.SIT".into(), name: "Long".into(), race_type: "circuit".into(), track_length: Some(10560.0), ..Default::default() },
+            CatalogTrack { file: "NONE.SIT".into(), name: "Unknown".into(), race_type: "rally".into(), track_length: None, ..Default::default() },
+        ];
+        let net = NetView::default();
+        let (mut screen, _) = h.with(&net, |ctx| make(&Route::Races, ctx));
+        h.frame(screen.as_mut(), &net, None, "", vec![]);
+        // The modern list's length header is its last 16% column, on the header row at y 119..133.
+        let length_header = [29.0 + 266.0 * 0.39 + 266.0 * 0.45 + 266.0 * 0.08, 126.0];
+        let first_track = |h: &mut Harness, screen: &mut dyn Screen| {
+            h.frame(screen, &net, Some(length_header), "", vec![]);
+            h.frame(screen, &net, Some([60.0, 140.0]), "", vec![]);
+            h.race_config.as_ref().map(|c| c.track.clone())
+        };
+        assert_eq!(first_track(&mut h, screen.as_mut()), Some("MEDIUM.SIT".into()), "shown, catalogue order");
+        assert_eq!(first_track(&mut h, screen.as_mut()), Some("SHORT.SIT".into()), "shortest first");
+        assert_eq!(first_track(&mut h, screen.as_mut()), Some("LONG.SIT".into()), "longest first");
+        assert_eq!(first_track(&mut h, screen.as_mut()), Some("MEDIUM.SIT".into()), "hidden again, catalogue order");
+    }
+
+    #[test]
+    fn clicking_the_name_and_type_headers_sorts_and_unsorts() {
+        let mut h = Harness::new();
+        h.catalog.tracks = vec![
+            CatalogTrack { file: "MIKE.SIT".into(), name: "Mike".into(), race_type: "rally".into(), ..Default::default() },
+            CatalogTrack { file: "ZULU.SIT".into(), name: "Zulu".into(), race_type: "circuit".into(), ..Default::default() },
+            CatalogTrack { file: "ALPHA.SIT".into(), name: "Alpha".into(), race_type: "circuit".into(), ..Default::default() },
+        ];
+        let net = NetView::default();
+        let (mut screen, _) = h.with(&net, |ctx| make(&Route::Races, ctx));
+        let first_track = |h: &mut Harness, screen: &mut dyn Screen, click: [f32; 2]| {
+            h.frame(screen, &net, Some(click), "", vec![]);
+            h.frame(screen, &net, Some([60.0, 140.0]), "", vec![]);
+            h.race_config.as_ref().map(|c| c.track.clone())
+        };
+        let name_header = [29.0 + 266.0 * 0.39 / 2.0, 126.0];
+        let type_header = [29.0 + 266.0 * 0.39 + 266.0 * 0.45 / 2.0, 126.0];
+        assert_eq!(first_track(&mut h, screen.as_mut(), name_header), Some("ALPHA.SIT".into()), "name A-Z");
+        assert_eq!(first_track(&mut h, screen.as_mut(), name_header), Some("MIKE.SIT".into()), "name unsorted");
+        assert_eq!(first_track(&mut h, screen.as_mut(), type_header), Some("ZULU.SIT".into()), "type A-Z (Circuit Race before Rally Race)");
+        assert_eq!(first_track(&mut h, screen.as_mut(), type_header), Some("MIKE.SIT".into()), "type unsorted");
     }
 }

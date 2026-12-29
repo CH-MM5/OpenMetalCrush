@@ -14,11 +14,12 @@ use crate::truck::mtm1_truck_id;
 use omc_rules::truck_files::{is_tr2_file, trk_twin};
 use omc_rules::catalog::{variant_labels, Variant, bmp_stem, default_laps, race_type_of, Catalog, CatalogTrack, CatalogTruck, HIDDEN_TRACKS, HIDDEN_TRUCKS};
 use openphotex::evo::sit::{is_evo_sit, parse_evo_sit};
-use openphotex::mtm::sit::{is_mtm2_v6_situation, parse_mtm_sit, SitOrigin};
+use openphotex::mtm::sit::{is_mtm2_v6_situation, parse_mtm_sit, MtmSit, SitOrigin};
 use openphotex::mtm::txv::{parse_txv_as_engine, read_txv_info, TxvLine};
 use openphotex::pod::pod_path_title;
 use openphotex::truck::manifest::{parse_truck_manifest, TruckManifest};
 use openphotex::truck::mtm_trk::MtmTrkDialect;
+use openphotex_sim::mtm2::{build_course, wrap_angle, CourseBuildOptions, CourseSegment, SitStraightInput};
 use rayon::prelude::*;
 
 /// The world's side the SIT's coordinates are read against; the catalogue reads only its header and boxes' types.
@@ -53,6 +54,47 @@ fn txv_pairs(lines: &[TxvLine]) -> Vec<(String, String)> {
         }
     }
     pairs
+}
+
+/// A MTM track's lap length in feet from its `*** Course ***` straights: the game's course builder fills in the arcs
+/// between them, and the straights plus arcs are summed. `None` when there is no usable course (the SIT header's
+/// length is the fallback). Terrain does not change the straights or arcs, so flat ground gives the same length.
+fn course_length_ft(straights: &[SitStraightInput]) -> Option<f64> {
+    if straights.is_empty() {
+        return None;
+    }
+    let course = build_course(straights, &|_, _| 0.0, &CourseBuildOptions::default());
+    let total: f64 = course
+        .iter()
+        .map(|s| match s {
+            CourseSegment::Straight(st) => {
+                let (dx, dy, dz) = (st.end[0] - st.start[0], st.end[1] - st.start[1], st.end[2] - st.start[2]);
+                (dx * dx + dy * dy + dz * dz).sqrt()
+            }
+            CourseSegment::Arc(a) => a.radius * wrap_angle(a.exit_angle - a.entry_angle).abs(),
+        })
+        .sum();
+    (total.is_finite() && total > 0.0).then_some(total)
+}
+
+fn mtm_course_length_ft(sit: &MtmSit) -> Option<f64> {
+    let straights: Vec<SitStraightInput> = sit
+        .primary_course
+        .as_ref()?
+        .segments
+        .iter()
+        .map(|s| SitStraightInput {
+            start_ft: s.start_ft,
+            end_ft: s.end_ft,
+            ctype: s.ctype as i32,
+            cspeed_type: s.cspeed_type as i32,
+            cdec_point: s.cdec_point,
+            cspeed: s.cspeed,
+            speed_limit: s.speed_limit,
+            track_width_ft: s.track_width_ft,
+        })
+        .collect();
+    course_length_ft(&straights)
 }
 
 /// `buildCatalog`.
@@ -91,6 +133,8 @@ pub fn build_catalog(vfs: &PodSet) -> Catalog {
         let txv = txv.map(|lines| read_txv_info(&lines));
         let code = sit.track_type_code.unwrap_or(-1.0);
         let race_type = race_type_of(code).to_string();
+        let segment_length = if matches!(race_type.as_str(), "circuit" | "rally" | "summit") { mtm_course_length_ft(&sit) } else { None };
+        let track_length = segment_length.or(sit.track_length.filter(|&l| l > 0.0));
         tracks.push(CatalogTrack {
             path: path.clone(),
             pod: hit.mount.name.clone(),
@@ -110,8 +154,8 @@ pub fn build_catalog(vfs: &PodSet) -> Catalog {
             sonic: sit.sonic_track,
             checkpoints: sit.boxes.iter().filter(|b| b.box_type == 6.0).count() as u32,
             weather_mask: sit.weather_mask.map(|m| m as u32),
-            track_length: sit.track_length,
-            default_laps: default_laps(&race_type, sit.track_length),
+            track_length,
+            default_laps: default_laps(&race_type, track_length),
             race_type,
             ambient_sound: sit.ambient_sound,
             level: sit.lvl_name.clone(),
@@ -446,6 +490,30 @@ mod tests {
         let root = std::env::var_os("OPENMTM2_GAMES").map(PathBuf::from).unwrap_or_else(|| PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join("games"));
         let p = root.join("mtm2");
         p.join("POD.INI").exists().then_some(p)
+    }
+
+    // OpenMTM2 tests/vfs-catalog.test.mjs: a track's segment length is its straights plus the built arcs.
+    #[test]
+    fn a_mtm_courses_length_includes_its_built_arcs() {
+        let straight = |a: [f64; 3], b: [f64; 3]| SitStraightInput {
+            start_ft: a,
+            end_ft: b,
+            ctype: 1,
+            cspeed_type: 0,
+            cdec_point: 0.0,
+            cspeed: 0.0,
+            speed_limit: 0.0,
+            track_width_ft: 32.0,
+        };
+        let square = [
+            straight([0.0, 0.0, 0.0], [1000.0, 0.0, 0.0]),
+            straight([1000.0, 0.0, 0.0], [1000.0, 0.0, 1000.0]),
+            straight([1000.0, 0.0, 1000.0], [0.0, 0.0, 1000.0]),
+            straight([0.0, 0.0, 1000.0], [0.0, 0.0, 0.0]),
+        ];
+        let length = course_length_ft(&square).unwrap();
+        assert!((4000.0..4500.0).contains(&length), "{length} ft: 4000 of straights plus corner arcs");
+        assert_eq!(course_length_ft(&[]), None);
     }
 
     // OpenMTM2 tests/vfs-catalog.test.mjs: the stock tracks and trucks are listed, Torture Pit hidden.
