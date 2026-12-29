@@ -7,6 +7,7 @@
 use super::draw::Image;
 use omc_rules::catalog::Catalog;
 use omc_rules::hall_of_fame::Hall;
+use omc_rules::player_settings::{apply_snapshot, ensure_driver_settings, new_driver_settings, sync_all_drivers, sync_current_driver};
 use omc_rules::profile::{Garage, Profiles};
 use omc_rules::settings::Settings;
 use omc_rules::strings::Strings;
@@ -344,5 +345,49 @@ impl MenuContext<'_> {
         let shown = self.trucks_shown();
         let last = self.data.profiles.current_driver().last_truck.as_deref().and_then(|f| self.catalog.truck(f)).map(|t| t.file.as_str());
         shown.iter().find(|t| Some(t.file.as_str()) == last).or(shown.first()).map(|t| t.file.clone())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn data_with_two_players() -> GameData {
+        let mut profiles = omc_rules::profile::empty_profiles();
+        profiles.add_driver("Bo");
+        profiles.drivers[0].settings = Some(omc_rules::player_settings::snapshot(&Settings { difficulty: 2, ..Default::default() }));
+        profiles.drivers[1].settings = Some(omc_rules::player_settings::snapshot(&Settings { difficulty: 0, ..Default::default() }));
+        profiles.current = 0;
+        GameData {
+            settings: Settings { difficulty: 2, ..Default::default() },
+            profiles,
+            hall: omc_rules::hall_of_fame::empty_hall(),
+            hall_replays: BTreeMap::new(),
+            own_tournaments: Vec::new(),
+            stock_tournaments: Vec::new(),
+            tournament: None,
+            drag_weekend: None,
+            mudroom: MudroomData::default(),
+            dirty: Dirty::default(),
+        }
+    }
+
+    #[test]
+    fn switching_players_brings_their_settings_and_keeps_machines_mounts() {
+        let mut d = data_with_two_players();
+        d.settings.mounts.folder = Some("/games/mtm2".into());
+        assert_eq!(d.select_player("Bo"), None);
+        assert_eq!(d.profiles.current, 1);
+        assert_eq!(d.settings.difficulty, 0);
+        assert_eq!(d.settings.mounts.folder.as_deref(), Some("/games/mtm2"));
+        assert!(d.dirty.settings);
+        assert!(d.dirty.profiles);
+        d.settings.difficulty = 2;
+        assert!(d.sync_current_profile_settings());
+        assert_eq!(d.profiles.drivers[1].settings.as_ref().unwrap().difficulty, 2);
+        assert!(!d.sync_current_profile_settings());
+        assert_eq!(d.select_player("Cy"), None);
+        assert_eq!(d.profiles.drivers.len(), 3);
+        assert_eq!(d.settings.difficulty, 1, "a new player starts from the defaults");
     }
 }
