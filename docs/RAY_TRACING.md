@@ -57,7 +57,8 @@ example `ray tracing: 79 models of 449761 triangles, 2782 instances standing sti
 
 - **Sun shadows** (view.wgsl `sun_shadow_of`): a ray from just off the face, on the sun's side whichever way its
   normal was made, to the sun, 20,000 ft. Where the temporal anti-aliasing gathers frames, each frame's ray goes to a
-  point of the sun's disc (0.008 rad) for a soft edge. A smooth-shaded face turned from the sun is shadowed by its own
+  point of the sun's disc (0.008 rad) for a soft edge. Each 64-frame cycle samples 32 opposite pairs, with
+  separate per-pixel rotations for squared radius and angle. Without temporal accumulation the ray stays centred. A smooth-shaded face turned from the sun is shadowed by its own
   model, which the cascades miss.
 - **Reflections** (rt_shade.wgsl `rt_seen`, water.wgsl, ground.wgsl): a ray along the mirrored view, 4,000 ft; the
   surface it meets is lit as world.wgsl lights it, its own sun shadow by a second ray. A rough surface spreads its ray
