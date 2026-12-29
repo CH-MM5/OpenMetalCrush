@@ -35,6 +35,7 @@ pub mod drawn_ground;
 pub mod evo_grass;
 pub mod evo_life;
 pub mod evo_engine;
+pub mod evo_suspension;
 pub mod evo_particles;
 pub mod extension_settings;
 pub mod extensions;

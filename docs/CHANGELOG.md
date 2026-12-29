@@ -40,6 +40,13 @@
   model's shiny flag lacquered it. That flag now counts on a track only with a normal map or a material record.
 - **A message or the question whether to quit takes every click and key.** The Races, Tournament and drag weekend
   screens still took them underneath, so Cancel could open the track's details over the question (`ui.rs` `held`).
+- **Parts with an animated texture glow, as in Community Patch 4.** On ZooN MooN in Pitch Black the track lights'
+  lamps, the lightning, the flag and the static now stay bright. Only the animated part glows, not the post or tower
+  that carries it. (`track_scene.rs` `full_bright`)
+- **4x4 Evolution trucks have their suspension**: the drive shafts, control arms, shocks, leaf springs and driveshaft,
+  each as the truck's `.TRK` asks. The game makes them in code, so no model file holds them, and trucks without a solid
+  axle (the race trucks, HumEVsRE.POD's Hummer) stood on nothing. AMT.TRK's bars and shocks, which OpenMTM2 had,
+  are drawn too. (`omc-rules` `evo_suspension.rs`)
 
 ## v0.8.2_b2
 

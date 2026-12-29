@@ -410,6 +410,8 @@ pub struct TruckSuspension {
     pub driveshaft: [f64; 3],
     pub shock_texture_name: String,
     pub bar_texture_name: String,
+    /// A 4x4 Evolution truck's instead (foreign-truck-build.js `evoSuspension`).
+    pub evo: Option<omc_rules::evo_suspension::EvoSuspension>,
     pub shock_texture: Option<TextureId>,
     pub bar_texture: Option<TextureId>,
 }

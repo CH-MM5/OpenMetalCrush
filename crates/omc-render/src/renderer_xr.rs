@@ -704,16 +704,13 @@ impl Renderer {
                         for k in (0..2u32).filter(|&k| !look.hidden_axles[k as usize]) {
                             truck_draws.extend(model.shaft.iter().map(|dr| (dr, base + 7 + k)));
                         }
-                        let (bars, shocks) = crate::truck_parts::ribbon_vertices(&d.pose, &model.hubs, &r, crate::truck_parts::eye_in_body(&body, eye));
+                        let (bars, shocks) = crate::truck_parts::ribbon_vertices(&d.pose, &model.hubs, &r, crate::truck_parts::eye_in_body(&body, eye), look.hidden_axles);
                         for ((mut verts, mat), pbr_idx) in [(bars, r.bar), (shocks, r.shock)].into_iter().zip(model.ribbon_pbr) {
-                            let half = verts.len() / 2;
-                            for (k, v) in verts.iter_mut().enumerate() {
-                                if look.hidden_axles[usize::from(k >= half)] {
-                                    v.pos = [0.0; 3];
-                                }
-                                if let Some(idx) = pbr_idx {
-                                    v.ext = [idx, 0];
-                                }
+                            if verts.is_empty() {
+                                continue;
+                            }
+                            if let Some(idx) = pbr_idx {
+                                verts.iter_mut().for_each(|v| v.ext = [idx, 0]);
                             }
                             let array = mat.texture.map(|t| t.array as usize + 1).unwrap_or(0);
                             let key = PipeKey { double_sided: true, pbr: pbr_idx.is_some(), ..Default::default() };

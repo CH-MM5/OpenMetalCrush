@@ -473,6 +473,9 @@ pub struct TruckRibbons {
     pub driveshaft: [f64; 3],
     pub bar: Material,
     pub shock: Material,
+    /// A 4x4 Evolution truck's parts instead (game/evo-suspension.js): flat pieces, not ribbons that face the eye, and
+    /// neither offset is used.
+    pub evo: Option<omc_rules::evo_suspension::EvoSuspension>,
 }
 
 /// A chunk of the drawn ground (worker/relief-mesh.js `chunks`): 64 x 64 cells at `row`, `col`, a run of its level's

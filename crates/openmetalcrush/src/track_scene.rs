@@ -490,6 +490,9 @@ fn model_material_ctx(p: &mut Packer<'_>, r: &RenderData, m: &ModelMesh, look: L
         p.cp4_mips.extend((t.layer..t.layer + frames.max(1) as u32).map(|l| (t.array, l)));
     }
     let lit = if look == Look::Classic { Lighting::Flat } else { Lighting::Smooth };
+    // A scenery part whose texture runs through a cycle glows (`fullBright`), as Community Patch 4 draws it: at its own
+    // brightness in every weather, pitch black included. The part alone, not its model, and not with a material record.
+    let full_bright = frames > 1 && m.material.is_none() && m.opacity.is_none() && ctx.scope == MaterialScope::TrackModel;
     let plain = Material {
         texture,
         color: if texture.is_some() { [255; 4] } else { rgb(m.color.unwrap_or(0x808080)) },
@@ -497,7 +500,7 @@ fn model_material_ctx(p: &mut Packer<'_>, r: &RenderData, m: &ModelMesh, look: L
         double_sided: m.double_sided,
         lamp: lamp_of(&m.texture_name),
         blended: m.blended,
-        lighting: if m.emissive { Lighting::Unlit } else { lit },
+        lighting: if m.emissive || full_bright { Lighting::Unlit } else { lit },
         depth_bias: false,
         frames,
         frame_seconds: m.frame_seconds,
@@ -2055,6 +2058,7 @@ fn truck_model(p: &mut Packer<'_>, r: &RenderData, t: &TruckRender, look: Look) 
         driveshaft: s.driveshaft,
         bar: ribbon(p, s.bar_texture, &s.bar_texture_name),
         shock: ribbon(p, s.shock_texture, &s.shock_texture_name),
+        evo: s.evo,
     });
     // Stock flare sprites carry no glass outline. Use the optical glow for those, and otherwise
     // keep the original lamp bitmap, including its own falloff.
@@ -2293,6 +2297,25 @@ mod tests {
         let m = model_material(&mut Packer::default(), &RenderData::default(), &mesh, Look::Enhanced);
         assert_eq!((m.color[3], m.blended, m.cutout, m.double_sided, m.writes_depth()), (64, true, false, true, false));
         assert_eq!(m.frame_seconds, 1.0 / 64.0);
+    }
+
+    /// ZooN MooN's track lights (TRACKL~1.BIN: FULBLACK and FULYELLO in turn): the lamps glow in pitch black, the post
+    /// that carries them does not, nor a truck's part, nor one with a material record.
+    #[test]
+    fn a_scenery_part_with_a_texture_cycle_glows() {
+        let texture = |name: &str| omc_assets::render_data::Texture { name: name.into(), width: 2, height: 2, rgba: vec![255; 16], source: omc_assets::render_data::ArtSource::Raw, has_alpha: false };
+        let r = RenderData { textures: vec![texture("FULBLACK.RAW"), texture("FULYELLO.RAW")], ..Default::default() };
+        let lamp = ModelMesh { texture: Some(0), frame_textures: vec![Some(0), Some(1)], frame_seconds: 0.4959, ..Default::default() };
+        let post = ModelMesh { texture: Some(0), ..Default::default() };
+        for look in [Look::Classic, Look::Enhanced] {
+            let of = |m: &ModelMesh, scope| model_material_ctx(&mut Packer::default(), &r, m, look, PbrCtx { scope, ..Default::default() });
+            let m = of(&lamp, MaterialScope::TrackModel);
+            assert_eq!((m.lighting, m.frames, m.frame_seconds, m.weather_shade), (Lighting::Unlit, 2, 0.4959, false));
+            assert_ne!(of(&post, MaterialScope::TrackModel).lighting, Lighting::Unlit);
+            assert_ne!(of(&lamp, MaterialScope::TruckBody).lighting, Lighting::Unlit);
+            let recorded = ModelMesh { material: Some(record(mrglmat::LIT)), ..lamp.clone() };
+            assert_ne!(of(&recorded, MaterialScope::TrackModel).lighting, Lighting::Unlit);
+        }
     }
 
     fn material_of(flags: u32) -> Material {

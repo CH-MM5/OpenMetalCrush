@@ -2889,17 +2889,13 @@ impl Renderer {
                     for k in (0..2u32).filter(|&k| !look.hidden_axles[k as usize]) {
                         truck_draws.extend(model.shaft.iter().map(|dr| (dr, base + 7 + k)));
                     }
-                    let (bars, shocks) = crate::truck_parts::ribbon_vertices(&d.pose, &model.hubs, &r, crate::truck_parts::eye_in_body(&body, eye));
+                    let (bars, shocks) = crate::truck_parts::ribbon_vertices(&d.pose, &model.hubs, &r, crate::truck_parts::eye_in_body(&body, eye), look.hidden_axles);
                     for ((mut verts, mat), pbr_idx) in [(bars, r.bar), (shocks, r.shock)].into_iter().zip(model.ribbon_pbr) {
-                        // The parts come axle by axle, front first: a lost axle's are folded to nothing.
-                        let half = verts.len() / 2;
-                        for (k, v) in verts.iter_mut().enumerate() {
-                            if look.hidden_axles[usize::from(k >= half)] {
-                                v.pos = [0.0; 3];
-                            }
-                            if let Some(idx) = pbr_idx {
-                                v.ext = [idx, 0];
-                            }
+                        if verts.is_empty() {
+                            continue;
+                        }
+                        if let Some(idx) = pbr_idx {
+                            verts.iter_mut().for_each(|v| v.ext = [idx, 0]);
                         }
                         let array = mat.texture.map(|t| t.array as usize + 1).unwrap_or(0);
                         let key = PipeKey { double_sided: true, pbr: pbr_idx.is_some(), ..Default::default() };
@@ -6125,6 +6121,14 @@ mod present_mode_tests {
         // 32 frames in, back at the first of 8; seven fifteenths in, the second of 3.
         assert_eq!(at[0], [0.0, 0.0, 1.0, 0.0]);
         assert_eq!(cycle_frames(&geo.cycles, 5.0 / 64.0 + 1e-6)[0], [0.0, 5.0, 1.0, 0.0]);
+        // ZooN MooN's track lights (0.4959 s a frame), lightning (0.248) and static (0.0496) over a minute, at any
+        // frame rate: as often as Community Patch 4 changes them.
+        for (frames, seconds, changes) in [(2, 0.4959, 120), (3, 0.248, 241), (2, 0.0496, 1209)] {
+            for fps in [60, 144, 1000] {
+                let at = |f: u32| cycle_frames(&[(frames, seconds)], f as f64 / fps as f64)[0][1];
+                assert_eq!((1..=60 * fps).filter(|&f| at(f) != at(f - 1)).count(), changes, "{seconds} s at {fps} fps");
+            }
+        }
         // Past the 31st, one with as many frames.
         for k in 0..40 {
             geo.register_cycle(&part(2, 1.0 + k as f32));
