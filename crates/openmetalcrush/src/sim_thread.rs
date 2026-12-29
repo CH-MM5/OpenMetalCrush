@@ -251,23 +251,23 @@ impl HardGhostState {
 
 /// How long a solid ghost blends from its new grid slot onto its recorded replay line after the green.
 const HARD_GHOST_GRID_BLEND_S: f64 = 0.8;
-/// FIRM: a bump is carried off the recorded line by at most this far before the helicopter is called. A light rub
-/// stays on the rail; a solid hit that knocks the ghost this far off its line goes loose and gets recovered.
-const FIRM_RUB_RELEASE_FT: f64 = 8.0;
+/// FIRM: a bump is carried off the recorded line by at most this far before the helicopter is called. Light and
+/// moderate hits just wobble the ghost off its line and let it drift back; only a heavier hit that knocks it much
+/// farther off route goes loose and gets recovered.
+const FIRM_RUB_RELEASE_FT: f64 = 18.0;
 /// FIRM: a bump may also twist the ghost this far off its recorded heading before the helicopter is called.
-const FIRM_RUB_RELEASE_YAW: f64 = 0.4;
-/// FIRM: time constant for a small rub to be interpolated smoothly back onto the recorded line.
-const FIRM_RUB_SPRING_S: f64 = 0.85;
+const FIRM_RUB_RELEASE_YAW: f64 = 0.65;
+/// FIRM: time constant for a wobble to be carried smoothly back onto the recorded line.
+const FIRM_RUB_SPRING_S: f64 = 1.2;
 /// FIRM: a single contact with the live truck changing the ghost's body velocity by more than this (ft/s) knocks
-/// it loose at once rather than waiting for the carried offset to accumulate. With the stock collision force now
-/// reaching the ghost body this is a real velocity change; even a moderate race-speed bump sends it to recovery,
-/// while a very light rub still eases back on the rail.
-const FIRM_HARD_HIT_DV_FT_S: f64 = 6.0;
+/// it off course at once rather than letting it wobble back. With the stock collision force now reaching the ghost
+/// body this is a real velocity change: light hits stay on the rail and recover, heavier ones go loose for recovery.
+const FIRM_HARD_HIT_DV_FT_S: f64 = 14.0;
 /// FIRM: a brush against scenery or another ghost only releases a hard hit above this much body-velocity change
 /// (ft/s); a light glance does not call the helicopter or build up into one.
 const FIRM_GLANCING_HIT_DV_FT_S: f64 = 22.0;
-/// FIRM: how long a released ghost stays a loose physical truck before the helicopter starts carrying it back.
-const FIRM_LOOSE_S: f64 = 2.0;
+/// FIRM: how long a released ghost stays a loose physical truck off course before the helicopter starts bringing it back.
+const FIRM_LOOSE_S: f64 = 3.0;
 /// FIRM: how long the helicopter takes to bring a loose ghost back to its recorded place and time.
 const FIRM_RETURN_S: f64 = 5.0;
 /// FIRM: how high the return flight lifts the ghost truck, in feet.
@@ -1564,7 +1564,7 @@ mod tests {
         let nudged = ghost.rub_offset[0];
         assert!(nudged > 0.0 && nudged < 0.6, "the tiny rub nudges it partway: {nudged}");
         let mut last = nudged;
-        for _ in 0..240 {
+        for _ in 0..600 {
             let actual = [rec_pos[0] + ghost.rub_offset[0], rec_pos[1], rec_pos[2] + ghost.rub_offset[2]];
             let released = firm_rub_after_step(&mut ghost, rec_pos, rec_euler, actual, rec_euler, false, false, STEP);
             assert!(!released);
@@ -1610,15 +1610,15 @@ mod tests {
         // One hard hit throws it off course at once; a scenery hit that spins it far off heading does too.
         let mut ghost = ghost_following(&session);
         ghost.phase = FirmPhase::Solid;
-        assert!(firm_rub_after_step(&mut ghost, rec_pos, rec_euler, [rec_pos[0] + 24.0, 110.0, rec_pos[2]], rec_euler, true, false, STEP));
+        assert!(firm_rub_after_step(&mut ghost, rec_pos, rec_euler, [rec_pos[0] + FIRM_RUB_RELEASE_FT + 2.0, 110.0, rec_pos[2]], rec_euler, true, false, STEP));
         let mut ghost = ghost_following(&session);
         ghost.phase = FirmPhase::Solid;
         assert!(firm_rub_after_step(&mut ghost, rec_pos, rec_euler, rec_pos, [0.0, 0.0, FIRM_RUB_RELEASE_YAW + 0.1], false, true, STEP));
 
         // A single contact that kicks the ghost's velocity this hard releases it even without a big offset;
         // a light rub's small velocity change does not.
-        assert!(firm_velocity_kick([0.0, 0.0, 20.0], [0.0, 0.0, 12.0]) > FIRM_HARD_HIT_DV_FT_S, "8 ft/s kick knocks it loose for recovery");
-        assert!(firm_velocity_kick([0.0, 0.0, 20.0], [0.0, 0.0, 17.0]) <= FIRM_HARD_HIT_DV_FT_S, "3 ft/s kick is only a light rub");
+        assert!(firm_velocity_kick([0.0, 0.0, 20.0], [0.0, 0.0, 5.0]) > FIRM_HARD_HIT_DV_FT_S, "15 ft/s kick knocks it off course for recovery");
+        assert!(firm_velocity_kick([0.0, 0.0, 20.0], [0.0, 0.0, 12.0]) <= FIRM_HARD_HIT_DV_FT_S, "8 ft/s kick is only a wobble");
         assert!(FIRM_GLANCING_HIT_DV_FT_S > FIRM_HARD_HIT_DV_FT_S, "a scenery or ghost brush needs a harder hit than the live truck");
     }
 
