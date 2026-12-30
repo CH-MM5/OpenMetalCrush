@@ -1,5 +1,5 @@
 //! About, ported from OpenMTM2 `src/ui/screens/about.js` on the original About screen's layout (MONSTER_EXE_ANALYSIS.md
-//! 1): the product's version at the top right, the text box with the product's line
+//! 1): the project's and the product's names with the version and build at the top, the text box with the product's line
 //! and the original game's credit lines (`UI\LEGAL.TXT`), and the credits box rolling OpenMTM2's credits, then the
 //! game's own `CREDLIST.BMP`. When the roll is over the screen leaves by itself, as Continue does. The roll's text is
 //! in Arial at about.js `fontOf`'s sizes, the boxes' at screens.css `.stage-panel-aboutInfo` (12 px) and
@@ -36,9 +36,10 @@ fn line_height(k: CreditKind) -> f32 {
     }
 }
 
-/// What the About screen writes: the product and its version at the top right, and the text box's paragraphs.
+/// What the About screen writes: the two lines at the top (the project, then the product with its version and build), and
+/// the text box's paragraphs.
 struct AboutText {
-    version: (String, String),
+    title: [String; 2],
     text: Vec<String>,
 }
 
@@ -46,14 +47,14 @@ struct AboutText {
 fn translated_about(ctx: &MenuContext, legal_raw: Option<&str>) -> AboutText {
     let (product, version) = ctx.product;
     let legal = original_legal_lines(legal_raw);
-    // The version is in the box above; the text does not say it again (OMC, user 2026-12-14).
+    // The version is in the lines above; the text does not say it again (OMC, user 2026-12-14).
     let mut text = vec![ctx.t("<<1>> is an open-source reimplementation of Monster Truck Madness 2 that plays from your own copy of the game. Apache License 2.0.", &[product])];
     if !legal.is_empty() {
         text.push(String::new());
         text.push(ctx.tr("Original game"));
         text.extend(legal);
     }
-    AboutText { version: (ctx.tr(product), ctx.t("Version <<1>>, build <<2>>", &[version, ctx.build])), text }
+    AboutText { title: [ctx.tr("OpenMTM2 project"), ctx.t("<<1>> <<2>> build <<3>>", &[product, &format!("v{version}"), ctx.build])], text }
 }
 
 pub struct About {
@@ -77,15 +78,15 @@ impl Screen for About {
             return Nav::Bar(a);
         }
         let about = translated_about(ctx, self.legal.as_deref());
-        let (info, text) = if out.art { ([400.0, 10.0, 200.0, 72.0], [10.0, 205.0, 355.0, 260.0]) } else { ([24.0, 64.0, 340.0, 28.0], [24.0, 100.0, 340.0, 290.0]) };
+        let (info, text) = if out.art { ([400.0, 10.0, 200.0, 72.0], [10.0, 205.0, 355.0, 260.0]) } else { ([24.0, 64.0, 340.0, 40.0], [24.0, 110.0, 340.0, 280.0]) };
         if !out.art {
-            ui.panel(info);
             ui.panel(text);
         }
-        // `.about-caption` in gold and `.about-value` beside it, at 12 px.
-        let (info_font, y) = (FontKind::Px(12), info[1] + 6.0);
-        let x = info[0] + 16.0 + ui.text(info_font, info[0] + 8.0, y, &about.version.0, colors::GOLD);
-        ui.text_in(info_font, [x, y, info[0] + info[2] - 8.0 - x, ui.line_height(info_font)], &about.version.1, colors::WHITE, Align::Left);
+        // `.about-title-line`: bold 13 px, 1.35 apart, with no panel under them.
+        for (i, line) in about.title.iter().enumerate() {
+            let y = info[1] + 2.0 + i as f32 * 17.55;
+            ui.text_in(FontKind::Bold, [info[0] + 8.0, y, info[2] - 16.0, ui.line_height(FontKind::Bold)], line, colors::WHITE, Align::Left);
+        }
         // `.stage-panel` padding (6 px, 8 px), `.about-line` 1.35 apart, `.about-gap` 0.7 em.
         let mut y = text[1] + 7.0;
         for line in &about.text {

@@ -33,6 +33,8 @@
 - **Trees of 4x4 Evolution tracks are solid, and lean when a truck pushes them.** They were not solid at all. As in
   4x4 Evolution 2, the trunk stops the truck and the tree leans up to 10 degrees while it is pushed, less the thicker it is.
 - **A fly-by has the loading bar.** The menu no longer freezes while its track is built.
+- **About** names the project, then OpenMetalCrush with its version and build, in bold on the menu's own background.
+- OpenPhotex 1.7.10.
 - OpenPhotex: an optional wheel hook in the MTM truck step (`wheel_hook.rs`).
 - **Races screen redone on the modern menus.** A tab for each game with tracks (MTM2 with MTM1's, EVO with both
   Evolutions, CPR, TV/F3, HB), no header row, and more room for the names. The track's picture has the games' own shape

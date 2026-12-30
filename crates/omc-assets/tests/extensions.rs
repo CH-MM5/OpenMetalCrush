@@ -28,15 +28,6 @@ fn mounted(name: &str) -> Mount {
     mount_file_as(&fixture(name), name, "MTM2").expect("the sample")
 }
 
-/// SIMDRIVE.POD is not in the repository yet: its tests pass without running where it is missing.
-fn without_simdrive() -> bool {
-    let missing = !fixture("SIMDRIVE.POD").exists();
-    if missing {
-        eprintln!("skipped: no SIMDRIVE.POD in the fixtures");
-    }
-    missing
-}
-
 fn trace(name: &str) -> Value {
     serde_json::from_slice(&std::fs::read(fixture(name)).unwrap()).unwrap()
 }
@@ -112,9 +103,6 @@ fn a_race_with_mtm_drivetrain_goes_as_in_openmtm2() {
 
 #[test]
 fn a_race_with_simulation_drivetrain_goes_as_in_openmtm2() {
-    if without_simdrive() {
-        return;
-    }
     let theirs = trace("simdrive-trace.json");
     let changed = json!({ "frontDiff": "open", "centerDiff": "limited", "rearDiff": "locked", "frontShare": 35, "diesel": true, "fiveSpeed": true, "supercharger": true, "nitrous": true, "powerShare": 130 });
     for rules in ["mtm2", "cp4"] {
@@ -133,9 +121,6 @@ fn a_race_with_simulation_drivetrain_goes_as_in_openmtm2() {
 /// A 4x4 Evolution vehicle on its own physics, and what the script draws of it.
 #[test]
 fn an_evolution_vehicle_with_simulation_drivetrain_and_its_readout_are_openmtm2s() {
-    if without_simdrive() {
-        return;
-    }
     let theirs = trace("simdrive-evo-trace.json");
     for (rules, drive_type) in [("evo1", 1), ("evo2", 2)] {
         let mut settings = Settings::default();
@@ -216,9 +201,6 @@ fn two_trucks(mutators: Vec<RaceMutator>) -> Session {
 
 #[test]
 fn a_crash_the_sounds_and_the_exhaust_of_simulation_drivetrain_are_openmtm2s() {
-    if without_simdrive() {
-        return;
-    }
     let loud = json!({ "frontDiff": "open", "centerDiff": "limited", "rearDiff": "locked", "frontShare": 35, "diesel": true, "fiveSpeed": true, "supercharger": true, "nitrous": true, "powerShare": 130, "flames": true, "smoke": true });
     let mut settings = Settings::default();
     settings.extension_trucks.insert("simulation-drivetrain".into(), json!({ "BIGFOOT.TRK": loud }));

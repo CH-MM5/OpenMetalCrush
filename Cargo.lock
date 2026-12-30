@@ -2351,14 +2351,14 @@ dependencies = [
 
 [[package]]
 name = "openphotex"
-version = "1.7.9"
+version = "1.7.10"
 dependencies = [
  "serde",
 ]
 
 [[package]]
 name = "openphotex-sim"
-version = "1.7.9"
+version = "1.7.10"
 dependencies = [
  "openphotex",
  "serde",
