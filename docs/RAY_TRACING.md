@@ -52,6 +52,9 @@ example `ray tracing: 79 models of 449761 triangles, 2782 instances standing sti
   and others from the shader's ray. A shader's own ray named `desc` was read as itself, uninitialised, so on a Mac no
   ray met anything: no traced shadow, reflection or occlusion (fixed 2026-12-17). rt.wgsl's ray is `along`, and
   shader.rs `no_ray_reads_itself_on_metal` checks every traced variant's Metal source for a local that copies itself.
+- On Apple's chips a race with rays is never multisampled: rays traced from an MSAA picture took 200 to 350 ms a frame on
+  an M5 (sun shadows alone, 2026-12-30), then the work failed and the picture stayed black. TAA and no anti-aliasing ran
+  at full speed. `RenderVisuals::traced` puts SMAA in MSAA's place there. Why MSAA costs so much is not known.
 
 ## The parts
 

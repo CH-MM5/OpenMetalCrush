@@ -3,7 +3,7 @@
 enable wgpu_ray_query;
 #define_import_path omc::pbr
 #import omc::view::view
-#import omc::light::{sun_light, ambient_light, model_pools, pool_spot}
+#import omc::light::{sun_light, ambient_light, ambient_at, model_pools, pool_spot}
 #ifdef RT_LAMP_SHADOWS
 #import omc::rt::{rt_blocked, RT_MASK_ALL, RT_MASK_CARDS}
 #import omc::light::owner_exit
@@ -187,13 +187,18 @@ fn pbr_direct_light(s: PbrSurface, v: vec3<f32>, l: vec3<f32>, radiance: vec3<f3
 // Indirect hemisphere diffuse + split-sum specular IBL (base + clearcoat).
 // `env_base` and `env_coat` are the pre-blurred sky/ground/RT reflection colors along `reflect(-v, n)`.
 fn pbr_indirect_light(s: PbrSurface, v: vec3<f32>, env_base: vec3<f32>, env_coat: vec3<f32>) -> vec3<f32> {
+    return pbr_indirect_light_at(s, v, env_base, env_coat, false);
+}
+
+// `pbr_indirect_light`, inside the 3D cockpit where `cab` (light.wgsl `ambient_at`).
+fn pbr_indirect_light_at(s: PbrSurface, v: vec3<f32>, env_base: vec3<f32>, env_coat: vec3<f32>, cab: bool) -> vec3<f32> {
     let ndv = max(dot(s.normal, v), 1e-4);
     let r = clamp(s.roughness, 0.04, 1.0);
     let f0 = mix(vec3<f32>(s.f0_dielectric), s.albedo, s.metallic);
 
     let f_ibl = pbr_f_schlick_rough(ndv, f0, r);
     let kd = (vec3<f32>(1.0) - f_ibl) * (1.0 - s.metallic);
-    let diffuse_ibl = kd * s.albedo * (ambient_light(s.normal) / PBR_PI) * s.ao;
+    let diffuse_ibl = kd * s.albedo * (ambient_at(s.normal, cab) / PBR_PI) * s.ao;
 
     // Specular occlusion derived from AO and roughness (Lagarde horizon specular AO).
     let spec_ao = clamp(pow(ndv + s.ao, exp2(-16.0 * r - 1.0)) - 1.0 + s.ao, 0.0, 1.0);

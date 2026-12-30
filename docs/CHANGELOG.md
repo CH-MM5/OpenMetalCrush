@@ -1,6 +1,6 @@
 # Changelog
 
-## v0.8.3
+## v0.9.0
 
 - **Extension Manager** (Options, Extensions), as in OpenMTM2: every extension in one list by name,
   and beside it the chosen one's category, version, author and the game versions it works in, its settings, and a button
@@ -97,6 +97,15 @@
   with the headlights (where they are is from OpenMetalCrush PR #48 by och-dx); rubber and padding are dull and the metal
   shines, as the files' reversed shine masks mean it. The 3D cockpit's normal and occlusion maps are loaded.
   (`omc-assets` `cockpit_atlas.rs`)
+- **OpenPhotex's newest fixes** (1.7.9, after 8fae578): MOD music plays arpeggios, loops and repeated rows right, a "->" or
+  "//" inside quotes no longer splits a line of a 4x4 Evolution script, and damaged files with impossible counts no longer
+  hang the game.
+- **The finder (F) works with Community Patch 4's new cockpit.pod in the place of the game's own.** Its art is only in the
+  original COCKPIT.POD, so nothing was drawn. The game now draws the ring, arrow and dot itself where the art is missing.
+- **The 3D cockpit is no longer pale and blue-gray in the shade.** Natural light lit the inside of the cab with the whole
+  blue sky, as if it had no roof. That light is now half as strong there, and nearly neutral. (`light.wgsl` `cab_tint`)
+- **No more black screen on a Mac with ray tracing and MSAA.** Together they took a third of a second a frame until the
+  picture went black. SMAA takes MSAA's place while ray tracing is on (`visuals.rs` `traced_aa`).
 - **Knocked objects no longer vanish** (PR #57 by CH-MM5). A placed model with a placement knocked loose (signs, cones,
   crates, posts) could be left out of the picture by its old box, where it had stood. It is now always drawn from the
   frame it first moves (`occlusion.rs` `prepare_culled`, `renderer.rs`).

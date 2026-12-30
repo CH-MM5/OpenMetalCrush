@@ -8,7 +8,7 @@
 #else
 #import omc::view::sky_turns
 #endif
-#import omc::light::{lambert_foliage, tone}
+#import omc::light::{lambert_foliage, cab_tint, tone}
 #import omc::gloss::{gloss_round, shine}
 #ifdef RT_REFLECTIONS
 #import omc::rt_shade::rt_seen
@@ -25,12 +25,12 @@
 // Community Patch 3's shading (track-scene.js `modelMaterial`): a lit record's Phong, the sky it mirrors and its
 // Fresnel term, a normal map and occlusion. Only the parts that have it are drawn by this variant (renderer.rs
 // `PipeKey::cp3`), so the game's own art keeps the Lambert above.
-#import omc::light::{sun_light, ambient_light}
+#import omc::light::{sun_light, ambient_at}
 #endif
 #ifdef PBR
 // Physically based material layers (pbr.wgsl, docs/PBR_MATERIALS.md): Cook-Torrance GGX, automotive clearcoat,
 // mipmapped sky IBL, tangent-space normals, packed ORM+clearcoat maps, emissive maps and weather wetness.
-#import omc::pbr::{PbrSurface, pbr_perturb_normal, pbr_wet_surface, pbr_sun_light, pbr_indirect_light, pbr_sky_radiance}
+#import omc::pbr::{PbrSurface, pbr_perturb_normal, pbr_wet_surface, pbr_sun_light, pbr_indirect_light_at, pbr_sky_radiance}
 #ifdef POOLS
 #import omc::pbr::pbr_pools_light_of
 #endif
@@ -631,7 +631,14 @@ fn fs_main(in: VertexOut, @builtin(front_facing) front: bool) -> @location(0) ve
             env_coat = mix(env_coat, rt_hit.rgb, rt_hit.a);
         }
 #endif
-        rgb = pbr_sun_light(surf, view_dir, shadow) + pbr_indirect_light(surf, view_dir, env_base, env_coat);
+        let in_cab = (in.inst_flags & 2u) != 0u;
+#ifdef NATURAL_LIGHT
+        if in_cab {
+            env_base = cab_tint(env_base);
+            env_coat = cab_tint(env_coat);
+        }
+#endif
+        rgb = pbr_sun_light(surf, view_dir, shadow) + pbr_indirect_light_at(surf, view_dir, env_base, env_coat, in_cab);
 #ifdef POOLS
         rgb += pbr_pools_light_of(surf, in.world, view_dir, (in.inst_flags & 1u) != 0u, true, (in.inst_flags & 2u) != 0u);
 #endif
@@ -660,7 +667,7 @@ fn fs_main(in: VertexOut, @builtin(front_facing) front: bool) -> @location(0) ve
         let ao = select(1.0, cp3_ao, ((in.ext.x >> 17u) & 1u) != 0u);
         let cp3_nl = dot(n, view.sun.xyz);
         let irradiance = sun_light() * mix(max(cp3_nl, 0.0), abs(cp3_nl), foliage) * shadow;
-        rgb = albedo * (ambient_light(n) * ao * occlusion + irradiance) / CP3_PI;
+        rgb = albedo * (ambient_at(n, (in.inst_flags & 2u) != 0u) * ao * occlusion + irradiance) / CP3_PI;
         let spec = (in.ext.x >> 18u) & 3u;
         if spec != 0u {
             // Black, Community Patch 3's shine (`CP3_SHINE`), three.js's default 0x111111 in linear light.
@@ -675,7 +682,7 @@ fn fs_main(in: VertexOut, @builtin(front_facing) front: bool) -> @location(0) ve
             rgb += irradiance * ((f0 * (1.0 - fr) + fr) * 0.25 * d) * cp3_strength * step(1e-4, view.gloss_sun.w);
         }
 #else
-        rgb = lambert_foliage(albedo, n, shadow, foliage, occlusion);
+        rgb = lambert_foliage(albedo, n, shadow, foliage, occlusion, (in.inst_flags & 2u) != 0u);
 #endif
 #ifdef POOLS
         rgb += albedo * pools_light_of(in.world, n, (in.inst_flags & 1u) != 0u, true, (in.inst_flags & 2u) != 0u) / 3.14159265;

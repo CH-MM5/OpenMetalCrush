@@ -96,6 +96,13 @@ impl Default for RenderVisuals {
     }
 }
 
+/// The anti-aliasing a race with ray tracing (`rays`) is drawn with. On Apple's graphics chips (`apple`) rays traced from
+/// a multisampled picture take some 60 times as long: a third of a second a frame on an M5, until the system stops the
+/// work and the picture stays black. SMAA takes MSAA's place there; TAA, SMAA, FXAA and no anti-aliasing are not slowed.
+fn traced_aa(aa: AaChoice, rays: bool, apple: bool) -> AaChoice {
+    if apple && rays && matches!(aa, AaChoice::Msaa | AaChoice::Auto) { AaChoice::Smaa } else { aa }
+}
+
 impl RenderVisuals {
     /// The switches of `settings` for a race in the enhanced look (`enhanced`) or the classic one.
     pub fn from_settings(settings: &Settings, enhanced: bool) -> RenderVisuals {
@@ -145,6 +152,7 @@ impl RenderVisuals {
         if self.rt.reflections {
             self.ssr = false;
         }
+        self.aa = traced_aa(self.aa, self.rt.any(), cfg!(target_vendor = "apple"));
         self
     }
 
@@ -294,6 +302,22 @@ mod tests {
         assert!(dry.rt.reflections);
         let unlit = RenderVisuals::from_settings(&Settings { rt_lamp_shadows: true, ..Default::default() }, true).traced(true);
         assert!(unlit.rt.lamp_shadows && !unlit.defines().contains(&"RT_LAMP_SHADOWS"));
+    }
+
+    /// MSAA and rays are never drawn together on a Mac, where they turn the picture black.
+    #[test]
+    fn msaa_gives_way_to_smaa_with_rays_on_apple_chips() {
+        assert_eq!(traced_aa(AaChoice::Msaa, true, true), AaChoice::Smaa);
+        assert_eq!(traced_aa(AaChoice::Msaa, false, true), AaChoice::Msaa);
+        assert_eq!(traced_aa(AaChoice::Msaa, true, false), AaChoice::Msaa);
+        for aa in [AaChoice::Off, AaChoice::Fxaa, AaChoice::Smaa, AaChoice::Taa] {
+            assert_eq!(traced_aa(aa, true, true), aa);
+        }
+        let v = RenderVisuals::from_settings(&Settings { aa: AaChoice::Msaa, rt_shadows: true, ..Default::default() }, true);
+        assert_eq!(v.traced(false).aa, AaChoice::Msaa, "a card that traces no rays keeps MSAA");
+        if cfg!(target_vendor = "apple") {
+            assert_eq!(v.traced(true).aa, AaChoice::Smaa);
+        }
     }
 
     /// The realistic sky is off by default; on, it has the clouds' step the settings ask for, and what mirrors the sky
