@@ -1479,18 +1479,18 @@ impl<'a> Ui<'a> {
                 if n > 0 {
                     h = Some(match (d, h) {
                         (Dir::Up | Dir::Left, Some(k)) => k.saturating_sub(1),
-                        (Dir::Up | Dir::Left, None) => 0,
+                        (Dir::Up | Dir::Left, None) => top.min(n - 1),
                         (_, Some(k)) => (k + 1).min(n - 1),
-                        (_, None) => 0,
+                        (_, None) => top.min(n - 1),
                     });
                 }
             }
             let max_top = n.saturating_sub(shown);
-            if let Some(k) = h {
-                if k < top {
-                    top = k;
-                } else if k >= top + shown {
-                    top = k + 1 - shown;
+            // Only navigation should reveal the highlight. A mouse hover can
+            // remain on a distant row while the user scrolls with the bar.
+            if self.moved.is_some() {
+                if let Some(k) = h {
+                    top = top.clamp((k + 1).saturating_sub(shown), k);
                 }
             }
             self.state.popup_list = Some(list);
@@ -1537,6 +1537,8 @@ impl<'a> Ui<'a> {
                 let share = ((p[1] - b[1] - thumb_h / 2.0) / (b[3] - thumb_h).max(1.0)).clamp(0.0, 1.0);
                 top = (share * max_top as f32).round() as usize;
             }
+            // Never accept an invisible choice after manually scrolling.
+            h = h.filter(|&k| (top..top + shown).contains(&k));
             if self.accept && self.state.focus == Some(id) {
                 self.accept = false;
                 match h.filter(|&k| k < n) {
@@ -2491,6 +2493,13 @@ mod tests {
         let foot = [10.0 + 200.0 - 5.0, 30.0 + 12.0 * row_h - 2.0];
         let (ev, _) = frame(&mut state, &mut out, Input { pointer: Some(foot), pressed: true, down: true, ..Default::default() }, &mut text);
         assert_eq!((top(&state), ev.picked), (60 - 12, None));
+        // Release over the bar with a row highlighted above the visible range.
+        // The list must stay where we left it, including on the next idle frame.
+        for _ in 0..2 {
+            let (ev, _) = frame(&mut state, &mut out, Input { pointer: Some(foot), ..Default::default() }, &mut text);
+            assert_eq!((top(&state), ev.picked), (48, None));
+        }
+        frame(&mut state, &mut out, Input { pointer: Some(foot), pressed: true, down: true, ..Default::default() }, &mut text);
         // Dragged up to the bar's head, still held: the first rows.
         frame(&mut state, &mut out, Input { pointer: Some([foot[0], 31.0]), down: true, ..Default::default() }, &mut text);
         assert_eq!(top(&state), 0);
