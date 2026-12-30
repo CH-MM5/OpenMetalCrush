@@ -148,6 +148,7 @@ pub struct App {
     rig: CameraRig,
     keyboard: KeyboardInput,
     /// The pad's buttons last frame, and the keys its race buttons hold down (`pad_race_keys`).
+    pad_gate: crate::pads::RacePadGate,
     pad_prev: Vec<bool>,
     // Chat owns the stick until it is centred again, avoiding accidental camera actions on release.
     pad_camera_stick_blocked: bool,
@@ -380,6 +381,7 @@ impl App {
             pacer: FramePacer::default(),
             rig,
             keyboard: KeyboardInput::new(None),
+            pad_gate: Default::default(),
             pad_prev: Vec::new(),
             pad_camera_stick_blocked: false,
             pad_held_keys: Vec::new(),
@@ -750,6 +752,7 @@ impl App {
             return;
         }
         self.paused = on;
+        if on { self.pad_gate = Default::default(); }
         self.pause_menu.reset();
         // A network race does not stop for anyone: the menu opens over the running race (race.js `setPaused`).
         if self.net.is_some() {
@@ -1558,6 +1561,7 @@ impl App {
         }
         if let (true, Some(run)) = (self.audio.video_playing(), self.run.as_mut()) {
             self.pads.update();
+            self.pad_gate = Default::default();
             let pad_down = self.pads.pad().is_some_and(|p| p.pressed.iter().any(|b| *b));
             if self.audio.video_frame(&mut run.renderer, pad_down, &run.sim) {
                 return;
@@ -1567,6 +1571,7 @@ impl App {
         self.net_frame(event_loop);
         self.solo_chat_frame();
         if self.replay_frame(dt, (began - first).as_secs_f64(), event_loop) {
+            self.pad_gate = Default::default();
             return;
         }
         // The bench's timeline: settle, (freeze,) measure, report.
@@ -1687,9 +1692,16 @@ impl App {
         } else {
             self.pad_camera_stick_blocked = false;
         }
-        self.pad_race_keys(driving_pad, event_loop);
+        let race_pad = self.pad_gate.sample(self.pads.pad(), driving_pad);
+        let race_buttons = race_pad.as_deref().map(|p| {
+            if self.pad_camera_stick_blocked { p.without_right_stick().binding_buttons() } else { p.binding_buttons() }
+        });
+        // Keep only a filtered copy across dispatch. In normal driving the raw pad suffices.
+        let masked = match race_pad { Some(std::borrow::Cow::Owned(p)) => Some(p), _ => None };
+        self.pad_race_keys(race_buttons, event_loop);
+        let driving_pad = driving_pad && self.pad_driving();
         let ps = &self.pad_settings;
-        let pad = self.pads.pad().filter(|_| driving_pad);
+        let pad = masked.as_ref().or_else(|| self.pads.pad()).filter(|_| driving_pad);
         let pad_sample = self.gamepad.sample(pad, ps.pedals, &ps.bindings, ps.dead_zone);
         let camera_input = driving_pad && self.prompt.is_none() && !self.chat.as_ref().is_some_and(|c| c.typing);
         let masked_pad = pad.filter(|_| self.pad_camera_stick_blocked).map(|p| p.without_right_stick());
@@ -3816,26 +3828,22 @@ impl App {
     /// The race is driven, for the pad (race.js `padDriving`): not paused, no replay, no menu or chat over it.
     fn pad_driving(&self) -> bool {
         !self.paused && self.replay.is_none() && !self.shell.blocks_game_input()
+            && self.prompt.is_none() && !self.chat.as_ref().is_some_and(|c| c.typing)
+            && !self.shell.ui.as_ref().is_some_and(|u| u.pad_captured())
     }
 
     /// The race's buttons as its keys (ui/gamepad-nav.js, the `driving()` loop): while the race is driven, each bound
     /// button presses and lets go of its action's first key (Y Helicopter, X Camera, A Dashboard, B Map, Start Pause,
     /// D-pad up Drive Mode by default). Otherwise the keys it holds are let go, and on the instant replay B is Escape.
-    fn pad_race_keys(&mut self, driving: bool, event_loop: &ActiveEventLoop) {
+    fn pad_race_keys(&mut self, race_pad: Option<Vec<bool>>, event_loop: &ActiveEventLoop) {
         use omc_rules::input::pad_bindings::{pad, pad_key_changes, PAD_CAMERA_ACTIONS};
         let captured = self.shell.ui.as_ref().is_some_and(|u| u.pad_captured());
-        let Some(now) = self.pads.pad().map(|p| {
-            if self.pad_camera_stick_blocked { p.without_right_stick().binding_buttons() } else { p.binding_buttons() }
-        }) else {
-            self.pad_prev.clear();
-            return;
-        };
-        if captured {
-            self.pad_prev = now;
-            return;
-        }
+        let replay_pad = self.pads.pad().filter(|_| self.replay.is_some() && !captured);
+        let driving = race_pad.is_some();
+        let now = race_pad.or_else(|| replay_pad.map(|p| p.binding_buttons())).unwrap_or_default();
         if driving {
             for (action, down) in pad_key_changes(&self.pad_settings.bindings, &self.pad_prev, &now) {
+                if down && !self.pad_driving() { continue; }
                 if PAD_CAMERA_ACTIONS.contains(&action) {
                     // Continuous controls are read from the pad each frame. Only the discrete actions need edges.
                     if down && !self.chat.as_ref().is_some_and(|c| c.typing) && self.prompt.is_none() {

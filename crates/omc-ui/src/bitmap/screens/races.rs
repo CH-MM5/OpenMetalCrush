@@ -495,8 +495,11 @@ impl Screen for Races {
                 if self.playable(&t) {
                     if self.game_mode == "flyby" {
                         nav = Nav::Race;
-                    } else {
+                    } else if ev.clicked.is_some() {
+                        // Preserve the mouse double-click shortcut.
                         nav = Nav::Go(Route::Garage);
+                    } else if short.is_none() {
+                        ui.request_focus("bar.go");
                     }
                 }
             }
@@ -899,6 +902,24 @@ fn zoom_dialog(ui: &mut Ui, ctx: &mut MenuContext, map: &str, text: Option<&str>
 mod tests {
     use super::*;
     use super::super::net_kit::test_support::Harness;
+
+    #[test]
+    fn accepting_a_track_focuses_go_until_the_next_press() {
+        use crate::bitmap::{nav::NavPress, ui::Key};
+        let mut h = Harness::new();
+        h.catalog.tracks.push(CatalogTrack {
+            file: "a.sit".into(), name: "Track A".into(), race_type: "circuit".into(), default_laps: 3, ..Default::default()
+        });
+        let net = Default::default();
+        let (mut menu, _) = h.with(&net, |ctx| Races::new(ctx));
+        h.frame(&mut menu, &net, None, "", vec![]);
+        h.state.focus = Some(crate::bitmap::ui::Id::of("races.tracks"));
+        let accept = || vec![Key::Nav(NavPress::Accept)];
+        assert!(matches!(h.frame(&mut menu, &net, None, "", accept()).0, Nav::Stay));
+        assert!(matches!(h.frame(&mut menu, &net, None, "", vec![]).0, Nav::Stay));
+        assert_eq!(h.state.focus, Some(crate::bitmap::ui::Id::of("bar.go")));
+        assert!(matches!(h.frame(&mut menu, &net, None, "", accept()).0, Nav::Bar(BarAction::Go)));
+    }
 
     #[test]
     fn switching_tracks_restores_the_edited_length_in_the_box_and_race() {
