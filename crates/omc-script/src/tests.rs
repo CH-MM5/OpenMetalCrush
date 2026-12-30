@@ -90,8 +90,14 @@ fn code_that_cannot_start_says_why() {
 
 #[test]
 fn a_script_runs_on_another_thread_than_the_one_that_made_it() {
-    let mut s = script("const deep = (n) => n ? deep(n - 1) + 1 : 0; export default { beforeDrive(w) { w.brake = deep(200); } };");
+    // QuickJS limits native stack bytes, not JavaScript recursion depth. Keep this well below the
+    // limit on every platform: this test is about moving the runtime, not how deep it can recurse.
+    let mut s = script(
+        "let calls = 0; const deep = (n) => n ? deep(n - 1) + 1 : 0;
+         export default { beforeDrive(w) { w.brake = deep(16) + ++calls; } };",
+    );
     s.call(Stage::BeforeDrive).unwrap();
+    assert_eq!(s.block()[slot::BRAKE], 17.0);
     let mut s = std::thread::spawn(move || {
         s.block()[slot::BRAKE] = 0.0;
         s.call(Stage::BeforeDrive).unwrap();
@@ -99,6 +105,26 @@ fn a_script_runs_on_another_thread_than_the_one_that_made_it() {
     })
     .join()
     .unwrap();
-    assert_eq!(s.block()[slot::BRAKE], 200.0);
+    assert_eq!(s.block()[slot::BRAKE], 18.0);
+    s.block()[slot::BRAKE] = 0.0;
     s.call(Stage::BeforeDrive).unwrap();
+    assert_eq!(s.block()[slot::BRAKE], 19.0);
+}
+
+#[test]
+fn the_stack_limit_still_applies_after_moving_a_script_to_another_thread() {
+    let mut s = script("const f = () => f() + 1; export default { beforeDrive(wheel, truck) { wheel.brake = 7; if (truck.handbrake) f(); } };");
+    std::thread::spawn(move || {
+        s.call(Stage::BeforeDrive).unwrap();
+        assert_eq!(s.block()[slot::BRAKE], 7.0);
+        s.block()[slot::BRAKE] = 0.25;
+        s.block()[slot::HANDBRAKE] = 1.0;
+        assert_eq!(
+            s.call(Stage::BeforeDrive).unwrap_err(),
+            "Maximum call stack size exceeded (MAIN.JS, line 1)"
+        );
+        assert_eq!(s.block()[slot::BRAKE], 0.25);
+    })
+    .join()
+    .unwrap();
 }
