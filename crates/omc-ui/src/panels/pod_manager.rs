@@ -75,6 +75,9 @@ impl PodManager {
         self.changed = false;
         self.status.clear();
         self.rows = host.pod_rows(&self.mounts);
+        if let Some(m) = self.mtm2.as_mut() {
+            m.opened();
+        }
     }
 
     /// One change: stored at once, listed again.

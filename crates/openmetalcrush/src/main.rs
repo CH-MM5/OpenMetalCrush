@@ -14,9 +14,11 @@ mod menu_preview;
 mod menu_race;
 mod menu_sound;
 mod name_sight;
+mod lobby_missing;
 mod net;
 mod net_console;
 mod net_test;
+mod net_weekend;
 mod pads;
 mod fly_by;
 mod game_folder;
@@ -124,6 +126,7 @@ fn fixture_race(args: &cli::Args, case: &str) -> Result<(app::Race, load::LoadTi
         track_notices: Vec::new(),
         surface_boxes: Vec::new(),
         surface_models: None,
+        loop_plates: Default::default(),
         blimp: false,
     };
     Ok((race, load::LoadTimes { stages: vec![("fixture", t.elapsed().as_secs_f64() * 1e3)] }))

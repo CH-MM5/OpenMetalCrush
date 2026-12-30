@@ -1030,6 +1030,21 @@ fn default_cockpit_surface(q: &MaterialQuery<'_>) -> Option<MaterialLayer> {
     }
     let model = asset_stem(q.model?);
     let stem = asset_stem(q.texture?);
+    // Community Patch 4 beta 0.56's cockpits are baked into atlases: rubber, cloth and metal in one picture, told apart by
+    // its normal map's shine mask alone, which takes the metallic part away (omc-assets `cockpit_atlas`). Satin, as the
+    // wheel's metal below: chrome has its highlights painted in.
+    if matches!(model.as_str(), "_DEFAULT_CP" | "_DEFAULT_CPW" | "_DEFAULT_CPS")
+        && matches!(stem.as_str(), "_DEFAULT0" | "_DEFAULT1" | "_DEFAULT2" | "_DEFAULT3" | "_DEFAULT4" | "_DEFAULT5" | "_DEFAULTW" | "_DEFAULTS")
+    {
+        return Some(MaterialLayer {
+            preset: Some(SurfacePreset::PaintedMetal),
+            roughness: Some(0.74),
+            metallic: Some(0.18),
+            clearcoat: Some(0.0),
+            reflectance: Some(0.32),
+            ..Default::default()
+        });
+    }
     if model == "_DEFAULT_CP" {
         // Closed-cell protective padding on the cage, and the fibrous roof liner.
         // The generic plastic preset gives them a clearcoat even without a shiny flag.
@@ -1249,6 +1264,12 @@ mod tests {
                 assert_eq!((metal.roughness, metal.metallic, metal.clearcoat), (roughness, 0.18, 0.0));
             }
         }
+        // The cockpits baked into atlases: one satin surface, whatever part it is.
+        for (model, texture) in [("_DEFAULT_CP.BIN", "_DEFAULT4.RAW"), ("_DEFAULT_CPW.BIN", "_DEFAULTW.RAW"), ("_DEFAULT_CPS.BIN", "_DEFAULTS.RAW")] {
+            let m = resolve(model, texture, true);
+            assert_eq!((m.roughness, m.metallic, m.clearcoat), (0.74, 0.18, 0.0));
+        }
+        assert_eq!(resolve("CUSTOM_CAB.BIN", "_DEFAULT4.RAW", true).clearcoat, 0.65);
         // The same texture on a non-wheel model and a different wheel have the existing shiny hint.
         assert_eq!(resolve("_DEFAULT_CP.BIN", "CPD_TUBE.RAW", true).clearcoat, 0.65);
         assert_eq!(resolve("CUSTOM_WHEEL.BIN", "CPD_GRIP.RAW", true).clearcoat, 0.65);

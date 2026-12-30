@@ -1,4 +1,4 @@
-//! What is hidden behind something else is not drawn (Options' "Skip hidden scenery"). Ports OpenMTM2
+//! What is hidden behind something else is not drawn ("Skip hidden scenery", always on). Ports OpenMTM2
 //! `src/render/occlusion.js` `createOcclusion`.
 //!
 //! In a city most of what lies inside the view is behind the nearest walls. Each frame, once the solid scene is drawn,

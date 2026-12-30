@@ -26,6 +26,7 @@ use crate::terrain_mesh::{build_fine_terrain_mesh, build_terrain_atlas, build_te
 use crate::truck::{build_truck_render, build_trucks, truck_key, BuiltTruck};
 use openphotex::mtm::sit::{SitBox, SitCourse, SitOrigin, BOX_FOG, BOX_MOVING};
 use openphotex::mtm::srf::{parse_srf, srf_type_code, srf_type_of};
+use openphotex::model::bin::BinPhysics;
 use openphotex::pod::pod_path_title;
 use openphotex::texture::act::decode_act_palette;
 use openphotex::texture::palette_rank::PaletteTextureKind;
@@ -39,6 +40,8 @@ use std::sync::Mutex;
 use std::time::Instant;
 
 const RAMP_TYPE: f64 = 99.0;
+/// The SIT box type of a vehicle.
+const VEHICLE_BOX: f64 = 5.0;
 const CPR_TREE_TYPE: f64 = 3.0;
 const CHECKPOINT_TYPE: f64 = 6.0;
 const OLD_MTM_LEVEL: f64 = 4.0;
@@ -469,6 +472,20 @@ impl<'a> Models<'a> {
         }
         self.load(name).and_then(|m| m.bounds)
     }
+    /// The height a vehicle's hard part has once driven flat, if its model has an MCRU record.
+    pub fn sink_ft(&mut self, name: &str) -> Option<f64> {
+        if name.is_empty() {
+            return None;
+        }
+        self.load(name).and_then(|m| m.crush.as_ref()).map(|c| c.sink_ft)
+    }
+    /// A model's MPHY record, if it has one.
+    pub fn physics(&mut self, name: &str) -> Option<BinPhysics> {
+        if name.is_empty() {
+            return None;
+        }
+        self.load(name).and_then(|m| m.physics)
+    }
 }
 
 /// Gives each of a model's meshes its .SRF surface type (`ModelMesh::surface`), from `MODELS\<stem>.SRF` in the
@@ -819,6 +836,9 @@ fn build_mtm_track(vfs: &PodSet, level: Level, opts: &BuildOptions, mut clock: C
     models.cache.prefetch(&wanted);
     clock.lap("models");
 
+    // The vehicles that crush by their model's own record (type 5 with an MCRU record; OpenMTM2 docs/CP4_056_FEATURES.md
+    // 5.1), by SIT index: each one's number among the simulation's crush cars, after the SIT's own top-crush cars.
+    let mut record_cars: HashMap<usize, usize> = HashMap::new();
     let mut objects: Vec<(String, PlacedObject)> = Vec::new();
     for (sit_index, b) in sit.boxes.iter().enumerate() {
         if b.model_name.is_empty() || !drawn_box(b) {
@@ -838,7 +858,15 @@ fn build_mtm_track(vfs: &PodSet, level: Level, opts: &BuildOptions, mut clock: C
         let crush = b.crush_role.map(|role| {
             let (car, cab) = (b.crush_group.unwrap_or(0.0) as usize, role == openphotex::mtm::sit::CrushRole::Cab);
             let most = sit.top_crush.get(car).filter(|_| cab).map_or(0.0, |c| cab_crush_most(&mut models, c));
-            crate::render_data::CrushPart { car, cab, most }
+            crate::render_data::CrushPart { car, cab, most, record: false }
+        });
+        let record = b.box_type == VEHICLE_BOX && !cpr && level_box_collides(b.box_type as i32, b.priority, detail) && models.sink_ft(&name).is_some();
+        let crush = crush.or_else(|| {
+            record.then(|| {
+                let car = sit.top_crush.len() + record_cars.len();
+                record_cars.insert(sit_index, car);
+                crate::render_data::CrushPart { car, cab: false, most: 0.0, record: true }
+            })
         });
         let forest = !billboard && b.crush_role.is_none() && !level_box_collides(b.box_type as i32, b.priority, detail);
         objects.push((
@@ -866,7 +894,7 @@ fn build_mtm_track(vfs: &PodSet, level: Level, opts: &BuildOptions, mut clock: C
             .filter_map(|(i, (name, o))| {
                 let b = &sit.boxes[o.sit_index?];
                 let model = models.get(name)?;
-                if o.billboard || o.crush.is_some_and(|c| c.cab) || b.bvel.is_some() || b.mass > 0.0 || model.meshes.is_empty() {
+                if o.billboard || o.crush.is_some_and(|c| c.cab || c.record) || b.bvel.is_some() || b.mass > 0.0 || model.meshes.is_empty() {
                     return None;
                 }
                 Some((
@@ -977,6 +1005,9 @@ fn build_mtm_track(vfs: &PodSet, level: Level, opts: &BuildOptions, mut clock: C
             sit_index,
             bvel: if b.box_type == 10.0 || b.box_type == BOX_MOVING { b.bvel } else { None },
             hit_sound: b.hit_sound.clone().flatten(),
+            physics: if b.mass > 0.0 { models.physics(&name) } else { None },
+            // Under the CommPatch4 and OpenMTM2 physics it is no box but a crush car (omc-sim session.rs).
+            crush: record_cars.get(&sit_index).and_then(|&car| Some((car, models.sink_ft(&name)?))),
             model_name: name,
             ..Default::default()
         });

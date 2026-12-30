@@ -235,6 +235,8 @@ pub struct ReplayScene<'a> {
     /// The race's surface models, when the replay was made here and kept them (replay.js `surfaceSight`; a .rpl file
     /// does not carry them): CP4 beta 0.54 hotfix 4's chase cameras.
     pub surfaces: Option<&'a omc_sim::mesh_ground::MeshGround>,
+    /// And the flat boxes that make loops (CP4 beta 0.56).
+    pub loop_plates: &'a [openphotex_sim::mtm2::SimBox],
     pub weather: i32,
     pub sky_average: [f32; 3],
     /// The track's own haze in Clear weather (`omc_render::fog::track_fog`).
@@ -320,6 +322,8 @@ pub struct ReplayView {
     held: std::collections::HashSet<String>,
     /// The controls' bar's height, points (its `ResizeObserver`).
     pub bar_height: f64,
+    /// The bar is hidden (Hide, H).
+    bar_hidden: bool,
     /// The film's damage (replay.js `syncDamage`): the codes followed, and the bodies dented.
     damage: crate::truck_damage::SimDamage,
     bodies: crate::truck_damage::BodyDents,
@@ -402,6 +406,7 @@ impl ReplayView {
             cursor: None,
             held: Default::default(),
             bar_height: 0.0,
+            bar_hidden: false,
             damage: crate::truck_damage::SimDamage::new(n, true),
             flags: Default::default(),
             bodies: Default::default(),
@@ -538,6 +543,7 @@ impl ReplayView {
             }
             A::Save => self.save(false),
             A::SaveClassic => self.save(true),
+            A::Hide => self.show_bar(false),
             A::Close => return KeyResult::Close,
         }
         KeyResult::Handled
@@ -566,6 +572,8 @@ impl ReplayView {
         match k.code {
             "KeyB" if !k.repeat => self.set_flying(!self.flyer.enabled()),
             "KeyB" => {}
+            "KeyH" if !k.repeat => self.show_bar(self.bar_hidden),
+            "KeyH" => {}
             "Escape" => return KeyResult::Close,
             "Space" => self.toggle(),
             "Comma" => self.step_frame(-1.0),
@@ -665,6 +673,17 @@ impl ReplayView {
             trucks: self.names.iter().enumerate().map(|(i, n)| format!("{}. {n}, {}", i + 1, self.truck_titles.get(i).map_or("", String::as_str))).collect(),
             view: self.rig.view,
             free_look,
+            hidden: self.bar_hidden,
+        }
+    }
+
+    /// The controls' bar shown, or hidden for a clean picture (replay.js `showControls`; CP4 beta 0.56's Hide, whose
+    /// key there, Tab, changes the truck here).
+    fn show_bar(&mut self, on: bool) {
+        self.bar_hidden = !on;
+        if !on {
+            let text = self.strings.tr("Press H to show the controls");
+            self.say(text, 2.0);
         }
     }
 
@@ -742,7 +761,8 @@ impl ReplayView {
             let height = |x: f64, z: f64| s.terrain.map(|t| terrain_height_at(t, x, z)).unwrap_or(0.0);
             // The views follow the drawn ground and the snow lying on it (replay.js `ground = scenery.surfaceAt`).
             let drawn_height = |x: f64, z: f64| s.ground.map_or_else(|| height(x, z), |g| g.surface_at(x, z, s.ground_down));
-            let sight = s.surfaces.map(|m| move |a: [f64; 3], b: [f64; 3]| m.segment_hit(&a, &b));
+            let sight = (s.surfaces.is_some() || !s.loop_plates.is_empty())
+                .then_some(|a: [f64; 3], b: [f64; 3]| omc_assets::surface_models::camera_hit(s.surfaces, s.loop_plates, w, a, b));
             let deck = |x, z, ceiling| s.camera_decks.below(x, z, ceiling, s.surfaces);
             let world = CameraWorld {
                 deck: Some(&deck),
@@ -1114,6 +1134,18 @@ mod tests {
         let v = view();
         assert_eq!(v.rig.view, 2);
         assert_eq!(v.bar_state(false).trucks, ["1. Mark, Bigfoot", "2. Ann, GRAVE"]);
+    }
+
+    #[test]
+    fn hide_and_h_put_the_bar_away_and_h_brings_it_back() {
+        let mut v = view();
+        assert!(!v.bar_state(false).hidden);
+        v.act(crate::replay_bar::ReplayAction::Hide);
+        assert!(v.bar_state(false).hidden && v.said.is_some());
+        v.on_key(key("KeyH"));
+        assert!(!v.bar_state(false).hidden);
+        v.on_key(key("KeyH"));
+        assert!(v.bar_state(false).hidden);
     }
 
     #[test]

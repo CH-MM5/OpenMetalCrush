@@ -11,6 +11,7 @@
 use crate::bitmap::context::MenuContext;
 use crate::bitmap::ui::{colors, ButtonStyle, FontKind, Ui};
 use omc_rules::extensions::{TeamPicker, PLAYER_PICK};
+use omc_rules::options_lists::{AI_SPEED_MAX, AI_SPEED_MIN, AI_SPEED_STEP};
 use omc_rules::race_setup::{ordinal, START_PLACES};
 use omc_rules::strings::Strings;
 use serde_json::{Map, Value};
@@ -28,6 +29,8 @@ pub struct Opponents {
     team: Option<(String, TeamPicker, Map<String, Value>)>,
     /// The first row of the teams' panel shown (`.opponent-teams-scroll`: it scrolls past what fits).
     teams_top: usize,
+    /// The track's key and race type, whose AI Speed is set here.
+    track: Option<(String, String)>,
 }
 
 /// The dialog's answer.
@@ -38,12 +41,18 @@ pub enum Closed {
 
 impl Opponents {
     pub fn new(initial: Vec<String>, spectator: bool, full: usize, player: String) -> Opponents {
-        Opponents { before: (initial.clone(), spectator), selected: initial, spectator, full, player, filter: String::new(), avail_at: None, sel_at: None, team: None, teams_top: 0 }
+        Opponents { before: (initial.clone(), spectator), selected: initial, spectator, full, player, filter: String::new(), avail_at: None, sel_at: None, team: None, teams_top: 0, track: None }
     }
 
     /// The team mode's picks (`team`: `{ id, picker }` and the stored picks).
     pub fn with_team(mut self, team: Option<(String, TeamPicker, Map<String, Value>)>) -> Opponents {
         self.team = team;
+        self
+    }
+
+    /// The track the race is on, for its AI Speed.
+    pub fn on_track(mut self, key: &str, race_type: &str) -> Opponents {
+        self.track = Some((key.into(), race_type.into()));
         self
     }
 
@@ -226,6 +235,19 @@ impl Opponents {
             ctx.data.dirty.settings = true;
         }
         y += 28.0;
+        // AI Speed on this track (`trackAiSpeed`): Options' until it is moved here, then remembered for the track.
+        if let Some((key, race_type)) = &self.track {
+            ui.text(FontKind::Body, lx, y + 4.0, &ctx.tr("AI Speed on this track"), colors::TEXT);
+            let before = ctx.data.settings.track_ai_speed(race_type, key);
+            let mut v = f64::from(before);
+            ui.slider("opp.aispeed", [lx + 200.0, y, 60.0, 22.0], f64::from(AI_SPEED_MIN), f64::from(AI_SPEED_MAX), f64::from(AI_SPEED_STEP), &mut v, true);
+            ui.text(FontKind::Body, lx + 266.0, y + 4.0, &format!("{}%", v as u32), colors::GOLD);
+            if v as u32 != before {
+                ctx.data.settings.track_ai_speeds.insert(key.clone(), v as u32);
+                ctx.data.dirty.settings = true;
+            }
+            y += 26.0;
+        }
         let mut sp = self.spectator;
         if ui.checkbox("opp.spectator", [lx, y, 200.0, 22.0], &ctx.tr("Spectator mode"), &mut sp, true) {
             self.spectator = sp;

@@ -31,6 +31,8 @@ pub enum Route {
     Rooms { invite: Option<(String, String)> },
     /// The game this player is in (`multiplayer`).
     Multiplayer,
+    /// The room's drag weekend (`net-weekend`).
+    NetWeekend,
 }
 
 /// What a screen's frame leads to.

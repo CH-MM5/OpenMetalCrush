@@ -103,6 +103,9 @@ pub struct Race {
     /// loop of them, and the racing line lies on them.
     pub surface_boxes: Vec<usize>,
     pub surface_models: Option<std::sync::Arc<omc_sim::mesh_ground::MeshGround>>,
+    /// The flat boxes with no model that make loops (CP4 beta 0.56; also in `surface_boxes`): the chase cameras follow a
+    /// truck round them too.
+    pub loop_plates: std::sync::Arc<Vec<openphotex_sim::mtm2::SimBox>>,
     /// MTM2's blimp flies this race (race.js `hasBlimp`, and OMC's Options, Advanced, MTM2 "Blimp"): its model is in
     /// `scene.blimp`.
     pub blimp: bool,
@@ -199,6 +202,7 @@ pub struct App {
     /// The race's surface models (`Race::surface_boxes`, `Race::surface_models`; CP4 beta 0.54 hotfix 4).
     surface_boxes: Vec<usize>,
     surface_models: Option<std::sync::Arc<omc_sim::mesh_ground::MeshGround>>,
+    loop_plates: std::sync::Arc<Vec<openphotex_sim::mtm2::SimBox>>,
     terrain: Option<Mtm2Terrain>,
     ground: Option<std::sync::Arc<crate::race_ground::RaceGround>>,
     seats: Vec<crate::race_ground::Seat>,
@@ -413,6 +417,7 @@ impl App {
             blimp: None,
             surface_boxes: race.surface_boxes.clone(),
             surface_models: race.surface_models.clone(),
+            loop_plates: race.loop_plates.clone(),
             terrain: race.terrain.clone(),
             evo: None,
             collision_boxes: Vec::new(),
@@ -1238,9 +1243,8 @@ impl App {
             scene: std::mem::take(&mut race.scene),
             trucks: std::mem::take(&mut race.trucks),
             visuals,
-            // What is wholly behind something else is left out of the race camera's picture (race.js `createOcclusion`,
-            // Options' "Skip hidden scenery").
-            occlusion: self.shell.settings.occlusion_culling,
+            // What is wholly behind something else is left out of the race camera's picture (race.js `createOcclusion`).
+            occlusion: true,
             particles: fx_on,
             tread: race.effects.tread.clone(),
             classic: classic_on.then(|| crate::classic_effects::art_of(&race.effects, self.shell.settings.grey_dust).to_owned_art()),
@@ -2050,13 +2054,14 @@ impl App {
                 b.update(dt, &blimp_ground);
             }
             // CP4 beta 0.54 hotfix 4's chase cameras and the surface models (race.js `surfaces: surfaceSight`).
-            let sight = self.surface_models.as_deref().map(|m| move |a: [f64; 3], b: [f64; 3]| m.segment_hit(&a, &b));
+            let (loops, loop_world) = (self.loop_plates.as_slice(), self.world_ft);
+            let sight = (surfaces.is_some() || !loops.is_empty()).then_some(|a: [f64; 3], b: [f64; 3]| omc_assets::surface_models::camera_hit(surfaces, loops, loop_world, a, b));
             let decks = &self.camera_decks;
             let deck = |x, z, ceiling| decks.below(x, z, ceiling, surfaces);
             let world = CameraWorld { deck: Some(&deck), height: &drawn_height, straights: &self.straights, centroid, surfaces: sight.as_ref().map(|f| f as omc_rules::cameras::BlockedFn) };
             // The 2D cockpit's art over the view (the dashboard drawn: no 3D cockpit for the truck), where the mouse
             // does not look round (user 2026-12-17).
-            let has_3d = self.shell.settings.cockpit3d && self.slot_models.get(target).and_then(|m| self.looks.truck_cockpits.get(*m).copied().flatten()).is_some_and(|k| k < self.looks.cockpit_layouts.len());
+            let has_3d = self.slot_models.get(target).and_then(|m| self.looks.truck_cockpits.get(*m).copied().flatten()).is_some_and(|k| k < self.looks.cockpit_layouts.len());
             self.rig.cockpit_art = self.rig.view == 0 && dash_mode == 0 && self.full_cockpit && !has_3d && !vr_active;
             let mut view = self.rig.frame_with_pad_turn(&watched, keys, pad_tilt, pad_camera.turn, if self.frozen { 0.0 } else { dt }, &world);
             if !self.frozen && keys.zoom_in != keys.zoom_out && !self.flyer.as_ref().is_some_and(|f| f.enabled()) {
@@ -2079,7 +2084,7 @@ impl App {
             } else {
                 self.rig.view == 0 && dash_mode == 0
             };
-            let cockpit = (in_cab_view && !flying && self.shell.settings.cockpit3d)
+            let cockpit = (in_cab_view && !flying)
                 .then(|| self.slot_models.get(target).and_then(|m| self.looks.truck_cockpits.get(*m).copied().flatten()))
                 .flatten()
                 .filter(|k| *k < self.looks.cockpit_layouts.len());
@@ -3392,7 +3397,9 @@ impl App {
         let mode = self.request().and_then(|r| omc_rules::extensions::extension_by_id(&r.game_mode)).map(|e| e.id);
         let rn = crate::race_net::RaceNet::new(net.clone(), params, entrants, &run.sim, mode);
         let summit = self.request().is_some_and(|r| r.mode == "summit") || self.own_race_mode();
-        self.race_end = RaceEnd::new(summit, false, rn.remote_humans());
+        // A drag weekend's pass may be one this player only watches.
+        let watching = self.request().is_some_and(|r| r.spectator);
+        self.race_end = RaceEnd::new(summit, watching, rn.remote_humans());
         self.gold = crate::gold::Gold::new(false, omc_rules::z_zoom::ZOOM_ONE);
         let chat_entrants = rn.entrants.iter().map(|e| crate::race_chat::ChatEntrant { member: (!e.computer).then_some(e.dpid) }).collect();
         // The session's own limit, not the game's kind: a CP4 relay room runs the classic session, which cuts a line to
@@ -3503,7 +3510,10 @@ impl App {
         }
         // The results barrier: every machine's own times for its players (0x18), then the others' put in.
         if self.finish_sent && self.net_results.is_none() {
-            if let Some(view) = run.frame.results.clone() {
+            if let Some(view) = run.frame.results.clone().filter(|_| rn.params.pass) {
+                // A drag weekend's pass has no results to exchange: the menus tell the room what it came to.
+                self.net_results = Some(view);
+            } else if let Some(view) = run.frame.results.clone() {
                 if !rn.results_asked {
                     rn.exchange_results(&view, summit);
                     self.caption = Some((format!("{}…", strings.tr("Synchronizing scores")), Instant::now(), 3.0));
@@ -3672,6 +3682,7 @@ impl App {
             seats: &self.seats,
             straights: &self.straights,
             surfaces: self.surface_models.as_deref(),
+            loop_plates: &self.loop_plates,
             weather: self.weather,
             sky_average: self.sky_average,
             ambience: self.ambience.as_ref(),

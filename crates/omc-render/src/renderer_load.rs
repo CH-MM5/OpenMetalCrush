@@ -720,7 +720,7 @@ impl Loader {
         type RtObject = (Vec<crate::rt::RtDraw>, Vec<(u32, Mat4)>, bool, bool);
         let mut rt_objects: Vec<RtObject> = Vec::new();
         let mut rt_movable: std::collections::HashSet<u32> = std::collections::HashSet::new();
-        for obj in &scene.objects {
+        for (at_object, obj) in scene.objects.iter().enumerate() {
             object_bases.push(instances.len() as u32);
             if obj.placements.is_empty() {
                 continue;
@@ -728,18 +728,22 @@ impl Loader {
             let base = instances.len() as u32;
             let reach = mesh_reach(&obj.mesh);
             let animated = obj.keyframes.as_ref().filter(|k| k.frames.len() > 1);
-            for p in &obj.placements {
+            // The snow it holds (prop_snow.rs), which what turns to the camera does not.
+            let snow = scene.prop_snow.get(at_object).filter(|_| self.visuals.on.snow && !obj.facing);
+            let flags = obj.facing as u32 | snow.map_or(0, |_| PROP_SNOW);
+            for (at_place, p) in obj.placements.iter().enumerate() {
+                let kept = snow.map(|s| prop_snow_word(s.get(at_place).copied().unwrap_or(1.0)));
                 let placed = Mat4::from_cols_array(&p.matrix);
                 let m = instance_matrix(placed, p.local_scale, obj.facing);
                 if let Some(s) = p.sit_index {
                     rt_movable.insert(instances.len() as u32);
-                    let ms = MovingSlot { slot: instances.len() as u32, scale: p.local_scale, facing: obj.facing, object: object_draws.len(), placed: m };
+                    let ms = MovingSlot { slot: instances.len() as u32, scale: p.local_scale, facing: obj.facing, object: object_draws.len(), placed: m, snow: kept };
                     moving.slots.entry(s).or_default().push(ms);
                 }
                 if animated.is_some() {
                     keyframed_loose.push((instances.len() as u32, m, object_draws.len(), reach * p.local_scale.iter().fold(1f32, |a, b| a.max(b.abs()))));
                 }
-                instances.push(Instance { model: m.to_cols_array(), info: [obj.facing as u32, animated.is_some() as u32, 0, 0] });
+                instances.push(Instance { model: m.to_cols_array(), info: [flags, animated.is_some() as u32, 0, kept.unwrap_or(0)] });
             }
             // The box round its placements, for Skip hidden scenery (track-scene.js `boundInstances`). Not a keyframed
             // model's: OpenMTM2 places those apart (`placeAnimatedObjects`), where occlusion.js never leaves them out.
@@ -752,6 +756,10 @@ impl Loader {
             let first_vertex = geo.vertices.len() as u32;
             let draws = geo.add(&obj.mesh);
             geo.coverage = false;
+            // What animates has no one shape to judge.
+            if snow.is_some() && animated.is_none() {
+                mark_open(&mut geo.vertices[first_vertex as usize..], &omc_rules::prop_snow::open_to_sky(&obj.mesh.positions, &obj.mesh.indices));
+            }
             if let Some(k) = animated {
                 keyframed_meshes.push(crate::keyframed::KeyframedMesh { keyframes: k, first_vertex, vertices: obj.mesh.vertex_count() as u32 });
             }
@@ -1346,7 +1354,7 @@ impl Loader {
             occlusion: None,
             // Each shell model's placements (copy 0's: the kept copies draw those) by their instances.
             shells: shadows_on
-                .then(|| crate::shells::Shells::new(&scene.shadow_shells, &|o| scene.objects.get(o).map(|obj| (0..obj.placements.len() as u32).map(|k| (object_bases[o] + k, obj.facing as u32)).collect()).unwrap_or_default(), !scene.single_copy, scene.world_ft as f64))
+                .then(|| crate::shells::Shells::new(&scene.shadow_shells, &|o| scene.objects.get(o).map(|obj| (0..obj.placements.len() as u32).map(|k| (object_bases[o] + k, instances[(object_bases[o] + k) as usize].info[0])).collect()).unwrap_or_default(), !scene.single_copy, scene.world_ft as f64))
                 .flatten(),
             truck_reflection,
             rt_post,
@@ -1364,7 +1372,7 @@ impl Loader {
 
     /// The race camera's culling, after `load_track`: the boxes watched, their pipeline and the race camera's culled
     /// bundles. What is wholly out of view is always left out (three.js `frustumCulled`); `on` is Skip hidden scenery
-    /// (Options; race.js `createOcclusion` with `occlusionCulling`), which also leaves out what is hidden behind
+    /// (race.js `createOcclusion`; the game always asks for it), which also leaves out what is hidden behind
     /// something. Without indirect draws from a first instance everything is drawn.
     fn load_occlusion(&mut self, on: bool) {
         let Some(t) = self.track.as_mut() else { return };

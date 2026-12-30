@@ -224,12 +224,14 @@ pub fn step_truck(s: &mut Mtm2TruckState, p: &Mtm2TruckParams, ctx: &StepContext
         t.load = max(0.0, t.load - damper * t.extension_rate);
     }
 
-    let driver = TorqueDriver {
+    let mut driver = TorqueDriver {
         human: ctx.human,
         auto_shift: p.auto_shift,
         difficulty: ctx.difficulty,
         sonic_track: ctx.sonic_track,
         ai_speed: ctx.ai_speed,
+        auto_shift_torque: rules.and_then(|r| r.auto_shift_torque),
+        floor_rpm: None,
     };
     let ratio = gear_ratio(c.gear);
     let r = p.tire_radius_ft;
@@ -297,6 +299,7 @@ pub fn step_truck(s: &mut Mtm2TruckState, p: &Mtm2TruckParams, ctx: &StepContext
         if f.v_fwd > 0.0 {
             dd = -dd;
         }
+        driver.floor_rpm = if ratio < 0.0 && f.v_fwd > 0.0 { rules.and_then(|r| r.reverse_torque_rpm) } else { None };
         let torque = delivered_torque(torque_rpm, c.throttle, &driver) * torque_scale;
         let split = if front { TRUCK.torque_split_front } else { TRUCK.torque_split_rear };
         let mut drive = p.transfer_ratio * ratio * (torque / r) * split * 0.5;
@@ -377,9 +380,11 @@ pub fn step_truck(s: &mut Mtm2TruckState, p: &Mtm2TruckParams, ctx: &StepContext
         let fb = [t.roll_g.cos() * fx, t.roll_g.sin() * fx + t.pitch_g.sin() * fz, t.pitch_g.cos() * fz];
         let n = t.normal;
         // CP4 beta 0.54 hotfix 4 (meshFullSupport): on a surface model the whole load, so a loop's wall and roof hold the tire.
-        let full_support = rules.and_then(|r| r.triangles.as_ref()).is_some_and(|tr| tr.mesh_full_support)
+        // Beta 0.56: on the marked side of a loop of boxes too.
+        let full_support = (rules.and_then(|r| r.triangles.as_ref()).is_some_and(|tr| tr.mesh_full_support)
             && t.support_source == Some(3)
-            && t.support_surface;
+            && t.support_surface)
+            || (t.support_source == Some(2) && t.support_loop);
         let lw = to_world(&m, 0.0, t.load * if full_support { 1.0 } else { n[1] }, 0.0);
         let s1 = dot(&n, &lw);
         let nb = to_body(&m, n[0] * s1, n[1] * s1, n[2] * s1);

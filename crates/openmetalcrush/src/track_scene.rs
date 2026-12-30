@@ -921,7 +921,8 @@ fn separate_default_cab_surfaces(cab: &mut SceneMesh, order: &[usize], auxiliary
 
 /// Recolour just the dedicated gear-lamp models, never the cab, needles or physical lever.
 /// One normal-alpha pass per original part avoids an additive wash over the printed legend.
-fn colored_gear_lamp(mut mesh: SceneMesh, order: &[usize], gear: i32) -> SceneMesh {
+/// `printed`: the lamp has its letter's picture without a colour of its own (`cockpit_atlas`), which it keeps.
+fn colored_gear_lamp(mut mesh: SceneMesh, order: &[usize], gear: i32, printed: bool) -> SceneMesh {
     use omc_rules::hud::gauges::gear_color;
     // The general model converter can emit both glass and solid passes of the same face.
     // A lamp needs just one pass. The sorted order puts the textured solid pass first, when present.
@@ -931,7 +932,7 @@ fn colored_gear_lamp(mut mesh: SceneMesh, order: &[usize], gear: i32) -> SceneMe
     for part in &mut mesh.parts {
         let mat = &mut part.material;
         // Fallback for custom cockpits without the stock printed selector plate.
-        mat.texture = None;
+        if !printed { mat.texture = None; }
         let color = gear_color(gear);
         mat.color = [color[0], color[1], color[2], 255];
         mat.lighting = Lighting::Unlit;
@@ -1104,6 +1105,36 @@ fn ground_weather(r: &RenderData, scene: &mut TrackScene) {
         let share: Vec<f32> = mesh.positions.as_chunks::<3>().0.iter().map(|p| cover.course_share_at(p[0] as f64, -p[2] as f64) as f32).collect();
         alpha(&mut scene.terrain[k], &share, 1.0);
     }
+}
+
+/// How much of the snow each placed object holds (scenery.js's `createGroundSurface` options, render/prop-snow.js): by what
+/// stands over it and by the course, once every object is in the scene.
+pub fn prop_snow(r: &RenderData, scene: &mut TrackScene) {
+    let maps = &r.ground_maps;
+    let cover = maps.cover.as_ref().map(|c| (c.side, c.top.as_slice()));
+    let course = maps.snow.as_ref().map(|s| omc_rules::snow_cover::SnowCover::new(|_, _| 0.0, &s.calm, None, None));
+    scene.prop_snow = scene
+        .objects
+        .iter()
+        .map(|o| {
+            let (mut lo, mut hi) = ([f32::INFINITY; 3], [f32::NEG_INFINITY; 3]);
+            for p in o.mesh.positions.as_chunks::<3>().0 {
+                for k in 0..3 {
+                    (lo[k], hi[k]) = (lo[k].min(p[k]), hi[k].max(p[k]));
+                }
+            }
+            o.placements
+                .iter()
+                .map(|p| {
+                    // The highest corner of its box as it stands, and its place, game z the scene's mirrored.
+                    let m = &p.matrix;
+                    let top = m[13] + [1, 5, 9].iter().zip(lo.iter().zip(&hi)).map(|(&k, (a, b))| (m[k] * a).max(m[k] * b)).sum::<f32>();
+                    let (x, z) = (m[12] as f64, -m[14] as f64);
+                    omc_rules::prop_snow::prop_snow_kept(cover, x, z, top as f64, course.as_ref().map_or(1.0, |c| c.course_share_at(x, z))) as f32
+                })
+                .collect()
+        })
+        .collect();
 }
 
 /// What a sky texture of `name` brings as the track's own (`ambient_sky`'s), or None for a weather's or a level's.
@@ -1657,13 +1688,17 @@ pub fn adapt_with_pbr(r: &RenderData, look: Look, sky_shown: bool, reflections: 
             if has_printed_selector { return SceneMesh::default(); }
             let Some(model) = l.gear_lamps[i].as_ref().and_then(|g| g.model.as_deref()).and_then(|n| c.model(n)) else { return SceneMesh::default(); };
             let (lamp, order) = model_mesh_ordered_ctx(&mut p, r, model, look, PbrCtx { scope: MaterialScope::TruckCockpit, model: Some(&model.name), ..Default::default() });
-            colored_gear_lamp(lamp, &order, i as i32 + 1)
+            let printed = model.meshes.iter().any(|m| m.texture_name == omc_assets::cockpit_atlas::LAMP_PICTURE);
+            colored_gear_lamp(lamp, &order, i as i32 + 1, printed)
         });
         // Alternate materials only: preserve the original geometry and the unlit-night appearance when lamps are off.
         let mut lit_cab = cab.clone();
         if let Some(model) = l.cab.as_deref().and_then(|n| c.model(n)) {
             for (k, (part, &i)) in lit_cab.parts.iter_mut().zip(&order).enumerate() {
-                if omc_rules::cockpit3d::lit_gauge_texture(&model.meshes[i].texture_name, l.backlit.as_deref()) || auxiliary.get(k).copied().unwrap_or(false) {
+                if model.meshes[i].group_name == omc_assets::cockpit_atlas::AUXILIARY_NEEDLE {
+                    light_gauge(&mut part.material);
+                    part.material.color = [255; 4];
+                } else if omc_rules::cockpit3d::lit_gauge_texture(&model.meshes[i].texture_name, l.backlit.as_deref()) || auxiliary.get(k).copied().unwrap_or(false) {
                     light_gauge(&mut part.material);
                 }
             }
@@ -1751,6 +1786,17 @@ pub fn line_straights(course: Option<&[openphotex_sim::mtm2::SitStraightInput]>)
         .collect()
 }
 
+/// The ground boxes and ramps the racing line lies on (race.js `createLineGround`; CP4 beta 0.56), or None without any.
+pub fn line_ground(sim: &omc_assets::sim_data::TrackSim) -> Option<omc_rules::line_ground::LineGround> {
+    use openphotex_sim::mtm2::{create_ramp, RampSource};
+    let boxes = omc_rules::ground_boxes::CoverTest::new(sim.ra0.as_deref(), sim.ra1.as_deref(), sim.ground_box_v6, sim.world_cells.max(1));
+    let ramps = sim.ramps.iter().filter_map(|r| {
+        let src = RampSource { position_ft: Some(r.position_ft), theta: r.theta, phi: r.phi, psi: r.psi, size_ft: r.size_ft, ..Default::default() };
+        create_ramp(&src, r.bounds.as_ref().map(|b| openphotex_sim::mtm2::ModelBounds { min: b.min, max: b.max }).as_ref())
+    });
+    omc_rules::line_ground::LineGround::new(boxes, ramps.collect())
+}
+
 /// Community Patch 3's racing line (render/race-line.js `createRaceLine`, Options' "Racing line") as Community Patch 4
 /// beta 0.54 hotfix 4 draws it (CP4_EXE_ANALYSIS.md 21.5 in OpenMTM2): a line through the course's straights' ends,
 /// each piece of it at most 24 ft (128 to a line), 0.35 ft over the height found under each piece's ends (the surface
@@ -1758,7 +1804,7 @@ pub fn line_straights(course: Option<&[openphotex_sim::mtm2::SitStraightInput]>)
 /// drawn with the debug view's lines, in a Circuit or a Rally only. As the port, every line is drawn, the fog and the
 /// draw distance taking the far ones.
 pub fn race_line(
-    on: bool, mode: &str, straights: &[omc_rules::race_line::LineStraight], height: &mut dyn FnMut(f64, f64, f64) -> f64,
+    on: bool, mode: &str, straights: &[omc_rules::race_line::LineStraight], height: &mut dyn FnMut(f64, f64, f64, f64) -> omc_rules::race_line::LineSample,
 ) -> Vec<omc_render::SceneLine> {
     if !on || !(mode == "circuit" || mode == "rally") || straights.is_empty() {
         return Vec::new();
@@ -2423,7 +2469,7 @@ mod tests {
         let material = Material { texture: Some(texture), blended: true, additive: true, color: [255, 0, 0, 128], ..Default::default() };
         let part = MeshPart { first_index: 0, index_count: 0, material };
         let mesh = SceneMesh { parts: vec![part, part], ..Default::default() };
-        let lamp = colored_gear_lamp(mesh, &[0, 0], 3);
+        let lamp = colored_gear_lamp(mesh, &[0, 0], 3, false);
         assert_eq!(lamp.parts.len(), 1);
         let mat = lamp.parts[0].material;
         assert_eq!(mat.color, [55, 255, 95, 255]);

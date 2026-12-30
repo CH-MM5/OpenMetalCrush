@@ -13,6 +13,7 @@ pub mod addons;
 pub mod art;
 pub mod catalog;
 pub mod cockpit3d;
+pub mod cockpit_atlas;
 pub mod cpr_road;
 pub mod effects_art;
 pub mod falls;

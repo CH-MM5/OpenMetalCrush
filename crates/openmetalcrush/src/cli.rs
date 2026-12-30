@@ -23,8 +23,8 @@ pub const USAGE: &str = "Usage: openmetalcrush [--menu <screen>] [options]      
   --graphics <preset>    this run's Enhanced graphics preset: auto, off, low, high, max (not stored)
   --aa <way>             this run's anti-aliasing: auto, off, msaa, fxaa, smaa, taa (not stored)
   --scale <share>        this run's picture size: 1, 0.85, 0.75, 0.66 or 0.5 (not stored)
-  --water-reflections    this run with MTM2 Water reflections on (not stored; a dev check)
-  --truck-reflections    this run with MTM2 Truck reflections on (not stored; a dev check)
+  --water-reflections    this run with MTM2 Classic water reflections on (not stored; a dev check)
+  --truck-reflections    this run with MTM2 Classic truck reflections on (not stored; a dev check)
   --rt-shadows           this run with Ray-traced shadows on, where the graphics card has ray queries (not stored;
                          a dev check)
   --rt-ao                with --rt-shadows, this run with Ray-traced ambient occlusion on (not stored; a dev check)

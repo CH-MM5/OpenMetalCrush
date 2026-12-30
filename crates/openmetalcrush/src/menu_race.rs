@@ -108,10 +108,8 @@ pub fn build_with(
     let detail_level = extension.and_then(|e| e.detail_level).unwrap_or(settings.detail_level);
     let opts = BuildOptions { truck_files, weather, race_type: req.mode.clone(), detail_level: detail_level as f64, tile_overlap, visuals, hd_texture_limit: settings.texture_size as usize, smooth_tiles: settings.look.as_str() != "classic", waterfalls: settings.cp4_waterfalls, veg_grass: omc_rules::options_lists::grass_level(settings) > 0, original_backdrops: settings.original_backdrops, txv_ambience: omc_rules::settings::txv_ambience_of(settings), ..Default::default() };
     let mut build = build_track(&home, &sit, &opts).map_err(|e| format!("{sit}: {e}"))?;
-    // Community Patch 4's 3D cockpits (worker/cockpit3d.js), where the install has them and the Options want them.
-    if settings.cockpit3d {
-        omc_assets::cockpit3d::add_truck_cockpits(vfs, &mut build.render, &omc_assets::palette::PaletteResolver::new(vfs, "MTM2", None));
-    }
+    // Community Patch 4's 3D cockpits (worker/cockpit3d.js), where a mounted archive has them.
+    omc_assets::cockpit3d::add_truck_cockpits(vfs, &mut build.render, &omc_assets::palette::PaletteResolver::new(vfs, "MTM2", None));
     if !build.problems.is_empty() {
         eprintln!("{sit}: {} missing files ({})", build.problems.len(), build.problems.iter().take(6).cloned().collect::<Vec<_>>().join(", "));
     }
@@ -140,7 +138,9 @@ pub fn build_with(
     let place = if req.spectator || req.demo { 0 } else { settings.start_place };
     let seated: Vec<Entrant> = if req.drag.is_some() || req.net.is_some() { drivers.into_iter().filter(|e| e.slot < slots).collect() } else { seat_drivers(drivers, slots, random, place) };
     // Who drives each seated truck in the session (none offline).
-    let net_seated: Vec<omc_ui::bitmap::context::NetEntrant> = seated.iter().filter_map(|e| net_entrants.iter().find(|n| (n.vehicle as usize).saturating_sub(1) == e.slot).cloned()).collect();
+    // A drag weekend's pass has them in the order of its own entrants, each in its lane.
+    let in_lane = |e: &Entrant| req.drag.as_ref().and_then(|p| p.entrants.iter().position(|x| x.slot == e.slot)).and_then(|i| req.net.as_ref()?.entrants.get(i).cloned());
+    let net_seated: Vec<omc_ui::bitmap::context::NetEntrant> = seated.iter().filter_map(|e| if req.drag.is_some() { in_lane(e) } else { net_entrants.iter().find(|n| (n.vehicle as usize).saturating_sub(1) == e.slot).cloned() }).collect();
     // The session init makes one truck per grid slot; each slot's vehicle is the driver seated there.
     let slot_files: Vec<String> = (0..slots).map(|s| seated.iter().find(|e| e.slot == s).map_or_else(|| fallback.clone(), |e| e.file.clone())).collect();
     let physics = resolve_physics(settings.physics, Some(&req.truck), Some(&track.game));
@@ -155,7 +155,11 @@ pub fn build_with(
         ai_behaviour: resolve_ai_behaviour(settings.ai_behaviour, physics).as_str().to_string(),
         autopilot: false,
         opponent_fps: settings.opponent_fps as f64,
-        ai_speed: req.ai_speed.unwrap_or(settings.ai_speed as f64),
+        // A tournament's or drag weekend's own value, the room's (its rules are over `settings`), else this track's.
+        ai_speed: req.ai_speed.unwrap_or_else(|| {
+            let room = req.net.as_ref().is_some_and(|n| n.rules.is_some());
+            f64::from(if room { settings.ai_speed } else { settings.track_ai_speed(&track.race_type, track.key()) })
+        }),
         cpr_skill: settings.cpr_skill.as_str().to_string(),
     };
     let mut init = session_init(&build, &rules, req.difficulty as i32, &o)?;
@@ -231,7 +235,7 @@ pub fn build_with(
     if let Some(n) = &req.net {
         let rooms = n.rooms && n.policy != "cp4";
         let authority = (ext_race.is_some() && rooms).then(|| if n.host { "owner" } else { "follower" }.to_string());
-        init.net = Some(omc_sim::init::NetInit { policy: Some(n.policy.clone()), authority });
+        init.net = Some(omc_sim::init::NetInit { policy: Some(n.policy.clone()), authority, pass: n.pass });
     }
     // Wheels damage (Options, Game; loader.js `looseWheelsFor`): the mutator's payload. Online, the room's rule (its
     // owner's settings), and only in a room: the classic game's packets (and a CP4 room's) cannot carry wheels.
@@ -271,7 +275,9 @@ pub fn build_with(
     let session = omc_sim::Session::new(init).map_err(|e| format!("{sit}: {e}"))?;
     // The models the session registered as CP4 surface boxes and their mesh (race.js `surfaceBoxes`,
     // `surfaceModelsFromBuild`; CP4 beta 0.54 hotfix 4).
-    let surface_boxes = session.surface_box_sources().to_vec();
+    // The flat boxes that make loops are in the same list, told apart by having no model (CP4 beta 0.56).
+    let surface_boxes = [session.surface_box_sources(), session.loop_box_sources()].concat();
+    let loop_plates = std::sync::Arc::new(omc_assets::surface_models::loop_plates_from_build(&build.sim.boxes, &surface_boxes));
     let surface_models = omc_assets::surface_models::surface_models_from_build(&build.sim.boxes, &build.sim.collision_soups, &surface_boxes, session.world.world_ft)
         .map(std::sync::Arc::new);
     lap(&mut times, "session", &mut clock);
@@ -295,9 +301,10 @@ pub fn build_with(
         adapted.scene.shadow_shells.clear();
     }
     // Top-crush cars that dent (race.js `createTrackWorld`'s `crushedCars`).
-    let crushed = settings.realistic_crush.then(|| crate::crushed_cars::split_crush_cars(&build.render, &mut adapted.scene, session.world.world_ft)).flatten();
+    let crushed = crate::crushed_cars::split_crush_cars(&build.render, &mut adapted.scene, session.world.world_ft, settings.realistic_crush);
     // The ground in the weather begins in the race's (render/ground-surface.js `set` at the start).
     adapted.scene.ground_weather.weather = weather;
+    crate::track_scene::prop_snow(&build.render, &mut adapted.scene);
     crate::track_scene::move_tile_stacks(&mut build.render.terrain.atlas.stacks, &mut adapted.scene);
     adapted.scene.weather = crate::weather_art::weather_art(vfs, &build.render, look == Look::Enhanced);
     // The land in "Reflective water" takes each cell's colour from the texture it wears (omc-render water_land.rs).
@@ -331,8 +338,8 @@ pub fn build_with(
     // Circuit nor a Rally), on the surface models as CP4 beta 0.54 hotfix 4 lays it, else on the drawn ground
     // (`createLineHeights(ground, surfaceSight)`).
     let sight = surface_models.as_deref().map(|m| move |a: [f64; 3], b: [f64; 3]| m.segment_hit(&a, &b));
-    let mut heights = omc_rules::surface_models::LineHeights::new(&ground_at, sight.as_ref().map(|f| f as omc_rules::cameras::BlockedFn));
-    adapted.scene.lines.extend(crate::track_scene::race_line(settings.race_line && !free_roam, &req.mode, &line_straights, &mut |x, z, c| heights.height(x, z, c)));
+    let mut heights = omc_rules::surface_models::LineHeights::new(&ground_at, sight.as_ref().map(|f| f as omc_rules::cameras::BlockedFn)).on_boxes(crate::track_scene::line_ground(&build.sim));
+    adapted.scene.lines.extend(crate::track_scene::race_line(settings.race_line && !free_roam, &req.mode, &line_straights, &mut |x, z, c, d| heights.sample(x, z, c, d)));
     if req.mode == "drag" {
         // On the drawn ground (race.js `createDragBeams(..., ground)`).
         adapted.scene.drag_beams = crate::track_scene::drag_beams_mesh(&build.sim.checkpoints, &ground_at);
@@ -389,6 +396,7 @@ pub fn build_with(
         track_notices: crate::load::track_notices(&build),
         surface_boxes,
         surface_models,
+        loop_plates,
         blimp,
     };
     let sit_text = home.read(&sit).ok().flatten().map(|b| openphotex::text::decode_latin1(&b));

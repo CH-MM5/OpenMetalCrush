@@ -497,7 +497,7 @@ pub struct CockpitDraw {
     pub turns: [([f32; 3], f32); 4],
     pub gear_lamp: Option<usize>,
     pub shift_light: bool,
-    /// Cockpit shadows (`Settings::cockpit_shadows`): the cab throws the sun's shadow on itself.
+    /// Cockpit shadows: the cab throws the sun's shadow on itself.
     pub sun_shadows: bool,
 }
 
@@ -623,6 +623,8 @@ struct ViewUniform {
     cab_enabled: [f32; 4],
     // Each texture cycle's frame now (view.wgsl `cycles`, `cycle_frames`).
     cycles: [[f32; 4]; 8],
+    // The snow on props (view.wgsl `snow`).
+    snow: [f32; 4],
 }
 
 /// GPU layout of one PBR material in `pbr_materials` storage buffer (`world.wgsl` `PbrMatGpu`).
@@ -845,6 +847,39 @@ struct MovingSlot {
     facing: bool,
     object: usize,
     placed: Mat4,
+    /// Its share of the snow (`prop_snow_word`), where props take any.
+    snow: Option<u32>,
+}
+
+impl MovingSlot {
+    /// Its instance's words once the simulation has moved it, at the snow's clock `now_s`: what lay on it has fallen off.
+    fn moved_info(&self, now_s: f64) -> [u32; 4] {
+        [self.facing as u32 | self.snow.map_or(0, |_| PROP_SNOW), 1, 0, self.snow.map_or(0, |w| (w & 255) | (((now_s * 4.0) as u32).max(1) << 8))]
+    }
+}
+
+/// An instance flag (world.wgsl `PROP_SNOW`): an object of the track that snow lies on. Its `info.w` is `prop_snow_word`:
+/// the share it keeps in the low byte, and over it when it was last moved, quarters of a second (0: never).
+pub(crate) const PROP_SNOW: u32 = 64;
+
+pub(crate) fn prop_snow_word(kept: f32) -> u32 {
+    (kept.clamp(0.0, 1.0) * 255.0).round() as u32
+}
+
+/// `ViewUniform::snow`.
+fn prop_snow_uniform(ground: Option<&crate::ground::Ground>) -> [f32; 4] {
+    ground.map_or([0.0; 4], |g| [g.clock().down as f32, g.clock().run as f32, 0.0, 0.0])
+}
+
+/// A model's normals made to say how open to the sky each vertex is under the model's own roof (omc-rules
+/// `open_to_sky`): the shaders take a normal's way, never its length, but for the snow. Upright faces, which hold none,
+/// keep theirs.
+pub(crate) fn mark_open(vertices: &mut [Vertex], open: &[f32]) {
+    for (v, o) in vertices.iter_mut().zip(open) {
+        let n = Vec3::from(v.normal).normalize_or(Vec3::Y);
+        let long = if n.y.abs() > 0.3 { 0.3 + 0.7 * o } else { 1.0 };
+        v.normal = (n * long).to_array();
+    }
 }
 
 /// Where the moved objects' instances are, by SIT index.
@@ -2653,6 +2688,7 @@ impl Renderer {
             cab_clip: [[0.0; 16]; 5],
             cab_enabled: [0.0; 4],
             cycles: self.track.as_ref().map_or([[0.0; 4]; 8], |t| cycle_frames(&t.cycles, f.time_s)),
+            snow: prop_snow_uniform(self.track.as_ref().and_then(|t| t.ground.as_ref())),
         };
 
         // The weather this frame (weather-volume.js `fog`, `update`; precipitation.js `update`; sun-flare.js
@@ -2795,6 +2831,7 @@ impl Renderer {
         let frames = &mut self.shadow_frames;
         if let Some(t) = &self.track {
             let stride = std::mem::size_of::<Instance>() as u64;
+            let snow_now = t.ground.as_ref().map_or(0.0, |g| g.clock().run);
             let copy0_shift = Mat4::from_translation(Vec3::new(copies[0][0], 0.0, copies[0][1]));
             for m in f.moved {
                 let Some(slots) = t.moving.slots.get(&m.sit_index) else { continue };
@@ -2815,6 +2852,9 @@ impl Renderer {
                             if !matrices_close(&last.0, &model) {
                                 last.0 = model;
                                 cast_moved = true;
+                                if ms.snow.is_some() {
+                                    self.queue.write_buffer(&t.instances, ms.slot as u64 * stride + 64, bytemuck::bytes_of(&ms.moved_info(snow_now)));
+                                }
                             }
                         }
                         None if !matrices_close(&ms.placed, &model) => {
@@ -2827,7 +2867,7 @@ impl Renderer {
                             frames.cascades.bump_static(Some(vec![at(&ms.placed), at(&model)]));
                             frames.loose.insert(ms.slot, (model, ms.object, reach));
                             self.came_loose.push(ms.slot);
-                            let info = [ms.facing as u32, 1, 0, 0];
+                            let info = ms.moved_info(snow_now);
                             self.queue.write_buffer(&t.instances, ms.slot as u64 * stride + 64, bytemuck::bytes_of(&info));
                             cast_moved = true;
                         }
@@ -5700,6 +5740,24 @@ fn build_world_set_inner(d: &wgpu::Device, shaders: &mut Shaders, (world_layout,
 mod present_mode_tests {
     use super::*;
     use wgpu::PresentMode::*;
+
+    #[test]
+    fn a_moved_prop_keeps_its_share_and_sheds_its_snow() {
+        let ms = MovingSlot { slot: 3, scale: [1.0; 3], facing: false, object: 0, placed: Mat4::IDENTITY, snow: Some(prop_snow_word(0.5)) };
+        assert_eq!(ms.moved_info(10.0), [PROP_SNOW, 1, 0, 128 | (40 << 8)]);
+        // Moved at the very start, it is still told from one that never was.
+        assert_eq!(ms.moved_info(0.0)[3] >> 8, 1);
+        assert_eq!(MovingSlot { snow: None, facing: true, ..ms }.moved_info(10.0), [1, 1, 0, 0]);
+    }
+
+    #[test]
+    fn a_normals_length_says_how_open_it_is() {
+        let v = |n: [f32; 3]| Vertex { normal: n, ..Zeroable::zeroed() };
+        let mut vs = [v([0.0, 2.0, 0.0]), v([0.0, 1.0, 0.0]), v([0.0, 0.0, 1.0]), v([0.0; 3])];
+        mark_open(&mut vs, &[1.0, 0.0, 0.0, 0.0]);
+        let long: Vec<f32> = vs.iter().map(|v| Vec3::from(v.normal).length()).collect();
+        assert_eq!(long, [1.0, 0.3, 1.0, 0.3]);
+    }
 
     #[test]
     fn own_roof_cockpit_shield_preserves_world_lighting() {

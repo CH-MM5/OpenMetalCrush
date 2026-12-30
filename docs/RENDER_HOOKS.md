@@ -255,7 +255,7 @@ the particles and the lamps plug in here. Line numbers are as Wave A left them.
 - **GOLD's collision boxes** (collision_overlay.rs) are made at the first Ctrl+B (`Renderer::cycle_collision_overlay`)
   from `track_scene::collision_boxes`, and drawn in `draw_world` before the fog volumes: the edges with the set's line
   pipeline, the faces with the world's blended double-sided one at the identity instance.
-- **Skip hidden scenery** (occlusion.rs) is made by `Renderer::load_occlusion` after `load_track` (it needs
+- **Skip hidden scenery** (occlusion.rs; always on, no option) is made by `Renderer::load_occlusion` after `load_track` (it needs
   `Features::INDIRECT_FIRST_INSTANCE`, asked for where the adapter has it; without it nothing is culled). It records the
   race camera's own solid and blended bundles (`Scenery::record_culled`), each static draw indirect from
   `Occlusion::args` (a row of `DrawIndexedIndirectArgs` a copy). Each frame `Occlusion::prepare` (after the ground's

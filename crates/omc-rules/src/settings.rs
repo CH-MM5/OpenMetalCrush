@@ -604,6 +604,11 @@ pub struct Settings {
     pub fps_limit_value: u32,
     pub opponent_fps: u32,
     pub ai_speed: u32,
+    /// The same in drag races and in Summit Rumbles, None as `ai_speed` (CP4 beta 0.56; game/ai-speed.js).
+    pub ai_speed_drag: Option<u32>,
+    pub ai_speed_rumble: Option<u32>,
+    /// And on the tracks it was set for (Computer Opponents), by track key.
+    pub track_ai_speeds: BTreeMap<String, u32>,
     pub timing_hud: bool,
     pub fps_counter: bool,
     pub short_view_cycle: bool,
@@ -638,13 +643,12 @@ pub struct Settings {
     pub camera_tilt_swap: bool,
     pub chase_mirror: bool,
     pub chase_mirror_size: ChaseMirrorSize,
-    pub cockpit3d: bool,
-    /// Community Patch 4 beta 0.55 hotfix 3's cockpit shadows (its `cockpitShadows`, on by default there too): the 3D
-    /// cab throws the sun's shadow on itself, and takes the track's.
-    pub cockpit_shadows: bool,
     pub mirror_on: bool,
     pub cockpit_look: bool,
     pub cp4_collision: Cp4Collision,
+    /// Community Patch 4 beta 0.56's Accurate Hit Spin (`[Game] hitSpin`, off there too): props turn as where they were
+    /// hit says, under the OpenMTM2 and CommPatch4 physics (a host rule online).
+    pub cp4_hit_spin: bool,
     pub cp4_substeps_offline: bool,
     pub cp4_shadow_shells: bool,
     pub cp4_waterfalls: bool,
@@ -708,7 +712,6 @@ pub struct Settings {
     pub default_summit_minutes: u32,
     pub start_place: u32,
     pub render_scale: f64,
-    pub occlusion_culling: bool,
     /// OMC only (user, 2026-11-28; not in OpenMTM2): the driver's compiled shaders kept in a file between runs, where
     /// the graphics backend has a pipeline cache (Vulkan).
     pub pipeline_cache: bool,
@@ -904,6 +907,9 @@ impl Default for Settings {
             fps_limit_value: 60,
             opponent_fps: 30,
             ai_speed: 100,
+            ai_speed_drag: None,
+            ai_speed_rumble: None,
+            track_ai_speeds: BTreeMap::new(),
             timing_hud: true,
             fps_counter: false,
             short_view_cycle: false,
@@ -930,11 +936,10 @@ impl Default for Settings {
             camera_tilt_swap: false,
             chase_mirror: false,
             chase_mirror_size: ChaseMirrorSize::Original,
-            cockpit3d: true,
-            cockpit_shadows: true,
             mirror_on: false,
             cockpit_look: false,
             cp4_collision: Cp4Collision::Triangles,
+            cp4_hit_spin: false,
             cp4_substeps_offline: false,
             cp4_shadow_shells: true,
             cp4_waterfalls: true,
@@ -986,7 +991,6 @@ impl Default for Settings {
             default_summit_minutes: 5,
             start_place: 0,
             render_scale: 1.0,
-            occlusion_culling: true,
             pipeline_cache: true,
             graphics_api: GraphicsApi::Auto,
             ambient_occlusion: false,
@@ -1326,6 +1330,22 @@ impl Settings {
         self.camera_wheel_delta(delta).map(CameraWheelAction::Distance)
     }
 
+    /// The AI Speed of races of `race_type` that have none of their own (`defaultAiSpeed`): drags and rumbles take the
+    /// races' until set.
+    pub fn default_ai_speed(&self, race_type: &str) -> u32 {
+        let own = match race_type {
+            "drag" => self.ai_speed_drag,
+            "summit" => self.ai_speed_rumble,
+            _ => None,
+        };
+        crate::options_lists::ai_speed_percent(f64::from(own.unwrap_or(self.ai_speed)))
+    }
+
+    /// The AI Speed of a race on the track `key` (`trackAiSpeed`): the one set for it, else its race type's.
+    pub fn track_ai_speed(&self, race_type: &str, key: &str) -> u32 {
+        self.track_ai_speeds.get(key).map_or_else(|| self.default_ai_speed(race_type), |&v| crate::options_lists::ai_speed_percent(f64::from(v)))
+    }
+
     pub fn track_length(&self, file: &str, race_type: &str, track_default: u32) -> u32 {
         self.track_lengths.get(file).copied().filter(|n| (1..=99).contains(n)).unwrap_or_else(|| self.race_length(race_type, track_default))
     }
@@ -1478,6 +1498,7 @@ pub fn no_cp4_rules(s: &mut Settings) {
     s.cp4_heli_segment_start = false;
     s.cp4_cpu_self_right = false;
     s.cp4_low_speed_neutral = false;
+    s.cp4_hit_spin = false;
 }
 
 /// The "MTM2 Classic preset" (`applyMtm2Classic`): the 1998 game's own picture, cameras and drivers.
@@ -1721,6 +1742,22 @@ mod tests {
         let mut s = Settings::default();
         s.lighting = l;
         assert_eq!(Settings::from_json(&s.to_json()).lighting, l);
+    }
+
+    // tests/ai-speed.test.mjs: drags and rumbles follow the races', a track keeps the one set for it.
+    #[test]
+    fn ai_speed_by_race_type_and_by_track() {
+        let mut s = load(json!({ "aiSpeed": 90 }));
+        assert_eq!(["circuit", "rally", "drag", "summit"].map(|t| s.default_ai_speed(t)), [90, 90, 90, 90]);
+        s.ai_speed_drag = Some(110);
+        s.ai_speed_rumble = Some(60);
+        s.track_ai_speeds.insert("TPARK.SIT".into(), 75);
+        let s = Settings::from_json(&s.to_json());
+        assert_eq!(["circuit", "rally", "drag", "summit"].map(|t| s.default_ai_speed(t)), [90, 90, 110, 60]);
+        assert_eq!((s.track_ai_speed("circuit", "TPARK.SIT"), s.track_ai_speed("drag", "OTHER.SIT")), (75, 110));
+        // A room is told the one its owner has for the room's track.
+        let told = |track| crate::host_rules::host_rules(&s, None, track)["aiSpeed"].as_u64();
+        assert_eq!((told(Some(("TPARK.SIT", "circuit"))), told(None)), (Some(75), Some(90)));
     }
 
     #[test]
@@ -2230,7 +2267,7 @@ mod tests {
     #[test]
     fn the_json_keys_are_openmtm2s() {
         let v = Settings::default().to_value();
-        for key in ["aiYeeHaw", "cp4SubstepsOffline", "zModeZoom", "cockpit3d", "mtm1NoOverlap", "looseWheelsRepairS", "hdWeather", "fpsLimitValue", "replayFreeLook", "skipStartScreen", "autoFullscreen", "omcMounts"] {
+        for key in ["aiYeeHaw", "cp4SubstepsOffline", "zModeZoom", "mtm1NoOverlap", "looseWheelsRepairS", "hdWeather", "fpsLimitValue", "replayFreeLook", "skipStartScreen", "autoFullscreen", "omcMounts"] {
             assert!(v.get(key).is_some(), "{key}");
         }
         assert_eq!(v["net"]["chatFadeS"], 8);

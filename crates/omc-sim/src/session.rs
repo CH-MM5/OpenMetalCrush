@@ -59,6 +59,8 @@ use openphotex_sim::cpr::{self, CprState, CprTruckParams, CprTruckState};
 use openphotex_sim::evo::{self, EvoRules, EvoState, EvoTruckParams, EvoTruckState};
 use openphotex_sim::cp4::coll_shape::{build_coll_shape, shape_tris, shape_usable, CollShape};
 use openphotex_sim::cp4::kf_shape::{build_keyframed_shape, pose_keyframed_shape, KF_TICK};
+use openphotex_sim::cp4::box_loops::mark_box_loops;
+use openphotex_sim::cp4::crush_car::{create_crush_car, join_crush_cars, seat_on_crush_car, CrushNeighbour, VEHICLE_BOX};
 use openphotex_sim::cp4::modern_ramp::{step_modern_ramps, ModernRampState};
 use openphotex_sim::cp4::rules::{cp4_rules, cp4_substeps, is_cp4_rules, CP4_TRIANGLES};
 use openphotex_sim::cp4::surface_mesh::{register_surface_boxes, with_surface_meshes, SurfaceMeshGround};
@@ -1360,6 +1362,8 @@ pub struct Session {
     /// bridge deck) as well as the ground.
     evo_world: bool,
     pub crush_cars: Vec<SimTopCrush>,
+    /// Where in `crush_cars` those made by a model's record begin.
+    record_crush_from: usize,
     crush_edges: EdgeState,
     pub rumble_field: Option<RumbleField>,
     pub gold: Gold,
@@ -1404,6 +1408,7 @@ pub struct Session {
     /// The indices in `init.boxes` of the boxes registered as CP4 surface boxes (.SRF models), in their order
     /// (sim-worker.js `surfaceBoxSources`).
     surface_box_sources: Vec<usize>,
+    loop_box_sources: Vec<usize>,
     kf_clock: f64,
     kf_calls: u32,
     kf_tick_end: f64,
@@ -1429,6 +1434,8 @@ pub struct Session {
     heli_calls: u32,
     // Multiplayer.
     remote_policy: RemotePolicy,
+    /// A drag weekend's pass (`init.net.pass`).
+    net_pass: bool,
     cp4_sync: Option<Cp4Sync>,
     wall_now: f64,
     wall_dt: f64,
@@ -1751,10 +1758,22 @@ impl Session {
             (Some(r), _) => r.base.clone(),
             (None, PhysicsModel::Cpr) => cpr::CPR_RULES.clone(),
             _ if cp4_model => cp4_rules(init.cp4_collision.as_deref() == Some("classic")),
+            // What the OpenMTM2 physics take over from Community Patch 4 beta 0.56 (sim-worker.js `OMTM2_EXTRAS`;
+            // OpenMTM2 docs/CP4_056_FEATURES.md 5.3, 5.6): no torque lost to the automatic gearbox, Reverse that pulls
+            // while the truck still rolls forward, pushed props that come out of the ground as they travel, loops built of
+            // flat boxes that hold a truck, and a limit on how far an edge throws a wheel.
+            _ if init.rules.as_deref() == Some("omtm2") => {
+                Mtm2Rules { auto_shift_torque: Some(1.0), reverse_torque_rpm: Some(800.0), sunk_props: Some(true), box_loops: Some(true), edge_depth_radii: Some(2.0), ..sim_rules(init.rules.as_deref()).clone() }
+            }
             _ => sim_rules(init.rules.as_deref()).clone(),
         };
         // An extension may change the model's handling (Freestyle's Trick physics, `extensionSimRules`).
         let base_rules = crate::extensions::extension_sim_rules(extension_payload.as_ref(), base_rules);
+        // Accurate hit spin (Options, Advanced, CP4; OpenMTM2 docs/CP4_056_FEATURES.md 5.2): a choice for the CommPatch4
+        // physics with its triangle collision, and for the OpenMTM2 physics.
+        let hit_spin = init.cp4_hit_spin
+            && (init.rules.as_deref() == Some("omtm2") || (cp4_model && init.cp4_collision.as_deref() != Some("classic")));
+        let base_rules = if hit_spin { Mtm2Rules { hit_spin: Some(true), ..base_rules } } else { base_rules };
         // An imported mutator's numbers over them (extensions/format.rs `RULE_RANGES`).
         let imported = crate::imported_mutators::ImportedMutators::start(&init.mutators, init.mutator_seed);
         let base_rules = match &imported {
@@ -1920,12 +1939,23 @@ impl Session {
         let network_drivers = if init.net.is_some() { 1.0 } else { 0.0 };
         let mut level_boxes: Vec<SimBox> = Vec::new();
         let mut box_meta: Vec<BoxMeta> = Vec::new();
+        // Where each level box is in `init.boxes`.
+        let mut level_sources: Vec<usize> = Vec::new();
         let mut moving_objects = Vec::new();
         let mut surface_boxes: Vec<SimBox> = Vec::new();
         // Where each surface box is in `init.boxes` and in `level_boxes`: the page's cameras and racing line meet the
         // same models (CP4 beta 0.54 hotfix 4, docs/CP4_EXE_ANALYSIS.md 21; omc-rules `surface_models`).
         let mut surface_box_at: Vec<(usize, usize)> = Vec::new();
+        // Vehicles that crush by their model's own record (Community Patch 4 beta 0.56, OpenMTM2 docs/CP4_056_FEATURES.md
+        // 5.1; OpenPhotex cp4/crush_car.rs): under the CommPatch4 and OpenMTM2 physics they are crush cars and no boxes;
+        // elsewhere solid boxes.
+        let record_crush = cp4_model || init.rules.as_deref() == Some("omtm2");
+        let mut record_cars: Vec<(usize, SimTopCrush)> = Vec::new();
         for (box_source, b0) in init.boxes.iter().enumerate() {
+            if let (true, Some(c), Some(bounds), Some(at)) = (record_crush, &b0.crush, &b0.bounds, &b0.src.position_ft) {
+                record_cars.push((c.car, create_crush_car(at, [b0.src.theta, b0.src.phi, b0.src.psi], bounds, c.sink_ft, world_ft)));
+                continue;
+            }
             let box_type = if !footprint_gates.is_empty() && !b0.checkpoint_pole {
                 checkpoint_footprint_type(b0.src.box_type, b0.src.position_ft.as_ref(), footprint_gates)
             } else {
@@ -1979,12 +2009,20 @@ impl Session {
             }
             level_boxes.push(b);
             box_meta.push(meta);
+            level_sources.push(box_source);
         }
         let kf_any = !kf_shapes.is_empty();
         let kf_list: Vec<Arc<CollShape>> = kf_shapes.into_values().flatten().collect();
         for (b, m) in level_boxes.iter().zip(box_meta.iter_mut()) {
             m.inert = b.mass == 0.0 && !b.dynamic && !m.moving && m.path_root.is_none();
         }
+        // Loops built of flat boxes with no model (Community Patch 4 beta 0.56, OpenMTM2 docs/CP4_056_FEATURES.md 5.3;
+        // OpenPhotex cp4/box_loops.rs): their inner sides hold a tire with its whole load, and the chase cameras meet them.
+        let loop_box_sources: Vec<usize> = if rules.box_loops == Some(true) {
+            mark_box_loops(&mut level_boxes, |i| box_meta[i].inert && !box_meta[i].has_model).into_iter().map(|i| level_sources[i]).collect()
+        } else {
+            Vec::new()
+        };
         // Every surface box counts (CP4's executable takes the first 64, CP4_ENGINE_UPDATES.md 5: a limit of that program,
         // not kept here; converted cities carry hundreds).
         let surface_limit = usize::MAX;
@@ -2217,6 +2255,7 @@ impl Session {
         let tide_substeps = if cp4_model { substeps_n } else { 1 };
         let modern_ramps = vec![ModernRampState::default(); if world.all_ramps.iter().any(|r| r.modern.is_some()) { trucks.len() } else { 0 }];
         let net_policy_cp4 = init.net.as_ref().and_then(|n| n.policy.as_deref()) == Some("cp4");
+        let net_pass = init.net.as_ref().is_some_and(|n| n.pass);
         if let Some(race) = race.as_mut() {
             // 4x4 Evolution 2's physics: a checkpoint counts driven through either way (EVO2_PHYSICS.md 12).
             race.two_way = world.evo_rules.as_ref().is_some_and(|r| r.two_way_checkpoints);
@@ -2277,7 +2316,8 @@ impl Session {
                 t.launch = init.trucks[i].launch.filter(|v| v.is_finite());
             }
             trucks[0].auto_stage = r.auto_stage;
-            if net_policy_cp4 {
+            // An online drag weekend's pass (`omc_rules::net_weekend`) is judged the same way in OpenMTM2's own rooms.
+            if net_policy_cp4 || net_pass {
                 for t in &trucks {
                     if t.remote {
                         if let Some(l) = d.lanes.get_mut(t.lane) {
@@ -2431,7 +2471,16 @@ impl Session {
             flags: HashMap::new(),
             last_message: None,
         });
-        let crush_cars = init.top_crush.iter().map(|c| create_top_crush(&c.src, c.body_bounds.as_ref(), c.cab_bounds.as_ref(), world_ft)).collect();
+        let mut crush_cars: Vec<SimTopCrush> = init.top_crush.iter().map(|c| create_top_crush(&c.src, c.body_bounds.as_ref(), c.cab_bounds.as_ref(), world_ft)).collect();
+        // Those made by a model's record come after the SIT's own, in the track build's order. The sides that stand
+        // against each other are not met; CP4 does so only with its triangle collision.
+        let record_crush_from = crush_cars.len();
+        record_cars.sort_by_key(|c| c.0);
+        crush_cars.extend(record_cars.into_iter().map(|c| c.1));
+        if !(cp4_model && init.cp4_collision.as_deref() == Some("classic")) {
+            let still: Vec<CrushNeighbour> = level_boxes.iter().zip(&box_meta).filter(|(b, m)| m.inert && b.box_type == VEHICLE_BOX).map(|(b, _)| CrushNeighbour { pos: b.pos, matrix: b.matrix, half: b.half }).collect();
+            join_crush_cars(&mut crush_cars[record_crush_from..], &still, world_ft);
+        }
         for t in trucks.iter_mut() {
             t.previous = truck_snapshot(t);
         }
@@ -2457,6 +2506,7 @@ impl Session {
             evo_world: init.evo_world,
             moving_objects,
             crush_cars,
+            record_crush_from,
             crush_edges: create_edge_state(),
             rumble_field,
             gold: Gold::default(),
@@ -2489,6 +2539,7 @@ impl Session {
             kf_any,
             kf_shapes: kf_list,
             surface_box_sources,
+            loop_box_sources,
             kf_clock: 0.0,
             kf_calls: 0,
             kf_tick_end: 0.0,
@@ -2510,6 +2561,7 @@ impl Session {
             box_pairs: BoxPairScratch::default(),
             heli_calls: 0,
             remote_policy,
+            net_pass,
             cp4_sync: if cp4_net { Some(create_cp4_sync(world_ft, 0.0, 0.0)) } else { None },
             wall_now: 0.0,
             wall_dt: 0.0,
@@ -2573,6 +2625,12 @@ impl Session {
     /// order (sim-worker.js `surfaceBoxSources` and the worker's `surfaceBoxes` call; omc-assets `surface_models`).
     pub fn surface_box_sources(&self) -> &[usize] {
         &self.surface_box_sources
+    }
+
+    /// The boxes with no model that the session found to make loops, as indices in the init's `boxes` (sim-worker.js
+    /// `loopBoxSources`; omc-assets `loop_plates_from_build`).
+    pub fn loop_box_sources(&self) -> &[usize] {
+        &self.loop_box_sources
     }
 
     /// An online room's extension race: "owner" decides the mode's state, "follower" takes it (`netRole.authority`).
@@ -3709,6 +3767,10 @@ impl Session {
         // The runtimes' loose boxes are stirred after the level's (`stirring` ends with `extraBoxes`).
         for b in self.loose.iter_mut() {
             step_box(&mut b.sim, &self.world.ground, dt);
+        }
+        let world_ft = self.world.world_ft;
+        for car in &mut self.crush_cars[self.record_crush_from..] {
+            seat_on_crush_car(car, self.trucks.iter().map(|t| (&t.state, &t.params)), world_ft);
         }
         self.pair_tests();
         // A truck whose state has blown up is put back as it last stood, at rest (an addition; the game has no such
@@ -5592,7 +5654,7 @@ impl Session {
                     g.normal(x, z, &mut o);
                     o
                 };
-                let mut ctx = TopCrushContext { edge: EdgeContext { ground_normal: &normal, dt }, edges: self.crush_edges };
+                let mut ctx = TopCrushContext { edge: EdgeContext { ground_normal: &normal, dt, max_depth_radii: rules_owned.edge_depth_radii }, edges: self.crush_edges };
                 let t = &mut self.trucks[ti];
                 for car in self.crush_cars.iter_mut() {
                     let (cx, cz) = (car.pos[0], car.pos[2]);
@@ -6511,6 +6573,14 @@ impl Session {
                     return CommandResult::Bool(false);
                 }
                 t.remote = false;
+                // A rival who left an online weekend's pass: nobody judges its lane any more, so it is out and the tree
+                // does not wait.
+                let lane = t.lane;
+                if self.net_pass {
+                    if let Some(l) = self.drag.as_mut().and_then(|d| d.lanes.get_mut(lane)).filter(|l| l.et.is_none() && l.dq.is_none() && !l.rerun) {
+                        l.dq = Some(crate::drag_race::Dq::Timeout);
+                    }
+                }
                 let summit = self.race.as_ref().is_some_and(|r| r.summit.is_some());
                 // An extension drives its own computer trucks without a course (Hockey, Tag).
                 if (self.world.course.is_empty() && !self.world.has_extension) || summit {
@@ -6885,7 +6955,7 @@ impl Session {
         } else {
             None
         };
-        let net_progress = if cp4_net { self.progress_out() } else { None };
+        let net_progress = if cp4_net || self.net_pass { self.progress_out() } else { None };
         Advance {
             alpha: (target - self.time) / step,
             time: self.time,

@@ -156,12 +156,23 @@ pub struct WallInit {
     pub cp4_tree: bool,
 }
 
+/// `BoxInit::crush`: its number among the crush cars, and the height its hard part has when crushed, model feet.
+#[derive(Debug, Clone, Copy, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RecordCrushInit {
+    pub car: usize,
+    pub sink_ft: f64,
+}
+
 /// A level box: its SIT record and what the track build adds.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BoxInit {
     #[serde(flatten)]
     pub src: LevelBoxSource,
+    /// A vehicle that crushes by its model's record (Community Patch 4 beta 0.56's MCRU).
+    #[serde(default)]
+    pub crush: Option<RecordCrushInit>,
     #[serde(default)]
     pub bounds: Option<ModelBounds>,
     #[serde(default)]
@@ -458,6 +469,9 @@ pub struct NetInit {
     /// An extension race's role: "owner" or "follower".
     #[serde(default)]
     pub authority: Option<String>,
+    /// A drag weekend's pass, one of several run at once in the room: each machine judges its own trucks' lanes.
+    #[serde(default)]
+    pub pass: bool,
 }
 
 /// Loose Wheels (Options, Game): off, or the mutator's payload (`{ mode: "loose-wheels", repairS }`,
@@ -592,6 +606,9 @@ pub struct SessionInit {
     /// CP4's collision: "classic" boxes, else triangles.
     #[serde(default)]
     pub cp4_collision: Option<String>,
+    /// Community Patch 4 beta 0.56's Accurate Hit Spin, under the OpenMTM2 and CommPatch4 physics.
+    #[serde(default)]
+    pub cp4_hit_spin: bool,
     #[serde(default)]
     pub cp4_substeps_offline: bool,
     #[serde(default)]

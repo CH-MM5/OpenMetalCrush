@@ -634,4 +634,7 @@ pub struct TrackScene {
     pub ground_levels: Option<GroundLevels>,
     /// The ground in the weather ("Rain puddles", "Snow cover").
     pub ground_weather: GroundWeather,
+    /// How much of the snow a prop can hold lies on each placement, 0 to 1, by object and placement (omc-rules
+    /// `prop_snow_kept`): an object past its end takes none.
+    pub prop_snow: Vec<Vec<f32>>,
 }

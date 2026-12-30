@@ -561,6 +561,7 @@ impl Renderer {
             cab_clip: [[0.0; 16]; 5],
             cab_enabled: [0.0; 4],
             cycles: self.track.as_ref().map_or([[0.0; 4]; 8], |t| cycle_frames(&t.cycles, f.time_s)),
+            snow: prop_snow_uniform(self.track.as_ref().and_then(|t| t.ground.as_ref())),
         };
 
         // Weather & ground updates once from the cyclops mid-eye (docs/VR.md "The ground's points, and the fog").
@@ -639,6 +640,7 @@ impl Renderer {
             let frames = &mut self.shadow_frames;
             if let Some(t) = &self.track {
                 let stride = std::mem::size_of::<Instance>() as u64;
+                let snow_now = t.ground.as_ref().map_or(0.0, |g| g.clock().run);
                 for m in f.moved {
                     let Some(slots) = t.moving.slots.get(&m.sit_index) else { continue };
                     let at = to_scene_matrix(&m.matrix, m.pos);
@@ -650,6 +652,9 @@ impl Renderer {
                                 if !matrices_close(&last.0, &model) {
                                     last.0 = model;
                                     cast_moved = true;
+                                    if ms.snow.is_some() {
+                                        self.queue.write_buffer(&t.instances, ms.slot as u64 * stride + 64, bytemuck::bytes_of(&ms.moved_info(snow_now)));
+                                    }
                                 }
                             }
                             None if !matrices_close(&ms.placed, &model) => {
@@ -660,7 +665,7 @@ impl Renderer {
                                 frames.cascades.bump_static(Some(vec![at(&ms.placed), at(&model)]));
                                 frames.loose.insert(ms.slot, (model, ms.object, reach));
                                 self.came_loose.push(ms.slot);
-                                let info = [ms.facing as u32, 1, 0, 0];
+                                let info = ms.moved_info(snow_now);
                                 self.queue.write_buffer(&t.instances, ms.slot as u64 * stride + 64, bytemuck::bytes_of(&info));
                                 cast_moved = true;
                             }

@@ -97,6 +97,8 @@ struct View {
     cab_enabled: vec4<f32>,
     // Each texture cycle's frame now, four a vector, by its number in the vertices' flags (0: no cycle, always 0).
     cycles: array<vec4<f32>, 8>,
+    // The snow on props (world.wgsl `PROP_SNOW`): x how much of the snow is down, y its clock, seconds.
+    snow: vec4<f32>,
     // Further parts (Phase 5's ground, water, weather, particles) add their fields after these, and the same at the end
     // of renderer.rs `ViewUniform`.
 };

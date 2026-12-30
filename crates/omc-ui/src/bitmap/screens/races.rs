@@ -673,7 +673,7 @@ impl Screen for Races {
             // roles; not on a drag strip.
             let picker = if Self::on_drag_strip(&track) { None } else { ext::team_picker_for(&ctx.data.settings.extensions, &self.game_mode) };
             let team = picker.map(|p| (self.game_mode.clone(), p, ext::stored_team_picks(&ctx.data.settings.team_picks, &self.game_mode)));
-            self.dialog = Some(Opponents::new(initial, self.spectator, full, ctx.player_truck().unwrap_or_default()).with_team(team));
+            self.dialog = Some(Opponents::new(initial, self.spectator, full, ctx.player_truck().unwrap_or_default()).with_team(team).on_track(track.key(), &track.race_type));
         }
         // The drag weekend on a drag strip (a new one or the one in progress, `showWeekend`), and the tournaments, in
         // the top corner.

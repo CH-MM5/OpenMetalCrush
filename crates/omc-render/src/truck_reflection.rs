@@ -1,4 +1,4 @@
-//! MTM2's truck reflections, "MTM2 Truck reflections" in Options, Advanced (OpenMTM2 `src/render/truck-reflection.js`;
+//! MTM2's truck reflections, "MTM2 Classic truck reflections" in Options, Advanced (OpenMTM2 `src/render/truck-reflection.js`;
 //! VISUALS.md "MTM2's reflections"): each truck body drawn again over itself in CLOUDENV (`ART\CLOUDENV.RAW`, the sky's
 //! sixteen colours in Rain, Dusk and Night: omc-assets `effects_art::truck_env_map`), translucent at 128 of 255, the
 //! texel from the view. None in Foggy, Dense Fog and Pitch Black, and none in the game's water mirror.

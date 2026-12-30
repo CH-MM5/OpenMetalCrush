@@ -112,7 +112,7 @@ pub fn ice_mosaic(ice: &[Image]) -> Image {
     Image { width: n * 2, height: n * 2, rgba }
 }
 
-/// The texture MTM2 mirrors on a truck's body with "MTM2 Truck reflections" (OpenMTM2 `src/worker/env-map.js`
+/// The texture MTM2 mirrors on a truck's body with "MTM2 Classic truck reflections" (OpenMTM2 `src/worker/env-map.js`
 /// `truckEnvMap`): `ART\CLOUDENV.RAW`, 256 x 256, in its own palette; in Rain, Dusk and Night each index i becomes one of
 /// the sixteen sky colours, entries 192 + (i >> 4) of that weather's sky `.ACT`. `None` without a CLOUDENV.
 pub fn truck_env_map(vfs: &PodSet, weather: i32) -> Option<Image> {

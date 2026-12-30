@@ -153,6 +153,9 @@ pub struct NetRaceParams {
     pub penalties: bool,
     /// An online room (the chat's longer lines; rooms' team lines).
     pub rooms: bool,
+    /// A drag weekend's pass (`net.pass`): each machine has its own tree and judges its own trucks, nobody hosts it. The
+    /// entrants are then in the order of the request's `drag`; vehicle 0 is the pace truck, this machine's alone.
+    pub pass: bool,
 }
 
 /// One truck of a network race (`startNetRace`'s `entrants`).

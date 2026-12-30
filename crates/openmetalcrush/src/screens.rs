@@ -489,7 +489,7 @@ impl Game {
             }
         }
         self.art = Some(ArtCache::new(vfs.clone()));
-        self.net.borrow_mut().set_archives(Some(vfs.clone()));
+        self.net.borrow_mut().set_archives(Some(vfs.clone()), &self.catalog);
         if let Some(m) = self.menu_sound.as_mut() {
             m.reload(&vfs, &self.catalog);
         }
@@ -1072,6 +1072,9 @@ impl Game {
             let mut env = crate::net::Env { settings: &panels.settings, driver: &driver, catalog: &self.catalog, race_config: self.race_config.as_ref(), t: &t, random: &mut random };
             let mut n = self.net.borrow_mut();
             n.update(&mut env);
+            if matches!(self.phase, Phase::Menus) {
+                n.missing_frame(&env);
+            }
             n.fill_view(&env);
             self.net_view = n.view.clone();
         }
@@ -1081,6 +1084,11 @@ impl Game {
                 self.net.borrow_mut().set_location(l);
             }
             self.net_route = route;
+        }
+        // The room's drag weekend is under way: everybody goes to its screen (net-weekend.js `followWeekend`).
+        let follow = self.net_view.game.as_ref().and_then(|g| g.weekend.as_ref()).is_some_and(|w| w.follow);
+        if follow && matches!(self.phase, Phase::Menus) && matches!(self.net_route, Some(Route::Multiplayer | Route::Races | Route::Drivers)) {
+            self.go_screen(Route::NetWeekend);
         }
         self.net_outs();
         if let Some(mut test) = self.net_test.take() {
@@ -1164,6 +1172,11 @@ impl Game {
             match o {
                 crate::net::NetOut::Go(route) => self.go_screen(route),
                 crate::net::NetOut::Alert(text) => self.alert(&text),
+                crate::net::NetOut::Remount => {
+                    if let Err(e) = self.remount() {
+                        self.alert(&e);
+                    }
+                }
                 crate::net::NetOut::StartRace(req) => {
                     if let Some(t) = self.net_test.as_mut() {
                         t.raced();
@@ -1634,13 +1647,21 @@ impl Game {
         self.window = Some(window);
         self.renderer = Some(renderer);
         self.ui_state.reset();
-        if self.race_exit(flow.exit, r.request.tournament, r.request.net.is_some()) {
+        let pass = r.request.net.as_ref().is_some_and(|n| n.pass);
+        if self.race_exit(flow.exit, r.request.tournament, r.request.net.is_some(), pass) {
             return;
         }
         let demo = r.request.demo;
         // A drag weekend's pass goes back to the weekend's screen, not to the Winner's Circle (`race.js` `eventPass`).
         if let Some(pass) = r.request.drag.clone() {
             let got = results.as_ref().map(|view| crate::drag_pass::pass_results(view, &r.built, &pass));
+            // An online weekend's: what this machine's trucks made of it goes to the room, and its screen shows the rest.
+            if let Some(n) = r.request.net.as_ref() {
+                self.net.borrow_mut().weekend_pass_over(n, &pass, got.as_deref());
+                self.go_screen(if self.net.borrow().game.is_some() { Route::NetWeekend } else { Route::NetConnect });
+                self.net_outs();
+                return;
+            }
             self.run_menus(|menus, _, ctx| {
                 if let (Some(w), Some(got)) = (ctx.data.drag_weekend.as_mut(), got) {
                     omc_rules::drag_weekend::take_pass(w, pass.kind, pass.number, &got, &mut *ctx.random);
@@ -1817,7 +1838,7 @@ struct RaceSide {
 
 impl Game {
     /// A race left another way than its end (race.js `leave`, `restart`, `tourney`); true when it was.
-    fn race_exit(&mut self, exit: Option<crate::app::RaceExit>, tournament: bool, net: bool) -> bool {
+    fn race_exit(&mut self, exit: Option<crate::app::RaceExit>, tournament: bool, net: bool, pass: bool) -> bool {
         use crate::app::RaceExit;
         let Some(exit) = exit else { return false };
         match exit {
@@ -1827,7 +1848,7 @@ impl Game {
             }
             RaceExit::Leave if net => {
                 // Out of a network race, back to the game's screen (race.js `leave`); Connect when the game is over.
-                let route = if self.net.borrow().game.is_some() { Route::Multiplayer } else { Route::NetConnect };
+                let route = if self.net.borrow().game.is_none() { Route::NetConnect } else if pass { Route::NetWeekend } else { Route::Multiplayer };
                 self.go_screen(route);
                 self.net_outs();
             }

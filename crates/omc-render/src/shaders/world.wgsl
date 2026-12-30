@@ -43,6 +43,7 @@ struct Instance {
     // z: how strongly the part shines with Glossy paint, as f32 bits (truck-object.js `userData.gloss`; 0 none).
     // OMC's wet and dirty trucks (renderer.rs `TruckGrime::words`): flag 8 a truck's part with grime, 16 one of its
     // wheels, 32 a wheel whose inner side (toward the body) is its +x; y the cover's colour and amount, w its wetness and the line on the body above which it is splashed less.
+    // Flag 64, an object of the track that snow lies on (`PROP_SNOW`): w how much of it, and when it was last moved.
     info: vec4<u32>,
 };
 
@@ -242,6 +243,25 @@ fn grime_cover(at: vec3<f32>, amount: f32, line: f32, wheel: bool, down: f32, ta
 // (1 open).
 fn grime_shade(down: f32, inner: f32, below: f32) -> f32 {
     return mix(1.0, 0.45, down) * mix(1.0, 0.55, inner) * mix(1.0, 0.6, below);
+}
+
+// Snow on props (OpenMTM2 render/prop-snow.js, omc-rules prop_snow.rs): an instance's flag; y of the face's normal under
+// which nothing holds and from which all does; the most of a face it covers; how long after a move it is back, seconds.
+const PROP_SNOW: u32 = 64u;
+const PROP_SNOW_UP: vec2<f32> = vec2<f32>(0.45, 0.87);
+const PROP_SNOW_MOST: f32 = 0.9;
+const PROP_SNOW_REFILL: f32 = 240.0;
+
+// How much of a point the snow covers, and how deep it lies there (0 to 1): `at` on its model, so the snow stays with a
+// prop that moves, `open` how open to the sky it is there, `up` the y of its face's normal turned to the eye, `word` the
+// instance's own (renderer.rs `prop_snow_word`).
+fn prop_snow(at: vec3<f32>, open: f32, up: f32, word: u32) -> vec2<f32> {
+    let fell = f32(word >> 8u) * 0.25;
+    let back = select(1.0, clamp((view.snow.y - fell) / PROP_SNOW_REFILL, 0.0, 1.0), fell > 0.0);
+    // Thin snow lies in patches, by a noise of the prop's own.
+    let grain = grime_noise(at * 0.6) * 0.6 + grime_noise(at * 3.0) * 0.4;
+    let deep = smoothstep(0.5 * grain, 0.5 * grain + 0.4, smoothstep(PROP_SNOW_UP.x, PROP_SNOW_UP.y, up) * min(1.0, view.snow.x * 1.6));
+    return vec2<f32>(PROP_SNOW_MOST * open * back * deep * f32(word & 255u) / 255.0, deep);
 }
 
 // Camera-facing scenery turned about its own vertical so its +z points at the camera (track-scene.js `mtmFacing`):
@@ -563,6 +583,18 @@ fn fs_main(in: VertexOut, @builtin(front_facing) front: bool) -> @location(0) ve
         // OMC's wet and dirty trucks: what a truck's part keeps of the sky where it shades itself (1 elsewhere).
         occlusion *= grime_occlusion;
 #endif
+        // Snow on props: under the light, not on what gives off light of its own; thin snow is greyer, and what is under it
+        // shows through without its colour. It is dull, as mud is, whatever it lies on.
+        if (in.inst_flags & PROP_SNOW) != 0u && view.snow.x > 0.0 && lamp == 0u && ((in.flags >> 12u) & 15u) == 0u && n.y > PROP_SNOW_UP.x {
+            let s = prop_snow(in.grime_at, clamp((length(in.grime_n) - 0.3) / 0.6, 0.0, 1.0), n.y, in.grime.y);
+            let cover = s.x * c.a;
+            rgb = mix(rgb, vec3<f32>(dot(rgb, vec3<f32>(0.2126, 0.7152, 0.0722))), min(1.0, cover * 1.5));
+            rgb = mix(rgb, mix(vec3<f32>(0.74, 0.78, 0.85), vec3<f32>(0.9, 0.93, 0.97), s.y), cover);
+            grime_film = cover;
+#ifdef CP3
+            cp3_strength *= 1.0 - cover;
+#endif
+        }
         let albedo = rgb;
 #ifdef PBR
         let view_dir = normalize(to_eye);

@@ -521,6 +521,8 @@ pub struct GroundClock {
     snow_seconds: f64,
     snow_start: f64,
     pub seconds: f64,
+    /// All the seconds it has run, for the snow a moved prop has shed (renderer.rs `MovingSlot`).
+    pub run: f64,
 }
 
 impl GroundClock {
@@ -563,6 +565,7 @@ impl GroundClock {
             self.down = (self.down - dt / MELT_SECONDS).max(0.0);
         }
         self.seconds = (self.seconds + dt) % 4096.0;
+        self.run += dt;
     }
 
     /// `uGfx`: wet, puddles filled (none while dry), snow down, seconds.

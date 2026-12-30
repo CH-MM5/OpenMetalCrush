@@ -127,7 +127,7 @@ fn machine(authority: &str, rules: Value) -> Option<Session> {
         payload[k] = v.clone();
     }
     init.extension = Some(payload);
-    init.net = Some(omc_sim::init::NetInit { policy: Some("smooth".into()), authority: Some(authority.into()) });
+    init.net = Some(omc_sim::init::NetInit { policy: Some("smooth".into()), authority: Some(authority.into()), pass: false });
     Some(Session::new(init).expect("a Combat session"))
 }
 
