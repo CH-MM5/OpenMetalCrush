@@ -522,6 +522,7 @@ pub struct Settings {
     pub skin: Skin,
     /// OMC's local Options window height. Saved independently of the options draft.
     pub options_window_height: u32,
+    pub pod_window_height: u32,
     pub developer: bool,
     pub sound: SoundSettings,
     pub commentary: bool,
@@ -842,6 +843,7 @@ impl Default for Settings {
             wording: String::new(),
             skin: Skin::Auto,
             options_window_height: OPTIONS_DEFAULT_HEIGHT,
+            pod_window_height: OPTIONS_DEFAULT_HEIGHT,
             developer: false,
             sound: SoundSettings::default(),
             commentary: true,
@@ -1427,6 +1429,7 @@ pub fn options_file(settings: &Settings, exported_iso: &str) -> String {
     if let Value::Object(m) = &mut s {
         m.remove("omcMounts");
         m.remove("optionsWindowHeight");
+        m.remove("podWindowHeight");
     }
     let file = OptionsFile { format: OPTIONS_FILE_FORMAT, version: SETTINGS_VERSION, exported: exported_iso, settings: s };
     format!("{}\n", serde_json::to_string_pretty(&file).unwrap_or_default())
@@ -1448,6 +1451,7 @@ pub fn read_options_file(text: &str) -> Result<Settings, String> {
     settings.insert("version".into(), version.into());
     settings.remove("omcMounts");
     settings.remove("optionsWindowHeight");
+    settings.remove("podWindowHeight");
     Ok(Settings::migrate(Value::Object(settings)))
 }
 

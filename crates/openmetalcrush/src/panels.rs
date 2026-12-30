@@ -385,7 +385,7 @@ impl UiPanels {
         let mounts = crate::game_folder::effective_mounts(&settings.mounts);
         let (panel, view) = name.split_once(':').unwrap_or((name, ""));
         match panel {
-            "pod-manager" => self.pods.open(&mounts, &mut host),
+            "pod-manager" => self.pods.open_at_height(settings.pod_window_height, &mounts, &mut host),
             "kpodman-lite" => {
                 self.kpodman.open(&mounts, &self.strings, &mut host);
                 self.kpodman.open_view(view, &mut host);
@@ -439,7 +439,7 @@ impl UiPanels {
                 if let Some(i) = actions.iter().position(|a| *a == PanelAction::PodManager) {
                     actions.remove(i);
                     // The folder the menus mounted, the one Options keeps or the one found (`game_folder`).
-                    pods.open(&crate::game_folder::effective_mounts(&live.mounts), &mut host);
+                    pods.open_at_height(live.pod_window_height, &crate::game_folder::effective_mounts(&live.mounts), &mut host);
                 }
                 if !dropped.is_empty() {
                     pods.add_dropped(&dropped, &crate::game_folder::effective_mounts(&live.mounts), strings, &mut host);
@@ -454,7 +454,7 @@ impl UiPanels {
                 actions.extend(kpodman.show(ctx, strings, &mut host));
                 if let Some(i) = actions.iter().position(|a| *a == PanelAction::PodManager) {
                     actions.remove(i);
-                    pods.open(&latest_mounts(&actions, &live), &mut host);
+                    pods.open_at_height(live.pod_window_height, &latest_mounts(&actions, &live), &mut host);
                 }
                 // Options' Jukebox button (ui/jukebox-dialog.js `openJukebox`), over Options.
                 if let Some(i) = actions.iter().position(|a| *a == PanelAction::Jukebox) {
@@ -480,6 +480,11 @@ impl UiPanels {
                     }
                     self.save(settings);
                     rest.push(PanelAction::Use(Box::new(settings.clone())));
+                }
+                PanelAction::SetPodHeight(height) => {
+                    settings.pod_window_height = height;
+                    self.options.pod_height_changed(height);
+                    self.save(settings);
                 }
                 PanelAction::SetOptionsHeight(height) => {
                     settings.options_window_height = height;

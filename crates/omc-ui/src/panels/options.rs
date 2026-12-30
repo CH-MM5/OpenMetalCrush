@@ -63,17 +63,51 @@ const KEY_TABS: [&str; 7] = ["Keyboard", "Gamepad", "Mouse", "System", "Replay",
 const OPTIONS_MAX_WIDTH: f32 = 1040.0;
 const OPTIONS_EDGE: f32 = 32.0;
 const OPTIONS_MIN_HEIGHT: f32 = 300.0;
-const OPTIONS_GRIP_HEIGHT: f32 = 12.0;
+pub(super) const OPTIONS_GRIP_HEIGHT: f32 = 12.0;
 
 #[derive(Clone, Copy)]
-struct HeightDrag {
-    start: f32,
-    height: f32,
+pub(super) struct HeightDrag {
+    pub(super) start: f32,
+    pub(super) height: f32,
 }
 
-fn options_height_limits(screen_height: f32) -> (f32, f32) {
+pub(super) fn options_height_limits(screen_height: f32) -> (f32, f32) {
     let max = (screen_height - OPTIONS_EDGE).max(120.0);
     (OPTIONS_MIN_HEIGHT.min(max), max)
+}
+
+pub(super) fn menu_width(ctx: &Context) -> f32 {
+    let margin = ctx.global_style().spacing.window_margin.sum();
+    ((ctx.content_rect().width() - OPTIONS_EDGE).min(OPTIONS_MAX_WIDTH) - margin.x).max(160.0)
+}
+
+pub(super) fn resize_height(ui: &mut Ui, id: Id, drag_state: &mut Option<HeightDrag>, height: f32, (min, max): (f32, f32), blocked: bool) -> bool {
+    let (_, rect) = ui.allocate_space(egui::vec2(ui.available_width(), OPTIONS_GRIP_HEIGHT));
+    let response = ui.interact(
+        rect,
+        id,
+        if blocked { egui::Sense::hover() } else { egui::Sense::drag() },
+    ).on_hover_and_drag_cursor(egui::CursorIcon::ResizeVertical);
+    let color = if response.hovered() || response.dragged() {
+        ui.visuals().widgets.hovered.fg_stroke.color
+    } else {
+        ui.visuals().widgets.inactive.fg_stroke.color
+    };
+    for offset in [-2.0, 2.0] {
+        let center = rect.center() + egui::vec2(0.0, offset);
+        ui.painter().line_segment(
+            [center - egui::vec2(18.0, 0.0), center + egui::vec2(18.0, 0.0)],
+            egui::Stroke::new(1.0, color),
+        );
+    }
+    if response.drag_started() {
+        *drag_state = Some(HeightDrag { start: height, height });
+    }
+    if let (Some(drag), Some(delta)) = (drag_state.as_mut(), response.total_drag_delta()) {
+        drag.height = (drag.start + delta.y).clamp(min, max).round();
+        ui.ctx().request_repaint();
+    }
+    response.dragged()
 }
 
 /// How long the pad waits for a button to bind (`PAD_WAIT_MS`).
@@ -347,11 +381,10 @@ impl OptionsPanel {
         // One shared width and height, independent of the selected tab. The scroll area
         // takes all the additional space; the footer and resize grip remain visible.
         let screen = ctx.content_rect();
-        let margin = ctx.global_style().spacing.window_margin.sum();
         let (min_height, max_height) = options_height_limits(screen.height());
         let preferred = self.height_drag.map_or(self.stored.options_window_height as f32, |drag| drag.height);
         let size = egui::vec2(
-            ((screen.width() - OPTIONS_EDGE).min(OPTIONS_MAX_WIDTH) - margin.x).max(160.0),
+            menu_width(ctx),
             preferred.clamp(min_height, max_height),
         );
         // Opened in the middle, then moved by its title bar wherever the player likes, and held inside the window. Still
@@ -417,32 +450,8 @@ impl OptionsPanel {
     /// A full-width bottom grip. Use a fixed-size Window instead of egui's two-axis
     /// resize state so a temporary screen-size clamp never changes the saved preference.
     fn height_grip(&mut self, ui: &mut Ui, height: f32, min: f32, max: f32, blocked: bool) {
-        let (_, rect) = ui.allocate_space(egui::vec2(ui.available_width(), OPTIONS_GRIP_HEIGHT));
-        let response = ui.interact(
-            rect,
-            Id::unique("omc-options-height-grip"),
-            if blocked { egui::Sense::hover() } else { egui::Sense::drag() },
-        ).on_hover_and_drag_cursor(egui::CursorIcon::ResizeVertical);
-        let color = if response.hovered() || response.dragged() {
-            ui.visuals().widgets.hovered.fg_stroke.color
-        } else {
-            ui.visuals().widgets.inactive.fg_stroke.color
-        };
-        for offset in [-2.0, 2.0] {
-            let center = rect.center() + egui::vec2(0.0, offset);
-            ui.painter().line_segment(
-                [center - egui::vec2(18.0, 0.0), center + egui::vec2(18.0, 0.0)],
-                egui::Stroke::new(1.0, color),
-            );
-        }
-        if response.drag_started() {
-            self.height_drag = Some(HeightDrag { start: height, height });
-        }
-        if let (Some(drag), Some(delta)) = (&mut self.height_drag, response.total_drag_delta()) {
-            drag.height = (drag.start + delta.y).clamp(min, max).round();
-            ui.ctx().request_repaint();
-        }
-        if self.height_drag.is_some() && !response.dragged() {
+        let dragging = resize_height(ui, Id::unique("omc-options-height-grip"), &mut self.height_drag, height, (min, max), blocked);
+        if self.height_drag.is_some() && !dragging {
             self.finish_height_drag();
         }
     }
@@ -1711,6 +1720,11 @@ impl OptionsPanel {
         self.out.push(PanelAction::SetMounts(mounts));
     }
 
+    pub fn pod_height_changed(&mut self, height: u32) {
+        self.stored.pod_window_height = height;
+        self.draft.pod_window_height = height;
+    }
+
     /// The mount list changed elsewhere (the POD manager opened from here): the draft follows.
     pub fn mounts_changed(&mut self, mounts: &omc_rules::mounts::Mounts) {
         self.extensions.reload();
@@ -1803,6 +1817,7 @@ impl OptionsPanel {
                     // They replace the stored settings at once, and the dialog closes (its controls showed the old ones).
                     let height = self.stored.options_window_height;
                     self.draft = *s;
+                    self.draft.pod_window_height = self.stored.pod_window_height;
                     self.draft.options_window_height = height;
                     self.store();
                     self.close();

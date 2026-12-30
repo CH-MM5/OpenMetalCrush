@@ -15,6 +15,7 @@
 use super::mtm2_browser::{Mtm2Browser, Mtm2Host};
 use super::widgets::{muted, Tr};
 use super::{megabytes, PanelAction, PanelHost, PodRow};
+use super::options::{HeightDrag, OPTIONS_GRIP_HEIGHT, menu_width, options_height_limits, resize_height};
 use egui::{Align2, Context, Id};
 use omc_rules::mounts::Mounts;
 use omc_rules::strings::Strings;
@@ -27,6 +28,11 @@ pub fn addable(path: &std::path::Path) -> bool {
 #[derive(Default)]
 pub struct PodManager {
     open: bool,
+    other_columns: Option<f32>,
+    height: Option<f32>,
+    drag: Option<HeightDrag>,
+    #[cfg(test)]
+    overflow: f32,
     /// The mtm2.com tab is shown (Community Patch 4 beta 0.55's Pod Manager, `super::mtm2_browser`).
     on_mtm2: bool,
     /// The mtm2.com tab, when the app gave it its downloads service (`with_mtm2`).
@@ -68,9 +74,27 @@ impl PodManager {
         self.open
     }
 
+    pub fn open_at_height(&mut self, height: u32, mounts: &Mounts, host: &mut dyn PanelHost) {
+        self.height = Some(height as f32);
+        self.open(mounts, host);
+    }
+
+    fn grip(&mut self, ui: &mut egui::Ui, height: f32, limits: (f32, f32)) {
+        ui.add_space((ui.available_height() - OPTIONS_GRIP_HEIGHT).max(0.0));
+        if !resize_height(ui, Id::unique("omc-pod-height-grip"), &mut self.drag, height, limits, false) {
+            if let Some(drag) = self.drag.take() {
+                if (drag.start - drag.height).abs() >= 1.0 {
+                    self.height = Some(drag.height);
+                    self.out.push(PanelAction::SetPodHeight(drag.height as u32));
+                }
+            }
+        }
+    }
+
     /// Open on the live mount list (`openPodManager`).
     pub fn open(&mut self, mounts: &Mounts, host: &mut dyn PanelHost) {
         self.open = true;
+        self.drag = None;
         self.mounts = mounts.clone();
         self.changed = false;
         self.status.clear();
@@ -153,16 +177,21 @@ impl PodManager {
             return std::mem::take(&mut self.out);
         }
         let screen = ctx.content_rect();
-        let size = egui::vec2((screen.width() - 32.0).clamp(320.0, 900.0), (screen.height() - 32.0).clamp(240.0, 560.0));
         // The row to move, and the space it goes to (`moved_keys`).
         let mut action: Option<(usize, usize)> = None;
+        let limits = options_height_limits(screen.height());
+        let height = self.drag.map_or(self.height.unwrap_or(omc_rules::settings::OPTIONS_DEFAULT_HEIGHT as f32), |drag| drag.height);
+        let size = egui::vec2(menu_width(ctx), height.clamp(limits.0, limits.1));
         let mut remove: Option<usize> = None;
         egui::Window::new(t.s("POD manager"))
             .id(Id::unique("omc-pod-manager"))
             .collapsible(false)
             .resizable(false)
             .fixed_size(size)
-            .anchor(Align2::CENTER_CENTER, [0.0, 0.0])
+            .movable(true)
+            .constrain(true)
+            .pivot(Align2::LEFT_TOP)
+            .default_pos(screen.center() - size * 0.5)
             .order(egui::Order::Foreground)
             .show(ctx, |ui| {
                 if self.mtm2.is_some() {
@@ -173,7 +202,7 @@ impl PodManager {
                 }
                 if self.on_mtm2 {
                     if let Some(m) = self.mtm2.as_mut() {
-                        let body_h = (ui.available_height() - 40.0).max(80.0);
+                        let body_h = (ui.available_height() - 40.0 - OPTIONS_GRIP_HEIGHT).max(80.0);
                         ui.allocate_ui(egui::vec2(ui.available_width(), body_h), |ui| m.show(ui, &t, self.mounts.folder.as_deref()));
                     }
                     ui.separator();
@@ -184,16 +213,40 @@ impl PodManager {
                             }
                         });
                     });
+                    self.grip(ui, size.y, limits);
                     return;
                 }
                 muted(ui, &t.s("Mounted archives, first mounted first: among archives of one game, a file is taken from the first that has it. Drag a row to move it."));
-                let body_h = (ui.available_height() - 40.0).max(80.0);
-                egui::ScrollArea::both().max_height(body_h).auto_shrink([false, false]).show(ui, |ui| {
-                    // Each mounted row's place up to its buttons, where the pointer takes hold of it.
+                let body_h = (ui.available_height() - 40.0 - OPTIONS_GRIP_HEIGHT).max(80.0);
+                // Measure the actual columns, including translated labels and actions.
+                // Give Archive everything left except a small scrollbar gutter.
+                let archive_w = (ui.available_width() - self.other_columns.unwrap_or(720.0) - 14.0).max(116.0);
+                let source_w = 118.0;
+                let mut archive_left = 0.0;
+                let mut game_left = 0.0;
+                let mut right = 0.0_f32;
+                let cell = |ui: &mut egui::Ui, text: egui::RichText, width: f32, hint: &str| {
+                    ui.scope(|ui| {
+                        ui.set_max_width(width);
+                        ui.add(egui::Label::new(text).truncate()).on_hover_text(hint);
+                    });
+                };
+                let _table = egui::ScrollArea::both().max_height(body_h).auto_shrink([false, false]).show(ui, |ui| {
                     let mut places: Vec<egui::Rect> = Vec::new();
                     egui::Grid::new("omc-pod-list").striped(true).num_columns(10).show(ui, |ui| {
                         for h in ["#", "Archive", "Game", "From", "Format", "Files", "Tracks", "Trucks", "Size", ""] {
-                            ui.strong(if h.is_empty() { String::new() } else { t.s(h) });
+                            let label = if h.is_empty() { String::new() } else { t.s(h) };
+                            if h == "Archive" {
+                                archive_left = ui.scope(|ui| {
+                                    ui.set_min_width(archive_w);
+                                    ui.strong(label);
+                                }).response.rect.left();
+                            } else {
+                                let header = ui.strong(label);
+                                if h == "Game" {
+                                    game_left = header.rect.left();
+                                }
+                            }
                         }
                         ui.end_row();
                         // The listed archives whose files are not there come last, shown as missing (user 2026-12-18).
@@ -202,32 +255,33 @@ impl PodManager {
                             if pod.missing {
                                 let red = egui::Color32::from_rgb(230, 90, 80);
                                 ui.label("-");
-                                ui.colored_label(red, &pod.name);
+                                cell(ui, egui::RichText::new(&pod.name).color(red), archive_w, &pod.name);
                                 ui.label("");
-                                ui.label(t.s(&pod.source));
+                                cell(ui, egui::RichText::new(t.s(&pod.source)), source_w, &t.s(&pod.source));
                                 ui.colored_label(red, t.s("Missing")).on_hover_text(t.s("Listed, but the file is not there: nothing of it is mounted"));
                                 for _ in 0..4 {
                                     ui.label("");
                                 }
-                                ui.horizontal(|ui| {
+                                let actions = ui.horizontal(|ui| {
                                     if pod.removable && ui.button(t.s("Remove")).on_hover_text(t.s("Take it out of the list")).clicked() {
                                         remove = Some(i);
                                     }
                                 });
+                                right = right.max(actions.response.rect.right());
                                 ui.end_row();
                                 continue;
                             }
                             let start = ui.label((i + 1).to_string()).rect;
-                            ui.label(&pod.name);
+                            cell(ui, egui::RichText::new(&pod.name), archive_w, &pod.name);
                             ui.label(pod.game.as_deref().unwrap_or("?"));
-                            ui.label(t.s(&pod.source));
+                            cell(ui, egui::RichText::new(t.s(&pod.source)), source_w, &t.s(&pod.source));
                             ui.label(pod.format.to_uppercase());
                             ui.label(pod.entries.to_string());
                             ui.label(pod.tracks.to_string());
                             ui.label(pod.trucks.to_string());
                             let end = ui.label(megabytes(pod.size)).rect;
                             places.push(start.union(end).expand(2.0));
-                            ui.horizontal(|ui| {
+                            let actions = ui.horizontal(|ui| {
                                 if ui.add_enabled(i > 0, egui::Button::new(t.s("Up"))).on_hover_text(t.s("Mount earlier")).clicked() {
                                     action = Some((i, i - 1));
                                 }
@@ -247,6 +301,7 @@ impl PodManager {
                                     ui.weak(t.s("Required")).on_hover_text(t.s("OpenMTM2 needs this archive to run"));
                                 }
                             });
+                            right = right.max(actions.response.rect.right());
                             ui.end_row();
                         }
                     });
@@ -254,6 +309,16 @@ impl PodManager {
                         action = Some(moved);
                     }
                 });
+                if right > game_left && game_left > archive_left {
+                    let used = right - _table.inner_rect.left() + _table.state.clamped_offset().x;
+                    let measured = used - (game_left - archive_left) + ui.spacing().item_spacing.x;
+                    if self.other_columns.is_none_or(|prev| (prev - measured).abs() > 1.0) {
+                        self.other_columns = Some(measured);
+                        ctx.request_repaint();
+                    }
+                }
+                #[cfg(test)]
+                { self.overflow = _table.content_size.x - _table.inner_rect.width(); }
                 ui.separator();
                 ui.horizontal(|ui| {
                     ui.weak(&self.status);
@@ -271,6 +336,7 @@ impl PodManager {
                         }
                     });
                 });
+                self.grip(ui, size.y, limits);
             });
         let keys: Vec<String> = self.rows.iter().filter(|r| !r.missing).map(|r| r.key.clone()).collect();
         if let Some(keys) = action.and_then(|(from, gap)| moved_keys(&keys, from, gap)) {
@@ -421,6 +487,71 @@ mod tests {
         });
         m.close();
         assert_eq!(m.out[m.out.len() - 2..], [PanelAction::Remount, PanelAction::Closed]);
+    }
+
+    #[test]
+    fn pod_manager_moves_and_resizes_only_vertically() {
+        let ctx = Context::default();
+        let mut m = PodManager::new();
+        m.open_at_height(600, &Mounts::default(), &mut Host);
+        let mut saved = Vec::new();
+        let mut pass = |events| {
+            let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1920.0, 1080.0));
+            let raw = egui::RawInput { screen_rect: Some(screen), events, ..Default::default() };
+            ctx.run_pass(raw, |ctx| {
+                saved.extend(m.show(ctx, &Strings::default(), &mut Host));
+            }).textures_delta.clear();
+            ctx.memory(|mem| mem.area_rect(Id::unique("omc-pod-manager"))).unwrap()
+        };
+        pass(vec![]);
+        let at = pass(vec![]);
+        assert_eq!(at.width(), menu_width(&ctx));
+        let mut drag = |pos, delta| {
+            let button = |pos, pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+            pass(vec![egui::Event::PointerMoved(pos), button(pos, true)]);
+            pass(vec![egui::Event::PointerMoved(pos + delta)]);
+            pass(vec![button(pos + delta, false)]);
+            pass(vec![])
+        };
+        let shift = egui::vec2(-140.0, -70.0);
+        let moved = drag(at.center_top() + egui::vec2(0.0, 12.0), shift);
+        assert!((moved.min - at.min - shift).length() < 2.0, "{at:?} -> {moved:?}");
+        let resized = drag(moved.center_bottom() - egui::vec2(0.0, 13.0), egui::vec2(90.0, 100.0));
+        assert_eq!(resized.width(), at.width());
+        assert!((resized.height() - at.height() - 100.0).abs() < 2.0, "{at:?} -> {resized:?}");
+        assert!(saved.contains(&PanelAction::SetPodHeight(700)));
+    }
+
+    #[test]
+    fn long_paths_fit_the_mounted_table() {
+        for (width, install) in [(1024.0, false), (1280.0, false), (1920.0, false), (1920.0, true)] {
+            let ctx = Context::default();
+            let mut m = PodManager::new();
+            m.open(&Mounts::default(), &mut Host);
+            m.rows = (0..80).map(|i| PodRow {
+                name: format!("{}ALASKA.POD", "LongFolder/".repeat(20)),
+                game: Some("EVO2".into()), source: "Long source folder ".repeat(15),
+                format: "POD1".into(), entries: 12345, trucks: 112, tracks: 123,
+                size: Some(200_000_000), missing: i == 79, removable: true, ..Default::default()
+            }).collect();
+            if install {
+                for row in &mut m.rows {
+                    row.name = "ADDONS/MTM2DOTCOM/CHAMPIONSHIP.POD".into();
+                    row.source = "Install".into();
+                    row.game = Some("MTM2".into());
+                    row.missing = false;
+                }
+            }
+            for _ in 0..7 {
+                let raw = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, 720.0))), ..Default::default() };
+                let _ = ctx.run_pass(raw, |ctx| { m.show(ctx, &Strings::default(), &mut Host); }).textures_delta.clear();
+            }
+            if install {
+                let archive = menu_width(&ctx) - m.other_columns.unwrap() - 14.0;
+                assert!(archive > 380.0, "archive width {archive}");
+            }
+            assert!((-23.0..=1.0).contains(&m.overflow), "{width}: {}", m.overflow);
+        }
     }
 
     #[test]

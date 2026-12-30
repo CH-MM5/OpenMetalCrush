@@ -162,6 +162,7 @@ pub enum PanelAction {
     Use(Box<Settings>),
     /// Store just the Options window height, leaving the live game settings and their draft alone.
     SetOptionsHeight(u32),
+    SetPodHeight(u32),
     /// The mount list changed at once (the POD manager, Add or Reload POD.INI, Setup): store it in the live settings.
     SetMounts(Mounts),
     /// The mounted archives changed: mount again and read the catalogue afresh (ui/pod-refresh.js).
