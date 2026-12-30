@@ -97,6 +97,14 @@
   with the headlights (where they are is from OpenMetalCrush PR #48 by och-dx); rubber and padding are dull and the metal
   shines, as the files' reversed shine masks mean it. The 3D cockpit's normal and occlusion maps are loaded.
   (`omc-assets` `cockpit_atlas.rs`)
+- **Five ray tracing and anti-aliasing improvements by och-dx:**
+  - **Global illumination has a new method, RTGI V2** (PR #49), in four presets from Low to Ultra (Display, Ray tracing).
+    It removes the shimmer in bounced light. Your setting stays as it was: Off or Original.
+  - **Ray-traced ambient occlusion is steadier** with every anti-aliasing mode (PR #50). It traces two rays a point.
+  - **TAA no longer shakes lights and reflections** while parked or pulling away, and follows moving objects better, with
+    temporal upscaling too (PR #51).
+  - **The soft edge of ray-traced sun shadows is sampled more evenly** (PR #52).
+  - **Less headlight light leaks onto the ground behind obstacles** (PR #53).
 - **OpenPhotex's newest fixes** (1.7.9, after 8fae578): MOD music plays arpeggios, loops and repeated rows right, a "->" or
   "//" inside quotes no longer splits a line of a 4x4 Evolution script, and damaged files with impossible counts no longer
   hang the game.

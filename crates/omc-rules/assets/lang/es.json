@@ -9178,5 +9178,13 @@
  {
   "tag": "A drag weekend needs two trucks at least: wait for players or add computer trucks.",
   "text": "Un fin de semana de aceleración necesita al menos dos camiones: espera a más jugadores o agrega camiones de la computadora."
+ },
+ {
+  "tag": "Global illumination",
+  "text": "Iluminación global"
+ },
+ {
+  "tag": "Original uses the existing renderer. V2 filters bounced light across surfaces and frames. Higher settings trace more rays. Takes effect next race.",
+  "text": "Original usa el método de siempre. V2 filtra la luz rebotada entre superficies y cuadros. Los niveles más altos trazan más rayos. Se aplica desde la próxima carrera."
  }
 ]
