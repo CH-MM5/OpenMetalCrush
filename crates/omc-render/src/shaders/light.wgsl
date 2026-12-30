@@ -125,8 +125,8 @@ fn model_pools() -> f32 {
 // start-lamps.js's light): each one's irradiance at `world` on a face turned to `n`, no shadow, summed for every light
 // shown, put out or not (game/truck-lights.js `placeHeadlightPools`). It goes through the Lambert BRDF as the rest:
 // `c * pools_light(world, n) / PI` beside `lambert`.
-fn pools_light(world: vec3<f32>, n: vec3<f32>) -> vec3<f32> {
-    return pools_light_of(world, n, false, false, false);
+fn pools_light(world: vec3<f32>, n: vec3<f32>, plane: vec3<f32>) -> vec3<f32> {
+    return pools_light_of(world, n, false, false, false, plane);
 }
 
 // Both the visual beacon flash and its projected light use the same azimuthal lobe. The
@@ -147,7 +147,7 @@ fn pool_spot(i: u32, toward: vec3<f32>) -> f32 {
 // `pools_light` on a model (`model`: the lamps' light levels off, lamps.wgsl `LAMP_KNEE`), or a camera-facing card
 // (`card`): its rays leave the cards out, as the sun's do (view.wgsl
 // `sun_shadow_of`), for its own tree stands turned to the sun in the scene the rays see and crosses it down its middle.
-fn pools_light_of(world: vec3<f32>, n: vec3<f32>, card: bool, model: bool, cockpit: bool) -> vec3<f32> {
+fn pools_light_of(world: vec3<f32>, n: vec3<f32>, card: bool, model: bool, cockpit: bool, plane: vec3<f32>) -> vec3<f32> {
     var sum = vec3<f32>(0.0);
 #ifdef RT_LAMP_SHADOWS
     let mask = select(RT_MASK_ALL, RT_MASK_ALL & ~RT_MASK_CARDS, card);
@@ -188,7 +188,7 @@ fn pools_light_of(world: vec3<f32>, n: vec3<f32>, card: bool, model: bool, cockp
     }
     sum *= select(1.0, model_pools(), model);
 #ifdef RT_LAMP_SHADOWS
-    sum += lamps_light_of(world, n, card, model, cockpit);
+    sum += lamps_light_of(world, n, card, model, cockpit, plane);
 #endif
     return sum;
 }

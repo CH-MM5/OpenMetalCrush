@@ -138,6 +138,19 @@ fn view_pixel(world: vec3<f32>) -> vec2<f32> {
 }
 
 #ifdef RT_SHADOWS
+// Pair opposite points on the solar disc so a straight edge through the centre
+// sees one lit and one blocked ray per pair. Reverse the five radial bits for
+// coverage over short histories. The odd angular step visits all 32 bins.
+// The two rotations use different pixel axes to avoid locking angle to radius.
+fn sun_disc_sample(pixel: vec2<f32>, frame: u32) -> vec2<f32> {
+    let phase = frame & 63u;
+    let pair_index = phase >> 1u;
+    let radius_sq = f32(reverseBits(pair_index) >> 27u) / 32.0;
+    let angle = f32((pair_index * 5u) & 31u) / 32.0 + f32(phase & 1u) * 0.5;
+    let rotation = vec2<f32>(rt_noise(pixel, 0.0), rt_noise(pixel.yx, 17.0));
+    return fract(rotation + vec2<f32>(radius_sq, angle));
+}
+
 // The ray-traced sun (docs/RAY_TRACING.md): a ray from just off the surface to the sun, through the cut-outs'
 // see-through texels, the sun's disc spread over the frames where the temporal anti-aliasing gathers them. A
 // camera-facing card (`card`) is not shadowed by the cards, which stand turned to the sun in the scene the rays see.
@@ -152,7 +165,7 @@ fn sun_shadow_of(world: vec3<f32>, n: vec3<f32>, depth: f32, card: bool) -> f32 
     var dir = view.sun.xyz;
     if view.rt.x > 0.0 {
         let px = view_pixel(world);
-        dir = rt_cone(dir, RT_SUN_SPREAD, vec2<f32>(rt_noise(px, view.rt.y), rt_noise(px + vec2<f32>(37.0, 11.0), view.rt.y)));
+        dir = rt_cone(dir, RT_SUN_SPREAD, sun_disc_sample(px, u32(view.rt.y)));
     }
     let mask = select(RT_MASK_ALL, RT_MASK_ALL & ~RT_MASK_CARDS, card);
     return select(1.0, 1.0 - strength, rt_blocked(origin, dir, RT_SUN_REACH, mask));

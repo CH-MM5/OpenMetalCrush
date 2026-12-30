@@ -2601,11 +2601,11 @@ impl Renderer {
         // The materials apply the curve where they go to the screen themselves: not through the lens, whose final pass
         // applies it.
         let curve = (self.visuals.light && !self.visuals.on.lens) as u32 as f32;
-        // TAA/TAAU shifts the projection for the world's draw (render/aa.js `begin`); the mirror is drawn unshifted.
+        // TAAU shifts the projection for the world's draw (render/aa.js `begin`); the mirror is drawn unshifted.
         let size_now = self.post.as_ref().map(|_| crate::post::scene_size([self.config.width, self.config.height], self.visuals.render_scale));
         let drawn_proj = match (self.post.as_mut(), size_now) {
             (Some(p), Some(sz)) if p.chain.taau && f.layer.is_none() => p.taa.jitter_taau(proj, sz, self.visuals.render_scale as f64),
-            (Some(p), Some(sz)) if p.chain.taa && f.layer.is_none() => p.taa.jitter(proj, sz),
+            (Some(p), Some(_)) if p.chain.taa && f.layer.is_none() => p.taa.native_projection(proj),
             _ => proj,
         };
         let mip_bias = if self.visuals.taau && f.layer.is_none() { omc_rules::aa::taau_mip_bias(self.visuals.render_scale as f64) as f32 } else { 0.0 };
@@ -2846,7 +2846,7 @@ impl Renderer {
         let mut cockpit_draws: Vec<(&Draw, u32)> = Vec::new();
         // The sphere round the 3D cockpit drawn with cockpit shadows, scene feet (`shadows::cab_fit`).
         let mut cab_sphere: Option<(Vec3, f32)> = None;
-        // Per-object motion draws for TAAU (empty when TAAU is off).
+        // Per-object motion draws for both temporal AA modes.
         let mut motion_draws: Vec<crate::motion::MotionDraw> = Vec::new();
         let mut dented_motion_draws: Vec<(usize, u32, u32, u32)> = Vec::new();
         let track_motion = self.motion.is_some() && f.layer.is_none();
@@ -3818,7 +3818,7 @@ impl Renderer {
             // picture size (full display scale when TAAU upscales before the lens).
             let dense = if p.chain.taau { self.scale.min(2.0).max(1.0) } else { (self.scale.min(2.0) * self.visuals.render_scale).max(1.0) };
             p.prepare(&self.device, &self.queue, scene_sz, out_size, dense);
-            if p.chain.taa {
+            if p.chain.taa || p.chain.rtao || p.chain.v2() {
                 taa_frame = Some(p.taa.settle(drawn_proj, view, proj));
             }
         }
@@ -3846,7 +3846,8 @@ impl Renderer {
             None => (crate::post::Attach { view: &target, resolve: None }, crate::post::Attach { view: &hud_target, resolve: None }, &self.depth),
         };
         // The depth is read after the pass by the lamps, particles, TAA/TAAU, GTAO, and SSR.
-        let keep_depth = lamps_lit || after_lamps || post.is_some_and(|p| p.chain.taa || p.chain.gtao || p.chain.ssr);
+        let v2_depth = post.is_some_and(|p| p.chain.v2());
+        let keep_depth = lamps_lit || after_lamps || v2_depth || post.is_some_and(|p| p.chain.taa || p.chain.gtao || p.chain.ssr);
         // The fog along every way from the eye, worked out just before the world is drawn (fog-state.js `prepare`).
         if let (Some(t), None) = (&self.track, f.layer) {
             stats.draw_calls += t.weather.atmosphere.dispatch(&mut encoder, timer);
@@ -3945,7 +3946,7 @@ impl Renderer {
         }
         if let (Some(t), true) = (&self.track, lamps_lit) {
             // The particles' pass resolves the samples where it follows.
-            let target = GlowTarget { view: glow_at.view, resolve: if after_lamps { None } else { glow_at.resolve }, depth: depth_view, keep_depth: after_lamps };
+            let target = GlowTarget { view: glow_at.view, resolve: if after_lamps { None } else { glow_at.resolve }, depth: depth_view, keep_depth: after_lamps || v2_depth || post.is_some_and(|p| p.chain.rtao) };
             let shafts = self.shafts.as_ref().map(|b| (&b.0, shaft_ranges.as_slice(), mapped_beams));
             let beam_depth = (self.pipelines.set.shaft_depth && traced_lamps).then(|| beam_depth_group(&self.device, &self.pipelines, depth_view));
             draw_glow(&mut encoder, target, &self.pipelines, t, self.glow.as_ref().map(|g| &g.0), shafts, beam_depth.as_ref(), &main_glow, timer, &mut stats);
@@ -5020,7 +5021,7 @@ fn chain_of(eyes: Option<Eyes>, config: &wgpu::SurfaceConfiguration, sample_coun
         vr_vis.ssr = false;
         vr_vis.taau = false;
         let key = SetKey { format: xr.eye_format(), samples: xr.eye_samples(), defines: vr_vis.defines() };
-        let chain = crate::post::Chain { lens: false, samples: 1, taa: false, taau: false, gtao: false, rtao: false, rtgi: false, ssr: false, rcas: false, spatial: None, scaled: false };
+        let chain = crate::post::Chain { lens: false, samples: 1, taa: false, taau: false, gtao: false, rtao: false, rtgi: false, gi_quality: 0, ssr: false, rcas: false, spatial: None, scaled: false };
         return (xr.eye_size(), chain, key);
     }
     let (chain, key) = set_key(config, sample_counts, visuals);

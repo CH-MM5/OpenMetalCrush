@@ -1179,7 +1179,7 @@ fn fs_main(in: VertexOut, @builtin(front_facing) front: bool) -> @location(0) ve
         let env_coat = ground_pbr_env(pbr_spec_dir(g_surf.coat_normal, view_dir, g_surf.clearcoat_roughness), g_surf.clearcoat_roughness);
         rgb = pbr_sun_light(g_surf, view_dir, shadow) + pbr_indirect_light(g_surf, view_dir, env_base, env_coat);
 #ifdef POOLS
-        rgb += pbr_pools_light(g_surf, in.world, view_dir);
+        rgb += pbr_pools_light(g_surf, in.world, view_dir, flat_n);
 #endif
         rgb *= rut_keep;
 #ifdef GROUND_WEATHER
@@ -1196,7 +1196,7 @@ fn fs_main(in: VertexOut, @builtin(front_facing) front: bool) -> @location(0) ve
 #endif
 #ifdef POOLS
         // The headlights' pools on the ground (weather-scene.js's spot lights, as world.wgsl).
-        rgb += albedo_lit * pools_light(in.world, n) / 3.14159265;
+        rgb += albedo_lit * pools_light(in.world, n, flat_n) / 3.14159265;
 #endif
 #endif
     } else {

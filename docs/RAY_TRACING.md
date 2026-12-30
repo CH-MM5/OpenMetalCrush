@@ -9,7 +9,7 @@ next race. On a card that cannot trace, the switches are greyed out and the stor
 |---|---|---|
 | Ray-traced sun shadows (`rtShadows`) | the sun's shadow, a ray to the sun from each point drawn | the shadow cascades (render/sun-shadows.js) |
 | Ray-traced reflections (`rtReflections`) | Reflective water and Rain puddles reflect what a ray meets | screen-space reflections (they are not drawn while this is on) |
-| Ray-traced ambient occlusion (`rtAmbientOcclusion`) | short rays from each point, at half size, kept from frame to frame with TAA, through GTAO's blur | GTAO's estimate from the depth buffer |
+| Ray-traced ambient occlusion (`rtAmbientOcclusion`) | short rays from each point, at half size, with independent frame history, through GTAO's blur | GTAO's estimate from the depth buffer |
 | Ray-traced lamp shadows (`rtLampShadows`) | rays test which surfaces and parts of a beam receive light, with the same visible lens profile in either mode | unshadowed light pools and stylised beams where individual lamps can be mapped |
 
 For a run only: `--rt all`, or any of `shadows`, `reflections`, `ao`, `lamps` comma separated (not stored).
@@ -60,19 +60,18 @@ example `ray tracing: 79 models of 449761 triangles, 2782 instances standing sti
 
 - **Sun shadows** (view.wgsl `sun_shadow_of`): a ray from just off the face, on the sun's side whichever way its
   normal was made, to the sun, 20,000 ft. Where the temporal anti-aliasing gathers frames, each frame's ray goes to a
-  point of the sun's disc (0.008 rad) for a soft edge. A smooth-shaded face turned from the sun is shadowed by its own
+  point of the sun's disc (0.008 rad) for a soft edge. Each 64-frame cycle samples 32 opposite pairs, with
+  separate per-pixel rotations for squared radius and angle. Without temporal accumulation the ray stays centred. A smooth-shaded face turned from the sun is shadowed by its own
   model, which the cascades miss.
 - **Reflections** (rt_shade.wgsl `rt_seen`, water.wgsl, ground.wgsl): a ray along the mirrored view, 4,000 ft; the
   surface it meets is lit as world.wgsl lights it, its own sun shadow by a second ray. A rough surface spreads its ray
   from frame to frame. Where nothing is met, the sky and the land map as before.
-- **Ambient occlusion** (gtao.wgsl `fs_rtao`): cosine-weighted rays of 8 ft a pixel at half size. With TAA
-  (`RTAO_KEPT`, post.rs `Chain::rtao_kept`) one ray a frame, averaged with what the frames before found at the same
-  point, up to four of them (gtao.wgsl `rtao_kept`): the point is found again by the trucks' motion vectors under TAAU,
-  or by the camera's move, and what was kept is dropped where the distance there does not agree, so the ground coming
-  out from behind a truck starts afresh. Without TAA, two rays a frame and nothing kept. Then GTAO's bilateral blur
-  (post.wgsl `ao_seen`). With TAA, GTAO's estimate too, it is laid on inside TAA's pass (taa.wgsl `TAA_AO`, post.rs
-  `Chain::ao_in_taa`) instead of by a pass of its own over the whole picture: on the frame's light once it is gathered,
-  and on the bounds the frame before is held to.
+- **Ambient occlusion** (gtao.wgsl `fs_rtao`) traces two cosine-weighted rays up to 12 ft per half-resolution
+  pixel. The pass uses an independent 32-frame sequence with every AA mode. It reprojects history using camera
+  matrices and available object velocities. Each of the four neighboring samples must pass depth and normal
+  checks. History weight falls with movement and resets on camera cuts and target recreation. The result feeds
+  GTAO's bilateral filter (post.wgsl `ao_seen`). The TAA pass applies it when enabled. Otherwise a separate
+  full-resolution pass applies it.
 - **Lamps** (lamps.wgsl, glow.wgsl `lamp_air`, light.wgsl `pools_light`): each lamp with a beam, the base look's too,
   is a light, as a real lamp is. A spot light whose lamp is its lens, not a point (glow.rs `lamp_shaft`, `lamp_back`):
   the lens is as wide as the drawn cone where it leaves the lamp (its radius at least 0.25 ft), and the light comes
@@ -178,3 +177,22 @@ race, frames a second:
 - A beam's map is 256 ways across, some 0.07 ft apart 50 ft down a headlight's light: the shadow of a thin thing far
   down a beam is a little soft.
 - The reflected art has no mipmaps: far off it is a little grainy where the temporal anti-aliasing is off.
+
+## Optional RTGI V2
+
+Under Display → Ray tracing → Global illumination, choose a V2 preset and start a new race.
+The original desktop implementation stays available. Existing configurations keep their previous
+Off or Original setting. The desktop quality field `rtGiQuality` defaults to 0 (Original) and
+values 1 through 4 select Low, Medium, High and Ultra when `rtGi` is enabled.
+
+V2 addresses visible flicker in indirect light on terrain and inside trucks. It traces one
+diffuse bounce with one to four primary rays per sample. High and Ultra also increase sampling
+density at large resolutions. A surface guide stores depth and world normals for spatial filtering,
+temporal rejection and reconstruction. The filter uses camera reprojection and object velocities
+even with temporal upscaling off. The final pass applies a fixed 2x gain to indirect diffuse only.
+Direct lighting and reflections use their existing paths.
+
+To compare, start Crazy '98 in daylight, watch the road at rest, then drive under the gantry
+and switch between cockpit and exterior views. Keep picture size and AA fixed between runs.
+Look for shimmer, light bleeding at the dashboard edges, and trailing behind moving trucks.
+Ultra can cost substantially more GPU time than Low.

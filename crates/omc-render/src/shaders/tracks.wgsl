@@ -527,12 +527,12 @@ fn lit_as_ground(c: vec3<f32>, n: vec3<f32>, geo: vec3<f32>, world: vec3<f32>, d
     let back = reflect(-v, n);
     var rgb = pbr_sun_light(s, v, shadow) + pbr_indirect_light(s, v, snow_env(back, SNOW_ROUGHNESS), snow_env(back, SNOW_CLEARCOAT_ROUGHNESS));
 #ifdef POOLS
-    rgb += pbr_pools_light(s, world, v);
+    rgb += pbr_pools_light(s, world, v, geo);
 #endif
 #else
     var rgb = lambert(c, n, shadow);
 #ifdef POOLS
-    rgb += c * pools_light(world, n) / 3.14159265;
+    rgb += c * pools_light(world, n, geo) / 3.14159265;
 #endif
 #endif
     return tone(rgb);
