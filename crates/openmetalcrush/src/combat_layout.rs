@@ -95,7 +95,7 @@ pub fn prepare_deathmatch_race(
     let (race, starts) = prepare_deathmatch(e, ctx, &t);
     for (truck, start) in init.trucks.iter_mut().zip(starts) {
         if let Some(s) = start {
-            truck.start = StartInit { pos: s.pos, heading: Some(s.heading) };
+            truck.start = StartInit { pos: s.pos, heading: Some(s.heading), trail: None };
         }
     }
     race

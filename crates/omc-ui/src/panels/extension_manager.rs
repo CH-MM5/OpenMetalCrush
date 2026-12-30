@@ -18,6 +18,7 @@ use omc_rules::mounts::Mounts;
 use omc_rules::settings::{language_of, physics_model, Settings};
 use omc_rules::strings::Notice;
 use serde_json::{Map, Value};
+use std::collections::HashMap;
 use std::path::PathBuf;
 
 /// This game's version, as the manifests name it.
@@ -68,8 +69,39 @@ impl Item {
         self.record.manifest.as_ref().filter(|_| self.record.problem.is_none()).map_or(&[], |m| &m.settings)
     }
 
-    fn values(&self, settings: &Settings) -> Map<String, Value> {
-        if self.built_in { settings_for_extension(&settings.extensions, self.id()) } else { chosen_settings(self.settings(), settings.extensions.get(self.id())) }
+    /// Its settings as they are, those of `truck` when given.
+    fn values(&self, settings: &Settings, truck: Option<&str>) -> Map<String, Value> {
+        if self.built_in {
+            return settings_for_extension(&settings.extensions, self.id());
+        }
+        let general = settings.extensions.get(self.id());
+        match truck {
+            Some(file) => chosen_settings(self.settings(), Some(&with_truck(self.settings(), general, self.own(settings, file).map(|o| Value::Object(o.clone())).as_ref()))),
+            None => chosen_settings(self.settings(), general),
+        }
+    }
+
+    /// The settings truck `file` has of its own, if any.
+    fn own<'s>(&self, settings: &'s Settings, file: &str) -> Option<&'s Map<String, Value>> {
+        settings.extension_trucks.get(self.id())?.get(file)?.as_object().filter(|o| !o.is_empty())
+    }
+
+    /// A truck's own value of a setting; None puts it back on that of all trucks.
+    fn set_own(&self, settings: &mut Settings, file: &str, key: &str, value: Option<Value>) {
+        let all = &mut settings.extension_trucks;
+        let Value::Object(trucks) = all.entry(self.id()).or_insert_with(|| Value::Object(Map::new())) else { return };
+        if let Value::Object(own) = trucks.entry(file).or_insert_with(|| Value::Object(Map::new())) {
+            match value {
+                Some(v) => drop(own.insert(key.to_string(), v)),
+                None => drop(own.remove(key)),
+            }
+            if own.is_empty() {
+                trucks.remove(file);
+            }
+        }
+        if trucks.is_empty() {
+            all.remove(self.id());
+        }
     }
 }
 
@@ -115,6 +147,10 @@ enum Click {
 pub struct ExtensionManager {
     built_in: Vec<Item>,
     imported: Vec<Item>,
+    /// The trucks an extension may keep settings for, .TRK file in capitals and name; read only when one does.
+    trucks: Vec<(String, String)>,
+    /// The truck whose own settings are shown, by extension: none for those of all trucks.
+    shown_truck: HashMap<String, String>,
     loaded: bool,
     selected: String,
     /// An import's ids, one of them to be chosen once its archives are read.
@@ -127,7 +163,7 @@ pub struct ExtensionManager {
 impl Default for ExtensionManager {
     fn default() -> Self {
         let built_in = built_in();
-        ExtensionManager { selected: String::new(), built_in, imported: Vec::new(), loaded: false, choose: Vec::new(), export_mine: false, status: String::new(), ask: None }
+        ExtensionManager { selected: String::new(), built_in, imported: Vec::new(), trucks: Vec::new(), shown_truck: HashMap::new(), loaded: false, choose: Vec::new(), export_mine: false, status: String::new(), ask: None }
     }
 }
 
@@ -167,6 +203,9 @@ impl ExtensionManager {
             record,
         };
         self.imported = host.extensions(&settings.mounts).into_iter().map(item).collect();
+        if self.imported.iter().any(|i| i.settings().iter().any(|s| s.per_truck)) {
+            self.trucks = host.trucks(&settings.mounts).into_iter().map(|(file, name)| (file.to_uppercase(), name)).collect();
+        }
         let wanted = std::mem::take(&mut self.choose);
         if let Some(i) = self.imported.iter().find(|i| i.record.hidden_by.is_none() && wanted.iter().any(|id| id == i.id())) {
             self.selected = i.key.clone();
@@ -276,7 +315,7 @@ impl ExtensionManager {
     }
 
     fn detail(&mut self, ui: &mut Ui, t: &Tr, settings: &mut Settings, in_race: bool, click: &mut Option<Click>) {
-        let mut export_mine = self.export_mine;
+        let (mut export_mine, mut shown) = (self.export_mine, None);
         let item = self.chosen();
         let problem = item.problem();
         ui.horizontal(|ui| {
@@ -322,7 +361,9 @@ impl ExtensionManager {
         let settable = !item.settings().is_empty();
         if settable {
             ui.add_space(6.0);
-            self.configuration(ui, t, settings);
+            if let Some(truck) = self.configuration(ui, t, settings) {
+                shown = Some((item.id().to_string(), truck));
+            }
             ui.add_space(6.0);
         }
         let exportable = !item.built_in && item.record.problem.is_none() && item.record.hidden_by.is_none();
@@ -348,6 +389,11 @@ impl ExtensionManager {
             }
         });
         self.export_mine = export_mine;
+        match shown {
+            Some((id, Some(truck))) => drop(self.shown_truck.insert(id, truck)),
+            Some((id, None)) => drop(self.shown_truck.remove(&id)),
+            None => {}
+        }
     }
 
     /// What an imported extension works with, changes and does not run beside.
@@ -389,14 +435,31 @@ impl ExtensionManager {
     }
 
     /// The rows of the settings its manifest declares. One whose `enabledBy` is off is greyed out and shown off, its own choice kept
-    /// for when that is on again.
-    fn configuration(&self, ui: &mut Ui, t: &Tr, settings: &mut Settings) {
+    /// for when that is on again. Where a truck may have settings of its own, the first row says whose are shown, and those
+    /// it has not are left out. Returns the truck chosen there when it changed, None within for all trucks.
+    fn configuration(&self, ui: &mut Ui, t: &Tr, settings: &mut Settings) -> Option<Option<String>> {
         let item = self.chosen();
-        let now = item.values(settings);
-        let mut changed: Option<(&str, Value)> = None;
+        let per_truck = !item.built_in && !self.trucks.is_empty() && item.settings().iter().any(|s| s.per_truck);
+        let file = self.shown_truck.get(item.id()).filter(|f| per_truck && self.trucks.iter().any(|(k, _)| k == *f)).cloned();
+        let now = item.values(settings, file.as_deref());
+        let own = file.as_deref().and_then(|f| item.own(settings, f)).cloned().unwrap_or_default();
+        let mut changed: Option<(&str, Option<Value>)> = None;
+        let mut whose = None;
         option_columns(ui, false, |ui| {
-            for spec in item.settings() {
+            if per_truck {
+                // The trucks with settings of their own are marked, so they can be found again.
+                let names = self.trucks.iter().map(|(k, name)| if item.own(settings, k).is_some() { format!("{name} *") } else { name.clone() });
+                let list: Vec<(usize, String)> = std::iter::once(t.s("All trucks")).chain(names).enumerate().collect();
+                let mut v = file.as_ref().and_then(|f| self.trucks.iter().position(|(k, _)| k == f)).map_or(0, |i| i + 1);
+                if choose(ui, &format!("opt-ext-{}-truck", item.key), &t.s("Settings for"), &mut v, &list, None) {
+                    whose = Some(v.checked_sub(1).map(|i| self.trucks[i].0.clone()));
+                }
+            }
+            for spec in item.settings().iter().filter(|s| file.is_none() || s.per_truck) {
                 let label = item.say(t, &spec.label);
+                // One a truck has of its own is marked, and the row after it is the way back to that of all trucks.
+                let is_own = own.contains_key(&spec.key);
+                let label = if is_own { format!("{label} *") } else { label };
                 let current = now.get(&spec.key);
                 match &spec.kind {
                     SettingKind::Number { min, max, step, .. } => {
@@ -410,31 +473,40 @@ impl ExtensionManager {
                             ui.add(egui::DragValue::new(&mut v).range(*min..=*max).speed(step.unwrap_or(1.0)).fixed_decimals(places)).changed()
                         });
                         if edited {
-                            changed = Some((&spec.key, json_number(spec.number(Some(v)))));
+                            changed = Some((&spec.key, Some(json_number(spec.number(Some(v))))));
                         }
                     }
                     SettingKind::Boolean { .. } => {
                         let mut v = current.and_then(Value::as_bool).unwrap_or(false);
                         if toggle_enabled(ui, &label, &mut v, setting_available(item.settings(), &now, spec), None) {
-                            changed = Some((&spec.key, Value::Bool(v)));
+                            changed = Some((&spec.key, Some(Value::Bool(v))));
                         }
                     }
                     SettingKind::Select { options, .. } => {
                         let mut v = options.iter().position(|(o, _)| Some(o.as_str()) == current.and_then(Value::as_str)).unwrap_or(0);
                         let list: Vec<(usize, String)> = options.iter().enumerate().map(|(i, (_, l))| (i, item.say(t, l))).collect();
                         if choose(ui, &format!("opt-ext-{}-{}", item.key, spec.key), &label, &mut v, &list, None) {
-                            changed = Some((&spec.key, Value::String(options[v].0.clone())));
+                            changed = Some((&spec.key, Some(Value::String(options[v].0.clone()))));
                         }
                     }
                 }
+                if is_own && row(ui, "", None, |ui| ui.button(t.s("Use the setting for all trucks")).clicked()) {
+                    changed = Some((&spec.key, None));
+                }
             }
         });
-        let Some((key, value)) = changed else { return };
+        let Some((key, value)) = changed else { return whose };
+        if let Some(file) = &file {
+            item.set_own(settings, file, key, value);
+            return whose;
+        }
+        let Some(value) = value else { return whose };
         if item.built_in {
             set_extension_setting(&mut settings.extensions, item.id(), key, value);
         } else if let Value::Object(own) = settings.extensions.entry(item.id()).or_insert_with(|| Value::Object(Map::new())) {
             own.insert(key.to_string(), value);
         }
+        whose
     }
 
     fn switch(&mut self, settings: &mut Settings, on: bool) {
@@ -625,7 +697,7 @@ mod tests {
         let ext = |id: &str, version: &str, more: &str| {
             let (manifest, problem) = read_manifest(&format!(
                 r#"{{ "format": 1, "api": 1, "id": "{id}", "name": "{id}", "version": "{version}", "author": "Ann", "description": "D.", "kind": "mutator"{more},
-                "settings": [{{ "key": "on", "label": "On", "type": "boolean", "default": true }}, {{ "key": "sub", "label": "Sub", "type": "boolean", "default": true, "enabledBy": "on" }},
+                "settings": [{{ "key": "on", "label": "On", "type": "boolean", "default": true, "perTruck": true }}, {{ "key": "sub", "label": "Sub", "type": "boolean", "default": true, "enabledBy": "on" }},
                 {{ "key": "n", "label": "N", "type": "number", "min": 0, "max": 2, "step": 0.25, "default": 1, "suffix": "ft" }}, {{ "key": "s", "label": "S", "type": "select", "options": [{{ "value": "a", "label": "A" }}], "default": "a" }}] }}"#
             ));
             InstalledExtension { id: Some(id.into()), folder: id.into(), manifest, problem, has_code: true, pod: ExtensionPod { key: String::new(), name: name.into(), removable: true }, ..Default::default() }
@@ -691,6 +763,9 @@ mod tests {
         fn extensions(&mut self, mounts: &Mounts) -> Vec<InstalledExtension> {
             let of = |a: &omc_rules::mounts::Addon| holds(&a.name).into_iter().map(|mut e| { e.pod.key = a.key.clone(); e }).collect::<Vec<_>>();
             mounts.addons.iter().flat_map(of).collect()
+        }
+        fn trucks(&mut self, _: &Mounts) -> Vec<(String, String)> {
+            vec![("bigfoot.trk".into(), "Bigfoot".into()), ("BEAR.TRK".into(), "Bear Foot".into())]
         }
         fn inspect_extension_file(&mut self, path: &Path) -> Result<Vec<InstalledExtension>, String> {
             Ok(holds(&path.to_string_lossy()))
@@ -767,6 +842,22 @@ mod tests {
     }
 
     #[test]
+    fn a_truck_keeps_settings_of_its_own_until_they_are_given_back() {
+        let mut b = Bench::new();
+        b.import(&["GRIP.POD"], true);
+        let item = b.m.imported.iter().find(|i| i.id() == "grip").unwrap();
+        item.set_own(&mut b.s, "BIGFOOT.TRK", "on", Some(Value::Bool(false)));
+        assert_eq!(b.s.extension_trucks["grip"], serde_json::json!({ "BIGFOOT.TRK": { "on": false } }));
+        let on = |b: &Bench, truck| item_of(b).values(&b.s, truck)["on"].clone();
+        fn item_of(b: &Bench) -> &Item {
+            b.m.imported.iter().find(|i| i.id() == "grip").unwrap()
+        }
+        assert_eq!([on(&b, None), on(&b, Some("BIGFOOT.TRK")), on(&b, Some("BEAR.TRK"))], [true, false, true].map(Value::Bool));
+        b.m.imported.iter().find(|i| i.id() == "grip").unwrap().set_own(&mut b.s, "BIGFOOT.TRK", "on", None);
+        assert!(b.s.extension_trucks.is_empty());
+    }
+
+    #[test]
     fn removing_says_what_else_goes_and_leaves_the_built_in_ones() {
         let mut b = Bench::new();
         let strings = Strings::default();
@@ -822,6 +913,7 @@ mod tests {
         for key in keys {
             for (width, in_race) in [(1000.0, false), (1000.0, true), (500.0, true), (500.0, false)] {
                 b.m.selected = key.clone();
+                b.m.shown_truck = [("grip".to_string(), "BIGFOOT.TRK".to_string())].into();
                 let ctx = Context::default();
                 for _ in 0..2 {
                     let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, 500.0))), ..Default::default() };

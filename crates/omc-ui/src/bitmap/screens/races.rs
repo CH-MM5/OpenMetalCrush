@@ -25,8 +25,9 @@ use super::drivers::short_pod_path;
 use omc_rules::catalog::CatalogTrack;
 use omc_rules::extensions::{self as ext, Manifest};
 use omc_rules::menu_data::{race_type_name, track_group, track_groups, track_info_rows, track_preview_bmp, track_type_line, track_type_text, txv_rows, GAME_MODES};
-use omc_rules::settings::WeatherChoice;
-use omc_rules::weather::{allowed_weathers, resolve_weather, WEATHER_NAMES};
+use omc_rules::extensions::mutators::field_for;
+use omc_rules::settings::{Physics, WeatherChoice};
+use omc_rules::weather::{allowed_pairs, allowed_weathers, plain_weather, resolve_weather, time_of, weather_code, weather_name_in, FIRST_PAIR, TIME_NAMES, WEATHER_NAMES};
 use serde_json::Value;
 
 const SUPPORTED: [&str; 5] = ["circuit", "rally", "summit", "drag", "freeroam"];
@@ -39,9 +40,13 @@ pub struct Races {
     last_selection: Option<(String, usize, usize)>,
     spectator: bool,
     selected_opponents: Vec<String>,
+    /// The extensions off and the physics the list was last fitted to (`trim_field`).
+    fitted_to: (Vec<String>, Physics),
     /// A drag strip's one computer truck, kept apart from the list for the other tracks.
     drag_opponents: Option<Vec<String>>,
     dialog: Option<Opponents>,
+    /// The Time & Weather dialog's weather and time of day, while it is open.
+    custom: Option<(i32, i32)>,
     /// The Drag weekend dialog (`chooseField`).
     field: Option<DragField>,
     /// An MTM1 track's zoom map up (`openZoomMap`): its `UI\*.BMP` and its description.
@@ -92,13 +97,15 @@ impl Races {
         let player = ctx.player_truck();
         let shown = ctx.trucks_shown();
         let valid = |f: &String| shown.iter().any(|t| &t.file == f && (spectator || Some(&t.file) != player.as_ref()));
+        // An extension may make room for more than eight, and a truck more than once.
+        let most = if ctx.net.game.is_none() { (ctx.field_size)(s, player.as_deref(), None) } else { 8 };
         let mut selected: Vec<String> = Vec::new();
         for f in &s.opponent_trucks {
-            if valid(f) && !selected.contains(f) {
+            if valid(f) && (most > 8 || !selected.contains(f)) {
                 selected.push(f.clone());
             }
         }
-        selected.truncate(if spectator { 8 } else { 7 });
+        selected.truncate(if spectator { most } else { most - 1 });
         let mut r = Races {
             track: String::new(),
             game_mode,
@@ -107,8 +114,10 @@ impl Races {
             last_selection: None,
             spectator,
             selected_opponents: selected,
+            fitted_to: (s.disabled_extensions.clone(), s.physics),
             drag_opponents: None,
             dialog: None,
+            custom: None,
             field: None,
             zoom: None,
             details: false,
@@ -195,6 +204,21 @@ impl Races {
     }
 
     /// `remember`: the choices into the settings and the race to start.
+    /// Options changed the extensions or the physics: one that made room for more trucks may be off since they were picked.
+    fn trim_field(&mut self, ctx: &mut MenuContext) {
+        let s = &ctx.data.settings;
+        if self.fitted_to.0 == s.disabled_extensions && self.fitted_to.1 == s.physics {
+            return;
+        }
+        self.fitted_to = (s.disabled_extensions.clone(), s.physics);
+        let most = if ctx.net.game.is_none() { (ctx.field_size)(s, ctx.player_truck().as_deref(), None) } else { 8 };
+        let fits = field_for(&self.selected_opponents, most, self.spectator);
+        if fits != self.selected_opponents {
+            self.selected_opponents = fits;
+            self.remember(ctx);
+        }
+    }
+
     fn remember(&mut self, ctx: &mut MenuContext) {
         let Some(t) = self.track(ctx).cloned() else { return };
         let laps = self.laps.trim().parse::<u32>().ok().filter(|&v| v >= 1).unwrap_or_else(|| self.length_for(ctx, &t)).clamp(1, 99);
@@ -303,10 +327,11 @@ impl Races {
 
 impl Screen for Races {
     fn back(&mut self, _ctx: &mut MenuContext) -> bool {
-        std::mem::take(&mut self.details) || self.zoom.take().is_some() || self.dialog.take().is_some() || self.field.take().is_some()
+        std::mem::take(&mut self.details) || self.zoom.take().is_some() || self.dialog.take().is_some() || self.custom.take().is_some() || self.field.take().is_some()
     }
 
     fn ui(&mut self, ui: &mut Ui, ctx: &mut MenuContext) -> Nav {
+        self.trim_field(ctx);
         // Its extension was switched off in Options meanwhile.
         if self.extension().is_some_and(|e| !ext::mutators::extension_enabled(&ctx.data.settings, e.id)) {
             self.choose_mode(ctx, "default".into());
@@ -320,7 +345,7 @@ impl Screen for Races {
             ui.text_in(FontKind::Body, [120.0, 180.0, 400.0, 60.0], &ctx.tr("The install has no tracks."), colors::ERROR, Align::Centre);
             return Nav::Stay;
         };
-        let modal = self.dialog.is_some() || self.field.is_some() || self.zoom.is_some() || self.details;
+        let modal = self.dialog.is_some() || self.custom.is_some() || self.field.is_some() || self.zoom.is_some() || self.details;
         ui.blocked = modal;
         let playable = self.playable(&track);
         // A mode that needs more trucks (two at least) waits for the opponents (`updateGoButton`).
@@ -339,11 +364,11 @@ impl Screen for Races {
         let mode_label = r([237.0, 349.0, 58.0, 24.0], [24.0, 323.0, 208.0, 17.0]);
         let mut mode_r = r([300.0, 350.0, 109.0, 26.0], [24.0, 342.0, 208.0, 32.0]);
         let preview_r = r([343.0, 123.0, 255.0, 208.0], [308.0, 64.0, 308.0, 252.0]);
-        let opp_r = r([343.0, 83.0, 129.0, 32.0], [436.0, 342.0, 180.0, 32.0]);
+        let opp_r = r([343.0, 83.0, 129.0, 32.0], [464.0, 342.0, 152.0, 32.0]);
         let length_label = r([48.0, 350.0, 58.0, 24.0], [240.0, 323.0, 64.0, 17.0]);
         let length_r = r([107.0, 350.0, 35.0, 20.0], [240.0, 342.0, 60.0, 32.0]);
-        let weather_label = [308.0, 323.0, 120.0, 17.0];
-        let weather_r = r([487.0, 350.0, 110.0, 26.0], [308.0, 342.0, 120.0, 32.0]);
+        let weather_label = [308.0, 323.0, 148.0, 17.0];
+        let weather_r = r([487.0, 350.0, 110.0, 26.0], [308.0, 342.0, 148.0, 32.0]);
         // A party mode is a filter too: only the tracks it can be played on are listed; a locked one alone.
         let extension = self.extension();
         let locked = extension.is_some_and(|e| e.track_locked);
@@ -558,31 +583,45 @@ impl Screen for Races {
         }
         // RACES.BMP paints "Weather" beside its box (the retail art's own label): only the modern stage writes it.
         if !art {
-            label(ui, weather_label, &ctx.tr("Weather"), false);
+            label(ui, weather_label, &ctx.tr("Time & Weather"), false);
         }
         let mask = track.weather_mask;
         // An extension that plays in one weather locks the box on it (Hockey's Snow).
         let fixed = self.extension().and_then(|e| e.weather);
         let allowed = fixed.map_or_else(|| allowed_weathers(mask), |w| vec![w as _]);
-        let mut labels: Vec<String> = allowed.iter().map(|&w| ctx.tr(WEATHER_NAMES[w as usize])).collect();
-        let offset = usize::from(allowed.len() > 1);
+        let chosen = match ctx.data.settings.weather {
+            WeatherChoice::Random => 0,
+            WeatherChoice::Fixed(w) => resolve_weather(w as i32, mask),
+        };
+        let mut allowed = allowed;
+        let random = allowed.len() > 1;
+        // A weather at a time of day of its own, once chosen, and "Custom...", the dialog that chooses one.
+        if fixed.is_none() && chosen >= FIRST_PAIR {
+            allowed.push(chosen);
+        }
+        let mut labels: Vec<String> = allowed.iter().map(|&w| weather_name_in(w, &|s| ctx.tr(s))).collect();
+        if fixed.is_none() {
+            labels.push(ctx.tr("Custom..."));
+        }
+        let offset = usize::from(random);
         if offset != 0 {
             labels.insert(0, format!("<{}>", ctx.tr("Random")));
         }
         let mut wi = match ctx.data.settings.weather {
             WeatherChoice::Random => 0,
-            WeatherChoice::Fixed(w) => {
-                let chosen = resolve_weather(w as i32, mask);
-                offset + allowed.iter().position(|&a| a == chosen).unwrap_or(0)
-            }
+            WeatherChoice::Fixed(_) => offset + allowed.iter().position(|&a| a == chosen).unwrap_or(0),
         };
         if let Some(w) = fixed {
             wi = allowed.iter().position(|&a| a as u32 == w).unwrap_or(0);
         }
         if ui.select_in("races.weather", weather_r, &labels, &mut wi, fixed.is_none(), None, control_font) {
-            ctx.data.settings.weather = if wi < offset { WeatherChoice::Random } else { WeatherChoice::Fixed(allowed[wi - offset] as u32) };
-            ctx.data.dirty.settings = true;
-            self.remember(ctx);
+            if wi >= offset + allowed.len() {
+                self.custom = Some((plain_weather(chosen), time_of(chosen)));
+            } else {
+                ctx.data.settings.weather = if wi < offset { WeatherChoice::Random } else { WeatherChoice::Fixed(allowed[wi - offset] as u32) };
+                ctx.data.dirty.settings = true;
+                self.remember(ctx);
+            }
         }
         // The picture the SIT names, or the track's name in its place.
         // A 4x4 Evolution track's is `ART\<its SIT>.TIF` in its game's archives (OMC only, user 2026-12-14).
@@ -667,7 +706,7 @@ impl Screen for Races {
         let opponents_label = if art { String::new() } else { ctx.tr("Computer Opponents") };
         let sheet = if art { ctx.art.ui_image("OPPBTN") } else { None };
         if ui.button_art("races.opponents", opp_r, &opponents_label, style, !solo, crate::bitmap::ui::PRESS_SOUND, sheet.as_ref()) {
-            let full = if Self::on_drag_strip(&track) { 2 } else { 8 };
+            let full = if Self::on_drag_strip(&track) { 2 } else { (ctx.field_size)(&ctx.data.settings, ctx.player_truck().as_deref(), Some(&track)) };
             let initial = self.opponents_now(ctx, &track);
             // A team mode (Hockey, Soccer, Race & Rumble) also picks each truck's team, and its role where the mode has
             // roles; not on a drag strip.
@@ -713,6 +752,19 @@ impl Screen for Races {
             }
             return Nav::Stay;
         }
+        if let Some(mut pair) = self.custom {
+            match weather_dialog(ui, ctx, mask, &mut pair) {
+                Some(true) => {
+                    self.custom = None;
+                    ctx.data.settings.weather = WeatherChoice::Fixed(weather_code(pair.0, pair.1) as u32);
+                    ctx.data.dirty.settings = true;
+                    self.remember(ctx);
+                }
+                Some(false) => self.custom = None,
+                None => self.custom = Some(pair),
+            }
+            return Nav::Stay;
+        }
         if self.details {
             self.details = !details_dialog(ui, ctx, &track);
             return Nav::Stay;
@@ -748,6 +800,34 @@ impl Screen for Races {
 fn zoom_text(t: &str) -> String {
     let t = t.split('\u{1a}').next().unwrap_or("");
     t.replace("\r\n", "\n").replace('\r', "\n").trim().to_string()
+}
+
+/// "Custom..." of the weather list (ui/weather-dialog.js): the weather and the time of day chosen apart, as Community
+/// Patch 4 beta 0.56 has them, of those the track allows. True for OK, false for Cancel.
+fn weather_dialog(ui: &mut Ui, ctx: &mut MenuContext, mask: Option<u32>, pair: &mut (i32, i32)) -> Option<bool> {
+    ui.fill([0.0, 0.0, 640.0, 480.0], [0, 0, 0, 150]);
+    let r = [170.0, 160.0, 300.0, 150.0];
+    ui.fill(r, [0x17, 0x1c, 0x21, 250]);
+    ui.frame_rect(r, [0x2a, 0x32, 0x3a, 255]);
+    ui.text(FontKind::DialogTitle, r[0] + 14.0, r[1] + 8.0, &ctx.tr("Time & Weather"), colors::WHITE);
+    let (skies, times) = allowed_pairs(mask);
+    let row = |ui: &mut Ui, y: f32, key: &str, name: &str, values: &[i32], names: &[&str], value: &mut i32| {
+        ui.text(FontKind::Body, r[0] + 14.0, y + 4.0, &ctx.tr(name), colors::TEXT);
+        let labels: Vec<String> = values.iter().map(|&v| ctx.tr(names[v as usize])).collect();
+        let mut i = values.iter().position(|v| v == value).unwrap_or(0);
+        *value = values[i];
+        if ui.select(key, [r[0] + 126.0, y, 160.0, 22.0], &labels, &mut i, true) {
+            *value = values[i];
+        }
+    };
+    row(ui, r[1] + 44.0, "races.customTime", "Time of day", &times, &TIME_NAMES, &mut pair.1);
+    row(ui, r[1] + 74.0, "races.customWeather", "Weather", &skies, &WEATHER_NAMES, &mut pair.0);
+    let by = r[1] + r[3] - 34.0;
+    if ui.button("races.customCancel", [r[0] + r[2] - 214.0, by, 96.0, 24.0], &ctx.tr("Cancel"), ButtonStyle::Normal, true) || ui.back {
+        ui.back = false;
+        return Some(false);
+    }
+    ui.button("races.customOk", [r[0] + r[2] - 110.0, by, 96.0, 24.0], &ctx.tr("OK"), ButtonStyle::Primary, true).then_some(true)
 }
 
 /// `openTrackDetails`: what the track's SIT (or level) says of it, then what its `.TXV` declares, in a list that scrolls.

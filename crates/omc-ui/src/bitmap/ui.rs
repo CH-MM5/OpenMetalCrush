@@ -1160,9 +1160,9 @@ impl<'a> Ui<'a> {
             }
             ButtonStyle::Opponents => {
                 // 12 px corners, the stage buttons' blue gradient and edge, white in the big buttons' italic 700
-                // Arial (`.stage-button`, user 2026-12-15) at 15 px, 13 px for a label too long for it.
+                // Arial (`.stage-button`, user 2026-12-15) at 12 px, 10 px for a label too long for it.
                 self.round_box(r, 12.0, 1.0, dim([0x56, 0x63, 0x7f, 255]), dim([0x2b, 0x33, 0x48, 255]), dim([0x6c, 0x7f, 0xb3, 255]), None);
-                let font = if self.text_width(FontKind::ButtonPrimary, label) <= r[2] - 12.0 { FontKind::ButtonPrimary } else { FontKind::Button };
+                let font = if self.text_width(FontKind::ArialPx(12, true), label) <= r[2] - 12.0 { FontKind::ArialPx(12, true) } else { FontKind::ArialPx(10, true) };
                 self.text_in(font, r, label, dim(WHITE), Align::Centre);
             }
             ButtonStyle::Tab { selected } => {

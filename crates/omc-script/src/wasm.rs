@@ -29,7 +29,7 @@ unsafe fn take(ptr: *mut u8, len: usize) -> Result<String, String> {
     String::from_utf8(Vec::from_raw_parts(ptr, len, len)).map_err(|_| "the text is not UTF-8".into())
 }
 
-/// Room for `len` bytes of UTF-8, which `script_load` or `script_settings` takes back.
+/// Room for `len` bytes of UTF-8, which `script_load`, `script_settings` or `script_vehicle` takes back.
 #[no_mangle]
 pub extern "C" fn script_alloc(len: usize) -> *mut u8 {
     Box::into_raw(vec![0u8; len].into_boxed_slice()).cast()
@@ -50,21 +50,29 @@ pub unsafe extern "C" fn script_settings(ptr: *mut u8, len: usize) -> i32 {
     with_script(|s| s.set_settings(&text?))
 }
 
+/// # Safety
+/// `ptr` is from `script_alloc(len)` and is not used again.
+#[no_mangle]
+pub unsafe extern "C" fn script_vehicle(index: usize, ptr: *mut u8, len: usize) -> i32 {
+    let text = take(ptr, len);
+    with_script(|s| s.set_vehicle(index, &text?))
+}
+
 /// Where the block of numbers is (`crate::slot`), or null.
 #[no_mangle]
 pub extern "C" fn script_block() -> *mut f64 {
     SCRIPT.with(|s| s.borrow_mut().as_mut().map_or(std::ptr::null_mut(), |s| s.block().as_mut_ptr()))
 }
 
-/// 1 with `beforeDrive`, 2 with `afterDrive`, 3 with both.
+/// Which functions it has: bit n for the stage numbered n (`crate::Stage`).
 #[no_mangle]
 pub extern "C" fn script_hooks() -> i32 {
-    SCRIPT.with(|s| s.borrow().as_ref().map_or(0, |s| s.has(Stage::BeforeDrive) as i32 + 2 * s.has(Stage::AfterDrive) as i32))
+    SCRIPT.with(|s| s.borrow().as_ref().map_or(0, |s| i32::from(s.hooks)))
 }
 
 #[no_mangle]
 pub extern "C" fn script_call(stage: i32) -> i32 {
-    with_script(|s| s.call(if stage == 0 { Stage::BeforeDrive } else { Stage::AfterDrive }))
+    with_script(|s| s.call(Stage::from_number(stage).ok_or("no such stage")?))
 }
 
 #[no_mangle]

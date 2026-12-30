@@ -2264,6 +2264,15 @@ impl Renderer {
         self.forest_model_ft = ft;
     }
 
+    /// A 4x4 Evolution tree drawn with `matrix` (column-major, scene feet) from now on: a touched one leans and springs
+    /// back (omc-rules `falling_trees`). Its kept shadow, and what the rays see, stay the upright tree's: ten degrees
+    /// at most, for a moment.
+    pub fn lean_tree(&mut self, tree: usize, matrix: [f32; 16]) {
+        let Some(t) = self.track.as_ref() else { return };
+        let Some(slot) = t.forest.as_ref().and_then(|f| f.tree(tree)) else { return };
+        self.queue.write_buffer(&t.instances, slot as u64 * std::mem::size_of::<Instance>() as u64, bytemuck::bytes_of(&matrix));
+    }
+
     pub fn set_vsync(&mut self, vsync: bool) {
         if vsync == self.vsync {
             return;
@@ -4432,7 +4441,7 @@ fn draw_world(w: &WorldDraw, pass: &mut wgpu::RenderPass, stats: &mut FrameStats
     }
     trucks(pass, true, stats);
     // MTM2's truck reflections (truck-reflection.js): each body drawn again in CLOUDENV, but not in the weathers without.
-    if let (Some(tr), false, true) = (&t.truck_reflection, crate::truck_reflection::NO_TRUCK_REFLECTION.contains(&w.weather), w.truck_reflections) {
+    if let (Some(tr), false, true) = (&t.truck_reflection, crate::truck_reflection::no_truck_reflection(w.weather), w.truck_reflections) {
         tr.begin(pass, &t.truck_group);
         pass.set_vertex_buffer(0, t.vertices.slice(..));
         pass.set_index_buffer(t.indices.slice(..), wgpu::IndexFormat::Uint32);

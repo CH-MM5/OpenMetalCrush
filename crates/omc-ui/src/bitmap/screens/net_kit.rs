@@ -153,6 +153,7 @@ pub mod test_support {
                 build: "b0",
                 fullscreen: false,
                 features: omc_rules::mounts::GameFeatures { classic_ui: true, cockpit3d: false },
+                field_size: &|_, _, _| 8,
                 preview: None,
                 preview_second: None,
                 actions: Vec::new(),

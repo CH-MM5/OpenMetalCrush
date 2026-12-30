@@ -103,8 +103,9 @@ pub struct Wall {
     pub size: [f64; 3],
     pub psi: f64,
     pub matrix: Option<[f64; 9]>,
-    /// A 4x4 Evolution tree's id.
+    /// A 4x4 Evolution tree's id, and where it stands.
     pub tree: Option<String>,
+    pub foot: Option<[f64; 3]>,
     pub cp4_tree: bool,
 }
 

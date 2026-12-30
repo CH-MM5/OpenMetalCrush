@@ -36,7 +36,7 @@ pub const CONTACT: (&str, &str) = ("contact_shade.wgsl", include_str!("shaders/c
 const SHADE_MARGIN_FT: f64 = 2.5;
 const SHADE_LIFT_FT: f64 = 0.12;
 /// The trucks a frame's patches are kept for.
-const SHADE_TRUCKS: usize = 16;
+const SHADE_TRUCKS: usize = omc_rules::extensions::format::MOST_TRUCKS;
 
 /// A truck's shade patch this frame (contact-shade.js `update`): its four corners in the scene (uv (0,0), (1,0), (0,1),
 /// (1,1)), and how far the wheels' undersides are off the ground under it, feet.
@@ -533,7 +533,7 @@ impl GroundClock {
     /// The weather changed (or began). `instant` at a race's start: in Rain the ground is wet and its puddles full
     /// already, and in Snow part of the snow is already down; a change during a race comes on from nothing.
     pub fn set(&mut self, next: i32, instant: bool) {
-        if next == SNOW && self.weather != SNOW {
+        if next == SNOW && omc_rules::weather::plain_weather(self.weather) != SNOW {
             self.snow_seconds = 0.0;
             self.snow_start = if instant { SNOW_START } else { self.down };
         }
@@ -549,7 +549,7 @@ impl GroundClock {
 
     /// `dt` seconds on (`update`).
     pub fn update(&mut self, dt: f64) {
-        if self.puddles && self.weather == RAIN {
+        if self.puddles && omc_rules::weather::plain_weather(self.weather) == RAIN {
             self.rain_seconds += dt;
             self.wet = self.wet.max(ground_wetness(self.rain_seconds));
             self.filled = self.filled.max(puddles_filled(self.rain_seconds));
@@ -558,7 +558,7 @@ impl GroundClock {
             self.wet = (self.wet - dt / DRY_SECONDS).max(0.0);
             self.filled = (self.filled - dt / DRY_SECONDS).max(0.0);
         }
-        if self.snow && self.weather == SNOW {
+        if self.snow && omc_rules::weather::plain_weather(self.weather) == SNOW {
             self.snow_seconds += dt;
             self.down = snow_down(self.snow_seconds, self.snow_start);
         } else {
@@ -1522,7 +1522,7 @@ impl Ground {
             }
         };
         u.gfx_sky = [light, sky_on as u32 as f32, dark, 0.0];
-        u.gfx_has[0] = (f.weather == RAIN) as u32 as f32;
+        u.gfx_has[0] = (omc_rules::weather::plain_weather(f.weather) == RAIN) as u32 as f32;
         u.sky_cap = [cap[0], cap[1], cap[2], 0.0];
         u.horizon = [horizon[0], horizon[1], horizon[2], 0.0];
         q.write_buffer(&self.uniform_buf, 0, bytemuck::bytes_of(&self.uniform));

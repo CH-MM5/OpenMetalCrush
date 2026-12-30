@@ -878,6 +878,7 @@ fn build_mtm_track(vfs: &PodSet, level: Level, opts: &BuildOptions, mut clock: C
                 matrix: to_scene_matrix(&m, &pos),
                 billboard,
                 forest,
+                tree: None,
                 moving: false,
                 crush,
                 frame_seconds: None,
@@ -956,7 +957,7 @@ fn build_mtm_track(vfs: &PodSet, level: Level, opts: &BuildOptions, mut clock: C
         };
         veg_walls = omc_rules::vegetation::vegetation_walls(veg, &model_of, detail)
             .into_iter()
-            .map(|w| Wall { pos: w.pos, size: w.size, psi: w.psi, matrix: None, tree: None, cp4_tree: true })
+            .map(|w| Wall { pos: w.pos, size: w.size, psi: w.psi, matrix: None, tree: None, foot: None, cp4_tree: true })
             .collect();
     }
 
@@ -1348,6 +1349,7 @@ fn build_mtm_track(vfs: &PodSet, level: Level, opts: &BuildOptions, mut clock: C
                     matrix,
                     billboard: false,
                     forest: false,
+                    tree: None,
                     moving: false,
                     crush: None,
                     frame_seconds: None,
@@ -1736,7 +1738,7 @@ pub fn weather_sky(vfs: &PodSet, source: &SkySource, weather: i32) -> Option<Tex
     }
     // HD sky art: an archive's ART\<stem>.PNG or .TGA.
     if let Some(mut hd) = load_art_texture(vfs, &format!("{stem}.PNG"), None, ArtOptions { hd_only: true, ..Default::default() }) {
-        if weather == 1 {
+        if omc_rules::weather::plain_weather(weather) == 1 {
             grey(&mut hd.rgba, 4);
         }
         hd.name = stem.clone();
@@ -1755,7 +1757,7 @@ pub fn weather_sky(vfs: &PodSet, source: &SkySource, weather: i32) -> Option<Tex
     let colours = decode_act_palette(&act)?;
     let mut pal = palette.clone();
     pal[230 * 3..246 * 3].copy_from_slice(&colours[192 * 3..208 * 3]);
-    if weather == 1 {
+    if omc_rules::weather::plain_weather(weather) == 1 {
         grey(&mut pal[230 * 3..246 * 3], 3);
     }
     let image = decode_raw_texture(&raw, &pal, DecodeRawTextureOptions::default()).ok()?;
@@ -1786,7 +1788,8 @@ fn grey(px: &mut [u8], stride: usize) {
 
 /// The sky a weather brings, or `None` for the level's own (`weatherSkyStem`).
 pub fn weather_sky_stem(weather: i32) -> Option<&'static str> {
-    match weather {
+    // An overcast sky at a time of day keeps its own art, drawn as dark as the time (light_rig.rs `sky_shade`).
+    match if weather >= omc_rules::weather::FIRST_PAIR { omc_rules::weather::plain_weather(weather) } else { weather } {
         4 => Some("CCLOUDS"),
         6 => Some("DUSKSKY"),
         7 | 8 => Some("NITESKY"),
@@ -1840,6 +1843,7 @@ mod keepout_tests {
             matrix: [0.0; 16],
             billboard,
             forest: false,
+            tree: None,
             moving: false,
             crush: None,
             frame_seconds: None,

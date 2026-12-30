@@ -561,6 +561,8 @@ impl Game {
         let mut random = move || xorshift(&mut rng);
         let art = self.art.as_mut().expect("the art");
         let strings = panels.strings();
+        let vfs = self.vfs.as_ref();
+        let field_size = |settings: &omc_rules::settings::Settings, truck: Option<&str>, track: Option<&omc_rules::catalog::CatalogTrack>| vfs.map_or(8, |v| menu_race::field_size(v, settings, truck, track));
         let mut ctx = MenuContext {
             art,
             catalog: &self.catalog,
@@ -571,6 +573,7 @@ impl Game {
             build: crate::product::BUILD,
             fullscreen: self.window.as_ref().is_some_and(|w| w.fullscreen().is_some()),
             features,
+            field_size: &field_size,
             preview: None,
             preview_second: None,
             actions: Vec::new(),
@@ -1454,6 +1457,7 @@ impl Game {
             }
             Err(e) => {
                 self.phase = Phase::Menus;
+                self.side.fly_by = None;
                 eprintln!("{}: {e}", crate::product::NAME);
                 self.alert(&e);
             }
@@ -1529,7 +1533,7 @@ impl Game {
         Ok((app, built))
     }
 
-    /// A race built at once (a fly-by, a replay): its GPU side loaded as it starts.
+    /// A race built at once (a replay): its GPU side loaded as it starts.
     fn start_race_now(&mut self, race: Race, times: LoadTimes, built: Built, request: RaceRequest) {
         match self.race_app(race, times, &built, &request) {
             Ok(app) => self.start_race(app, built, request),
@@ -1890,36 +1894,40 @@ impl Game {
         self.prepare_graphics(Some(weather));
         let (Some(vfs), Some(panels)) = (self.vfs.clone(), self.panels.as_ref()) else { return };
         let settings = panels.settings.clone();
-        match crate::fly_by::build(&vfs, &settings, &t, weather, overlap) {
-            Ok((race, times)) => {
-                if let Some(r) = self.renderer.as_mut() {
-                    r.unload_track();
-                }
-                self.preview.forget();
-                self.side.fly_by = Some(t.key().to_string());
-                let request = RaceRequest {
-                    track: t.key().to_string(),
-                    mode: t.race_type.clone(),
-                    laps: 1,
-                    difficulty: 1,
-                    opponents: Vec::new(),
-                    weather: Some(weather.max(0) as u32),
-                    free_roam: true,
-                    truck: String::new(),
-                    setup: None,
-                    demo: false,
-                    spectator: false,
-                    tournament: false,
-                    ai_speed: None,
-                    drag: None,
-                    net: None,
-                    game_mode: String::new(),
-                };
-                let built = Built { entrants: Vec::new(), player_slot: None, sit_text: None, laps: 1, tile_overlap: overlap.unwrap_or(true), grid: Vec::new(), net: Vec::new(), mode: None, mutators: Vec::new() };
-                self.start_race_now(race, times, built, request);
-            }
-            Err(e) => self.alert(&e),
+        let request = RaceRequest {
+            track: t.key().to_string(),
+            mode: t.race_type.clone(),
+            laps: 1,
+            difficulty: 1,
+            opponents: Vec::new(),
+            weather: Some(weather.max(0) as u32),
+            free_roam: true,
+            truck: String::new(),
+            setup: None,
+            demo: false,
+            spectator: false,
+            tournament: false,
+            ai_speed: None,
+            drag: None,
+            net: None,
+            game_mode: String::new(),
+        };
+        let built = Built { entrants: Vec::new(), player_slot: None, sit_text: None, laps: 1, tile_overlap: overlap.unwrap_or(true), grid: Vec::new(), net: Vec::new(), mode: None, mutators: Vec::new() };
+        // Built on a worker thread behind the loading board, as a race; a fly-by has no skill.
+        let strings = panels.strings();
+        let (race, _) = race_and_skill(&t.name, -1, &|tag, args| strings.t(tag, args));
+        let board = Board { info: Vec::new(), race, skill: String::new(), bar: Some((1, LOAD_STEPS)), message: strings.tr(LOAD_MESSAGES[0]) };
+        let art = ui_art::loading_screen(&vfs, &t.race_type).map(|i| Image::new(next_art_id(), i.width as u32, i.height as u32, i.rgba));
+        self.side.fly_by = Some(t.key().to_string());
+        let (tx, rx) = channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(crate::fly_by::build(&vfs, &settings, &t, weather, overlap).map(|(race, times)| (race, times, built)));
+        });
+        if let Some(r) = self.renderer.as_mut() {
+            r.unload_track();
         }
+        self.preview.forget();
+        self.phase = Phase::Loading(Box::new(Loading { request, rx, board, art, began: Instant::now(), race: None, syncing: false }));
     }
 
     /// A replay played on its track from the menus (the Winner's Circle's or Options' Instant Replay).

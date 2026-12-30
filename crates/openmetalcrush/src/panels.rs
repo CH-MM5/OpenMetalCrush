@@ -198,6 +198,10 @@ impl PanelHost for DesktopHost<'_> {
             (m, ExtensionPod { key: i.key.clone(), name: i.name.clone(), removable: i.removable && !i.install })
         }))
     }
+    fn trucks(&mut self, mounts: &Mounts) -> Vec<(String, String)> {
+        let mounted = mount_all(&crate::game_folder::effective_mounts(mounts));
+        omc_assets::catalog::build_catalog(&mounted.pods).trucks.into_iter().filter(|t| !t.hidden).map(|t| (t.file, t.name)).collect()
+    }
     fn inspect_extension_file(&mut self, path: &Path) -> Result<Vec<InstalledExtension>, String> {
         extension_store::inspect_extension_file(path)
     }

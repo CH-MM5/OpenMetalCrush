@@ -92,6 +92,30 @@ pub fn extension_code(m: &Mount, folder: &str) -> Option<String> {
     read_text(m, file_in(m, folder, "MAIN.JS"))
 }
 
+/// The mounts and the extensions in them; an archive's place among the mounts is its key here.
+fn records_of(pods: &PodSet) -> (Vec<&Mount>, Vec<InstalledExtension>) {
+    let mounts: Vec<&Mount> = pods.all_mounts().collect();
+    let records = installed_extensions(mounts.iter().enumerate().map(|(i, m)| (*m, ExtensionPod { key: i.to_string(), name: m.name.clone(), removable: false })));
+    (mounts, records)
+}
+
+/// The archive and record of the copy of `id` that is used.
+fn used<'a>(mounts: &[&'a Mount], records: &'a [InstalledExtension], id: &str) -> Option<(&'a Mount, &'a InstalledExtension)> {
+    let record = records.iter().find(|r| r.id.as_deref() == Some(id) && r.problem.is_none() && r.hidden_by.is_none())?;
+    Some((mounts.get(record.pod.key.parse::<usize>().ok()?)?, record))
+}
+
+/// A sound of the extension `id` by the name it has in the manifest, or None (`extensionSound`): what the race's audio is
+/// asked for as `EXT:<id>:<sound>` (omc-sim `sound_name`).
+pub fn extension_sound(pods: &PodSet, name: &str) -> Option<Vec<u8>> {
+    let (id, sound) = name.strip_prefix("EXT:")?.split_once(':')?;
+    let (mounts, records) = records_of(pods);
+    let (mount, record) = used(&mounts, &records, id)?;
+    let (_, file) = record.manifest.as_ref()?.sounds.iter().find(|(name, _)| name == sound)?;
+    let entry = file_in(mount, &record.folder, &file.to_uppercase()).filter(|e| e.length <= MOST_BYTES)?;
+    mount.source.read(entry).ok()
+}
+
 /// An extension alone in a POD1 (`exportExtension`), its EXT.JSON's text passed through `manifest_text`.
 pub fn export_extension(m: &Mount, folder: &str, manifest: &ImportedManifest, manifest_text: impl Fn(&str) -> Option<String>) -> Result<Vec<u8>, String> {
     let mut files: Vec<(String, Vec<u8>, bool)> = Vec::new();
@@ -112,13 +136,10 @@ pub fn export_extension(m: &Mount, folder: &str, manifest: &ImportedManifest, ma
 
 /// The imported mutators a race runs, with their code (`raceMutators`).
 pub fn race_mutators(pods: &PodSet, settings: &Settings, version: &str, physics: &str) -> Vec<RaceMutator> {
-    let mounts: Vec<&Mount> = pods.all_mounts().collect();
-    // The archive's place among the mounts is its key here.
-    let records = installed_extensions(mounts.iter().enumerate().map(|(i, m)| (*m, ExtensionPod { key: i.to_string(), name: m.name.clone(), removable: false })));
+    let (mounts, records) = records_of(pods);
     let mut chosen = mutators_for(&records, settings, version, physics);
     for c in &mut chosen {
-        let record = records.iter().find(|r| r.id.as_deref() == Some(&c.id) && r.problem.is_none() && r.hidden_by.is_none());
-        c.source = record.and_then(|r| extension_code(mounts.get(r.pod.key.parse::<usize>().ok()?)?, &r.folder));
+        c.source = used(&mounts, &records, &c.id).and_then(|(m, r)| extension_code(m, &r.folder));
     }
     chosen
 }

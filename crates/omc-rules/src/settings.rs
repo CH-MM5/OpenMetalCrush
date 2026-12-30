@@ -514,6 +514,8 @@ pub struct Settings {
     pub game_mode: String,
     /// The shipped extensions' settings, by extension id (`extension_settings`).
     pub extensions: Map<String, Value>,
+    /// Imported extensions' settings a truck has of its own: by extension id, .TRK file and key.
+    pub extension_trucks: Map<String, Value>,
     /// The extensions switched off in the Extension Manager, built in or imported, by id.
     pub disabled_extensions: Vec<String>,
     pub team_picks: Map<String, Value>,
@@ -838,6 +840,7 @@ impl Default for Settings {
             opponent_trucks: Vec::new(),
             game_mode: "default".into(),
             extensions: extension_setting_defaults(),
+            extension_trucks: Map::new(),
             disabled_extensions: Vec::new(),
             team_picks: Map::new(),
             wording: String::new(),
@@ -1258,6 +1261,9 @@ pub fn migrate_map(stored: &mut Map<String, Value>) {
         }
     }
     stored.insert("extensions".into(), Value::Object(extensions));
+    if !stored.get("extensionTrucks").is_some_and(Value::is_object) {
+        stored.remove("extensionTrucks");
+    }
     let mut off: Vec<Value> = Vec::new();
     for id in stored.get("disabledExtensions").and_then(Value::as_array).into_iter().flatten() {
         if id.is_string() && !off.contains(id) {

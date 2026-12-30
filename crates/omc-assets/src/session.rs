@@ -130,6 +130,9 @@ fn wall(w: &Wall) -> Value {
     }
     if let Some(t) = &w.tree {
         m.insert("tree".into(), t.clone().into());
+        if let Some(f) = w.foot {
+            m.insert("foot".into(), json!(f));
+        }
     }
     if w.cp4_tree {
         m.insert("cp4Tree".into(), true.into());

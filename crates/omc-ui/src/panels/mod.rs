@@ -114,6 +114,10 @@ pub trait PanelHost {
     fn extensions(&mut self, _mounts: &Mounts) -> Vec<InstalledExtension> {
         Vec::new()
     }
+    /// The trucks of `mounts` a menu shows, .TRK file and name: whose own settings an extension may keep.
+    fn trucks(&mut self, _mounts: &Mounts) -> Vec<(String, String)> {
+        Vec::new()
+    }
     /// The extensions of an archive on disk, before it is added.
     fn inspect_extension_file(&mut self, _path: &Path) -> Result<Vec<InstalledExtension>, String> {
         Ok(Vec::new())

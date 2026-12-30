@@ -1552,7 +1552,7 @@ pub fn adapt_with_pbr(r: &RenderData, look: Look, sky_shown: bool, reflections: 
         let Some(m) = forest_model(&mut p, &mut forest, o.model, false) else { continue };
         let card = o.far.and_then(|(c, matrix)| forest_model(&mut p, &mut forest, c, true).map(|c| (c, matrix)));
         triangles += forest.models[m].mesh.triangle_count() as u64;
-        forest.add(m, o.matrix, card);
+        forest.add(m, o.matrix, card, o.tree);
     }
     if !forest.chunks.is_empty() {
         scene.forest = Some(forest);
@@ -2868,7 +2868,7 @@ mod collision_overlay_tests {
             objects: vec![PlacedObject {
                 model: 0, kind: ObjectKind::Box(8), sit_index: Some(9),
                 matrix: [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 10.0, 20.0, -30.0, 1.0],
-                billboard: false, forest: false, moving: false, crush: None, frame_seconds: None, far: None, tilt: None,
+                billboard: false, forest: false, tree: None, moving: false, crush: None, frame_seconds: None, far: None, tilt: None,
             }],
             ..Default::default()
         };

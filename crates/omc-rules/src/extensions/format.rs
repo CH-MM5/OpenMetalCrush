@@ -46,6 +46,8 @@ pub struct Setting {
     pub key: String,
     pub label: String,
     pub suffix: Option<String>,
+    /// Each truck may have a value of its own.
+    pub per_truck: bool,
     pub kind: SettingKind,
 }
 
@@ -56,7 +58,7 @@ impl From<&ExtSetting> for Setting {
             ExtKind::Boolean { default, enabled_by } => SettingKind::Boolean { default, enabled_by: enabled_by.map(Into::into) },
             ExtKind::Select { options, default } => SettingKind::Select { options: options.iter().map(|(v, l)| (v.to_string(), l.to_string())).collect(), default: default.into() },
         };
-        Setting { key: s.key.into(), label: s.label.into(), suffix: s.suffix.map(Into::into), kind }
+        Setting { key: s.key.into(), label: s.label.into(), suffix: s.suffix.map(Into::into), per_truck: false, kind }
     }
 }
 
@@ -81,6 +83,12 @@ impl Setting {
     }
 }
 
+/// The trucks a track's own grid holds, and the most `maxTrucks` may ask for.
+pub const GRID_TRUCKS: usize = 8;
+pub const MOST_TRUCKS: usize = 32;
+/// The most sounds an extension may have.
+pub const MOST_SOUNDS: usize = 8;
+
 /// The versions of one game an extension works in, both ends included.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Versions {
@@ -104,8 +112,12 @@ pub struct ImportedManifest {
     pub physics: Option<Vec<String>>,
     pub affects: Affects,
     pub conflicts: Vec<String>,
+    /// The most trucks a race may have with it; `GRID_TRUCKS` unless its author gives more.
+    pub max_trucks: usize,
     /// The physics numbers it changes (`RULE_RANGES`).
     pub rules: Vec<(&'static str, f64)>,
+    /// Its sounds: the name its code asks for and the WAV file of its folder.
+    pub sounds: Vec<(String, String)>,
     pub settings: Vec<Setting>,
 }
 
@@ -212,7 +224,11 @@ fn read_setting(raw: &Value, i: usize) -> Result<Setting, Notice> {
         }
         _ => return Err(wrong(at("type"))),
     };
-    Ok(Setting { key: key.to_string(), label, suffix, kind })
+    let per_truck = match raw.get("perTruck") {
+        None => false,
+        Some(v) => v.as_bool().ok_or_else(|| wrong(at("perTruck")))?,
+    };
+    Ok(Setting { key: key.to_string(), label, suffix, per_truck, kind })
 }
 
 fn read_settings(raw: Option<&Value>) -> Result<Vec<Setting>, Notice> {
@@ -239,6 +255,25 @@ fn read_settings(raw: Option<&Value>) -> Result<Vec<Setting>, Notice> {
         }
     }
     Ok(settings)
+}
+
+fn is_sound(v: &str) -> bool {
+    v.len() <= 16 && v.starts_with(|c: char| c.is_ascii_lowercase()) && v.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+}
+
+fn is_sound_file(v: &str) -> bool {
+    let stem = v.len().checked_sub(4).filter(|&n| v.is_char_boundary(n) && v[n..].eq_ignore_ascii_case(".wav")).map_or("", |n| &v[..n]);
+    (1..=8).contains(&stem.len()) && stem.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+}
+
+fn read_sounds(raw: Option<&Value>) -> Result<Vec<(String, String)>, Notice> {
+    let Some(raw) = raw else { return Ok(Vec::new()) };
+    let raw = raw.as_object().filter(|o| o.len() <= MOST_SOUNDS).ok_or_else(|| wrong("sounds"))?;
+    let sound = |(name, file): (&String, &Value)| match file.as_str() {
+        Some(file) if is_sound(name) && is_sound_file(file) => Ok((name.clone(), file.to_string())),
+        _ => Err(wrong(format!("sounds.{name}"))),
+    };
+    raw.iter().map(sound).collect()
 }
 
 fn read_games(raw: Option<&Value>) -> Result<Option<Vec<(String, Versions)>>, Notice> {
@@ -290,6 +325,7 @@ fn read_object(raw: &Map<String, Value>) -> Result<(Option<ImportedManifest>, Op
         id: id.to_string(),
         name: text(raw.get("name"), "name", 40)?,
         version: raw.get("version").and_then(Value::as_str).filter(|v| version_numbers(v).is_some()).unwrap_or_default().to_string(),
+        max_trucks: GRID_TRUCKS,
         ..Default::default()
     };
     if RESERVED_IDS.contains(&id) {
@@ -320,10 +356,15 @@ fn read_object(raw: &Map<String, Value>) -> Result<(Option<ImportedManifest>, Op
     if let Some(c) = raw.get("conflicts") {
         m.conflicts = strings_of(c, "conflicts", is_id)?;
     }
+    if let Some(v) = raw.get("maxTrucks") {
+        let v = v.as_f64().filter(|v| v.fract() == 0.0).ok_or_else(|| wrong("maxTrucks"))?;
+        m.max_trucks = v.clamp(GRID_TRUCKS as f64, MOST_TRUCKS as f64) as usize;
+    }
     m.author = text(raw.get("author"), "author", 60)?;
     m.description = text(raw.get("description"), "description", 400)?;
     m.games = read_games(raw.get("games"))?;
     m.rules = read_rules(raw.get("rules"))?;
+    m.sounds = read_sounds(raw.get("sounds"))?;
     m.settings = read_settings(raw.get("settings"))?;
     Ok((Some(m), None))
 }
@@ -383,6 +424,18 @@ pub fn chosen_settings(settings: &[Setting], stored: Option<&Value>) -> Map<Stri
         }
     };
     settings.iter().map(|s| (s.key.clone(), choose(s))).collect()
+}
+
+/// The general choices `stored` with a truck's own over them: only what the manifest lets a truck have of its own
+/// (`withTruck`).
+pub fn with_truck(settings: &[Setting], stored: Option<&Value>, own: Option<&Value>) -> Value {
+    let mut all = stored.and_then(Value::as_object).cloned().unwrap_or_default();
+    for s in settings.iter().filter(|s| s.per_truck) {
+        if let Some(v) = own.and_then(|o| o.get(&s.key)) {
+            all.insert(s.key.clone(), v.clone());
+        }
+    }
+    Value::Object(all)
 }
 
 /// Whether every switch above `setting` (`enabledBy`, through the whole chain) is on (`settingAvailable`).
@@ -468,6 +521,10 @@ mod tests {
         assert_eq!(problem_of(|m| m["settings"][0]["enabledBy"] = json!("most")), "Its EXT.JSON is not right: on.enabledBy.");
         assert_eq!(problem_of(|m| m["settings"][3]["step"] = json!(0)), "Its EXT.JSON is not right: settings[3].step.");
         assert_eq!(problem_of(|m| m["games"] = json!({ "openmtm2": { "min": "1" } })), "Its EXT.JSON is not right: games.openmtm2.min.");
+        assert_eq!(problem_of(|m| m["settings"][0]["perTruck"] = json!(1)), "Its EXT.JSON is not right: settings[0].perTruck.");
+        for (name, file) in [("Low", "LOW.WAV"), ("low", "..\\LOW.WAV"), ("low", "LOW.OGG"), ("low", ".WAV")] {
+            assert_eq!(problem_of(|m| m["sounds"] = json!({ name: file })), format!("Its EXT.JSON is not right: sounds.{name}."));
+        }
         assert_eq!(read_manifest("{").1.unwrap().english(), "Its EXT.JSON cannot be read.");
     }
 

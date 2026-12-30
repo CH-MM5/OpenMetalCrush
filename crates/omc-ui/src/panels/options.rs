@@ -19,7 +19,7 @@ use omc_rules::input::bindings::{code_label, conflict_for, edit_binding, is_fov_
 use omc_rules::input::wheel::{axis_number, WheelCapture, WheelPart};
 use omc_rules::input::pad_bindings::{edit_pad_binding, pad_conflict_for, is_bindable_pad_input, merge_pad_bindings, pad_actions, pad_button_label, supports_stick_directions};
 use omc_rules::options_lists::*;
-use omc_rules::race_setup::{cpu_names, ordinal, CPU_NAMES, CPU_NAME_MAX, START_PLACES};
+use omc_rules::race_setup::{cpu_names, ordinal, CPU_NAMES, CPU_NAME_MAX, start_places};
 use omc_rules::settings::*;
 use omc_rules::sky::{CLOUD_QUALITY_NAMES, CLOUD_SIZE_RANGE};
 use omc_rules::strings::{loc_name, Strings};
@@ -1510,7 +1510,7 @@ impl OptionsPanel {
             // A new default replaces the list picked on the Races screen.
             s.opponent_trucks.clear();
         }
-        let places: Vec<(u32, String)> = START_PLACES.iter().map(|&n| (n, if n == 0 { t.s("Random") } else { t.s(&ordinal(n)) })).collect();
+        let places: Vec<(u32, String)> = start_places(8).into_iter().map(|n| (n, if n == 0 { t.s("Random") } else { t.s(&ordinal(n)) })).collect();
         choose(
             ui,
             "opt-start",
@@ -1888,7 +1888,7 @@ type Preset = (&'static str, fn(&mut Settings), &'static str);
 
 const JSON: &[FileFilter<'static>] = &[("Settings", &["json"])];
 
-const WHEELS_DAMAGE_HINT: &str = "Hard hits, bad landings and rolls wear the wheels and dent the body; a worn wheel or a violent crash knocks one off, a huge one a whole axle. The truck limps on until they come back on, or press X for the pit crew (two seconds standing still; it fixes the body too). The timing board's Wheels line shows what is left before a wheel comes off, and N shows every truck's. Needs Crash damage. Not in Combat (it has its own), a classic network game or under MTM1 physics. Online rooms race by the owner's setting. From the next race";
+const WHEELS_DAMAGE_HINT: &str = "Hard hits, bad landings and rolls wear the wheels and dent the body; a worn wheel or a violent crash knocks one off, a huge one a whole axle. The truck limps on until they come back on, or press X for the pit crew (standing still for that same time; it fixes the body too). The timing board's Wheels line shows what is left before a wheel comes off, and N shows every truck's. Needs Crash damage. Not in Combat (it has its own), a classic network game or under MTM1 physics. Online rooms race by the owner's setting. From the next race";
 
 /// Both device pages edit these same two camera behavior settings.
 fn look_back_options(ui: &mut Ui, t: &Tr, s: &mut Settings) {

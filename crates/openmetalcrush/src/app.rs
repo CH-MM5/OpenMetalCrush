@@ -1798,6 +1798,7 @@ impl App {
                     drive_mode: k.drive_mode,
                     auto_stage: k.auto_stage,
                     handbrake: k.handbrake,
+                    extra: k.extra,
                 }),
                 joystick: drive.joystick,
                 joystick_handbrake: drive.joystick_handbrake,
@@ -2246,7 +2247,7 @@ impl App {
         // on the ground as drawn with its snow, or in Snow on the ice over the water. The renderer draws it with Natural light.
         let contact: Vec<omc_render::ground::ContactPatch> = if self.enhanced {
             let down = self.ground_clock.down;
-            let ice = self.terrain.as_ref().and_then(|t| t.water_level_ft).filter(|_| self.weather == 5);
+            let ice = self.terrain.as_ref().and_then(|t| t.water_level_ft).filter(|_| omc_rules::weather::plain_weather(self.weather) == 5);
             let laid = |x: f64, z: f64| {
                 let h = match self.ground.as_deref() {
                     Some(g) => g.surface_at(x, z, down),
@@ -2441,6 +2442,7 @@ impl App {
             overlay: &self.overlay,
             zoom_readout: if self.paused { None } else { self.zoom_readout.visible(self.launched.elapsed().as_secs_f64()) },
             cockpit3d: looks.cockpit3d,
+            extensions: if fly_by || self.watching { &[] } else { &frame.hud },
             mirror: looks.hud_mirror,
         });
         if let (Some(preview), Some(player)) = (&frame.heli_preview, shown.first()) {
@@ -2661,7 +2663,7 @@ impl App {
             }
             run.renderer.upload_particles(&fx.pool);
             // The ploughed snow's map is drawn about the eye (tire-effects.js `ruts.update`'s `eye: listener`).
-            run.renderer.update_ruts(&mut fx.ring, self.weather == 5, camera.position, fx_dt);
+            run.renderer.update_ruts(&mut fx.ring, omc_rules::weather::plain_weather(self.weather) == 5, camera.position, fx_dt);
             run.renderer.mark_ice(&fx.ice_strikes, &fx.ice_drags);
         }
         if let Some(fx) = self.classic.as_mut().filter(|_| !fly_by) {
@@ -2721,6 +2723,7 @@ impl App {
             };
             let at: Vec<[f64; 3]> = shown.iter().map(|p| p.pos).collect();
             let presses: Vec<f64> = (0..shown.len()).map(|i| self.slot_models.get(i).and_then(|&m| self.seats.get(m)).map_or(0.0, crate::evo_scenery::presses)).collect();
+            evo.lean_trees(&mut run.renderer, &frame.tree_hits, if self.paused || self.frozen { 0.0 } else { dt });
             evo.frame(&mut run.renderer, &input.camera, if self.paused { 0.0 } else { dt }, terrain, &stand, &at, &presses);
         }
         // The recovery helicopters (race.js `helicopters.update`), each at the copy nearest the watched truck.

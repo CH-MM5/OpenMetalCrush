@@ -26,6 +26,7 @@ pub mod race_loader;
 pub mod race_rumble;
 pub mod soccer;
 pub mod tag;
+pub mod start_places;
 pub mod teams;
 pub mod time_attack;
 pub mod track_kinds;

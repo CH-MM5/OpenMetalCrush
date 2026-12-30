@@ -1189,12 +1189,13 @@ pub fn builtin_stock_rules() -> Vec<MaterialRule> {
 /// Live weather state packed for PBR shaders (`view.pbr`):
 /// `[wetness, night_factor, env_strength, relief_scale]`.
 pub fn weather_pbr_params(weather: i32, indoor: bool, relief_percent: u32) -> [f32; 4] {
-    let wetness = match weather {
+    let (sky, dark) = (crate::weather::plain_weather(weather), crate::weather::dark_of(weather));
+    let wetness = match sky {
         4 => 1.0, // Rain
         2 | 3 => 0.25, // Foggy / Dense Fog: damp air
         _ => 0.0,
     };
-    let night = match weather {
+    let night = match if dark > 0 { dark } else { sky } {
         6 => 0.48, // Dusk
         7 => 0.92, // Night
         8 => 1.0,  // Pitch Black
@@ -1204,7 +1205,7 @@ pub fn weather_pbr_params(weather: i32, indoor: bool, relief_percent: u32) -> [f
     let env_strength = if indoor {
         0.35
     } else {
-        match weather {
+        match if dark > 0 { dark } else { sky } {
             0 => 1.0,  // Clear
             1 => 0.85, // Cloudy
             2 => 0.55, // Foggy

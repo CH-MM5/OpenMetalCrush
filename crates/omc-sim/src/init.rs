@@ -148,9 +148,11 @@ pub struct WallInit {
     pub psi: f64,
     #[serde(default)]
     pub matrix: Option<[f64; 9]>,
-    /// A 4x4 Evolution tree (its id): leaned when touched, not solid.
+    /// A 4x4 Evolution tree's trunk (its id): solid, and leaned when touched, about its `foot`.
     #[serde(default)]
     pub tree: Option<TreeId>,
+    #[serde(default)]
+    pub foot: Option<[f64; 3]>,
     /// A Community Patch 4 tree trunk.
     #[serde(default)]
     pub cp4_tree: bool,
@@ -409,6 +411,9 @@ pub struct StartInit {
     pub pos: [f64; 3],
     #[serde(default)]
     pub heading: Option<f64>,
+    /// A place an extension added behind the grid: where on the course it stands.
+    #[serde(skip)]
+    pub trail: Option<omc_rules::extensions::start_places::TrailSpot>,
 }
 
 /// One truck of the grid.

@@ -44,6 +44,8 @@ pub struct ForestChunk {
     pub lod: ForestLod,
     pub centre: [f32; 2],
     pub matrices: Vec<[f32; 16]>,
+    /// Each instance's tree (the build's number), where it is one that leans when touched.
+    pub trees: Vec<Option<usize>>,
 }
 
 /// A track's forest as the renderer takes it.
@@ -63,17 +65,18 @@ impl ForestScene {
     }
 
     /// A tree, by chunk and model (`createForest`'s `add`): `model` (an index into `models`) and `matrix` the tree's,
-    /// `card` its far card's model and matrix.
-    pub fn add(&mut self, model: usize, matrix: [f32; 16], card: Option<(usize, [f32; 16])>) {
+    /// `card` its far card's model and matrix, `tree` its number where a touch leans it.
+    pub fn add(&mut self, model: usize, matrix: [f32; 16], card: Option<(usize, [f32; 16])>, tree: Option<usize>) {
         let key = [(matrix[12] / FOREST_CHUNK_FT).floor(), (-matrix[14] / FOREST_CHUNK_FT).floor()];
         let centre = [(key[0] + 0.5) * FOREST_CHUNK_FT, -(key[1] + 0.5) * FOREST_CHUNK_FT];
         let (chunks, index) = (&mut self.chunks, &mut self.index);
         let mut put = |model: usize, lod: ForestLod, matrix: [f32; 16]| {
             let k = *index.entry((model, lod, key.map(|v| v as i64))).or_insert_with(|| {
-                chunks.push(ForestChunk { model, lod, centre, matrices: Vec::new() });
+                chunks.push(ForestChunk { model, lod, centre, ..Default::default() });
                 chunks.len() - 1
             });
             chunks[k].matrices.push(matrix);
+            chunks[k].trees.push(tree);
         };
         match card {
             Some((c, m)) => {
@@ -111,6 +114,19 @@ pub struct ForestRun {
     pub centre: [f32; 2],
     pub first_instance: u32,
     pub count: u32,
+}
+
+/// Where each tree that leans is drawn as its model: its instance.
+pub fn tree_slots(scene: &ForestScene, runs: &[ForestRun]) -> std::collections::HashMap<usize, u32> {
+    let mut out = std::collections::HashMap::new();
+    for (c, run) in scene.chunks.iter().zip(runs).filter(|(c, _)| c.lod != ForestLod::Card) {
+        for (i, tree) in c.trees.iter().enumerate() {
+            if let Some(t) = tree {
+                out.insert(*t, run.first_instance + i as u32);
+            }
+        }
+    }
+    out
 }
 
 /// The chunks' instances (`push(matrix, facing, chunk)`, in order from instance `first`), and the runs they make.
@@ -156,6 +172,8 @@ pub struct Forest {
     /// Each model's draws.
     draws: Vec<Vec<ForestDraw>>,
     runs: Vec<ForestRun>,
+    /// `tree_slots`.
+    trees: std::collections::HashMap<usize, u32>,
     /// Each chunk's shift now (scene x, z), whether it is drawn, and whether it was near.
     now: Vec<([f32; 2], bool, bool)>,
     world_ft: f32,
@@ -249,6 +267,7 @@ impl Forest {
         }
         let n = runs.len();
         Ok(Forest {
+            trees: tree_slots(scene, &runs),
             pipelines,
             base,
             rare,
@@ -283,6 +302,11 @@ impl Forest {
             self.now[k] = (shift, visible, near);
         }
         moved
+    }
+
+    /// Where tree `n` is drawn as its model: its instance.
+    pub fn tree(&self, n: usize) -> Option<u32> {
+        self.trees.get(&n).copied()
     }
 
     /// Run `k`'s shift now (scene x, z), as `frame` left it (the rays' scene, rt.rs).
@@ -347,9 +371,9 @@ mod tests {
     #[test]
     fn trees_are_chunked_by_model_and_lod() {
         let mut s = ForestScene { models: vec![ForestModel::default(), ForestModel { card: true, ..Default::default() }], ..Default::default() };
-        s.add(0, at(10.0, -10.0), Some((1, at(10.0, -10.0))));
-        s.add(0, at(20.0, -30.0), Some((1, at(20.0, -30.0))));
-        s.add(0, at(1500.0, -10.0), None);
+        s.add(0, at(10.0, -10.0), Some((1, at(10.0, -10.0))), Some(4));
+        s.add(0, at(20.0, -30.0), Some((1, at(20.0, -30.0))), Some(5));
+        s.add(0, at(1500.0, -10.0), None, None);
         assert_eq!(s.chunks.len(), 3);
         assert_eq!((s.chunks[0].lod, s.chunks[0].matrices.len(), s.chunks[0].centre), (ForestLod::Model, 2, [512.0, -512.0]));
         assert_eq!(s.chunks[1].lod, ForestLod::Card);
@@ -357,6 +381,8 @@ mod tests {
         let mut got = Vec::new();
         let runs = chunk_runs(&s, 7, &mut |_, facing, chunk| got.push((facing, chunk)));
         assert_eq!((runs[1].first_instance, runs[1].count), (9, 2));
+        // A tree leans where it is drawn as its model, never as its card.
+        assert_eq!(tree_slots(&s, &runs), [(4, 7), (5, 8)].into());
         assert_eq!(got, vec![(false, 0), (false, 0), (true, 1), (true, 1), (false, 2)]);
     }
 

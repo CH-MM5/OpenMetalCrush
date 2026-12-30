@@ -861,7 +861,7 @@ impl ReplayView {
         self.flags.update(poses.iter().enumerate().filter_map(|(i, p)| Some((i, p.as_ref()?))).enumerate().map(|(at, (i, p))| (i, at, p)), &self.slot_models, s.trucks, &self.bodies, camera.position, None, film_dt);
         // The shade under the trucks with Natural light (replay.js `contactShade`), on the drawn ground or the ice.
         let weather = self.replay.weather as i32;
-        let ice = s.terrain.and_then(|t| t.water_level_ft).filter(|_| weather == 5);
+        let ice = s.terrain.and_then(|t| t.water_level_ft).filter(|_| omc_rules::weather::plain_weather(weather) == 5);
         let laid = |x: f64, z: f64| {
             let h = s.ground.map_or_else(|| s.terrain.map(|t| terrain_height_at(t, x, z)).unwrap_or(0.0), |g| g.surface_at(x, z, s.ground_down));
             omc_rules::water::stand_on_ft(h, weather, ice)
@@ -936,7 +936,7 @@ impl ReplayView {
                 let under = |h: [f64; 3]| {
                     let floor = world.floor(s.terrain, s.ground, h[0], h[2], h[1]);
                     match world.water_ft {
-                        Some(w) if weather == 5 && w > floor => w,
+                        Some(w) if omc_rules::weather::plain_weather(weather) == 5 && w > floor => w,
                         _ => floor,
                     }
                 };
@@ -989,7 +989,7 @@ impl ReplayView {
             }
             if let Some(fx) = self.effects.as_mut() {
                 s.renderer.upload_particles(&fx.pool);
-                s.renderer.update_film_ruts(&mut fx.ring, weather == 5, camera.position, fx_dt);
+                s.renderer.update_film_ruts(&mut fx.ring, omc_rules::weather::plain_weather(weather) == 5, camera.position, fx_dt);
                 s.renderer.mark_ice(&fx.ice_strikes, &fx.ice_drags);
             }
             if let Some(fx) = self.classic.as_mut() {

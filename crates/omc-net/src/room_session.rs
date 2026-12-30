@@ -124,6 +124,11 @@ pub struct RaceEntrant {
     pub local: bool,
 }
 
+/// A weather as a server and the classic game know it: the game's own numbers, a pair's weather without its time.
+pub(crate) fn sent_weather(weather: i32) -> i32 {
+    if weather >= omc_rules::weather::FIRST_PAIR { omc_rules::weather::plain_weather(weather) } else { weather }
+}
+
 /// `"start" { sit, track, laps, weather, mode, entrants, host }`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct StartEvent {
@@ -722,8 +727,29 @@ impl RoomSession {
     /// `setWeather(weather)`, -1 Random.
     pub fn set_weather(&mut self, weather: i32) -> Result<(), NotOwner> {
         self.require_host()?;
-        self.put_settings(json!({ "weather": weather }));
+        let mut fields = Map::new();
+        fields.insert("weather".into(), json!(sent_weather(weather)));
+        self.time_rule(weather, None, &mut fields);
+        self.put_settings(Value::Object(fields));
         Ok(())
+    }
+    /// The room's weather. A server knows the game's own numbers: a weather at a time of day (omc-rules `weather`) goes
+    /// as the weather, and its time among the owner's rules, which the server keeps as they are.
+    fn room_weather(&self, weather: i32) -> i32 {
+        use omc_rules::weather::{weather_code, SKY_COUNT};
+        let time = self.settings().rules.as_ref().and_then(|r| r.get("weatherTime")).and_then(Value::as_i64).unwrap_or(0);
+        if (1..SKY_COUNT).contains(&weather) && (1..=3).contains(&time) { weather_code(weather, time as i32) } else { weather }
+    }
+    /// The rules with this weather's time in them, or nothing where nothing changes.
+    fn time_rule(&self, weather: i32, rules: Option<Value>, fields: &mut Map<String, Value>) {
+        use omc_rules::weather::{time_of, FIRST_PAIR};
+        let time = if weather >= FIRST_PAIR && !self.snapshot.classic { time_of(weather) } else { 0 };
+        let given = rules.is_some();
+        let mut held = rules.or_else(|| self.settings().rules.clone()).and_then(|r| r.as_object().cloned()).unwrap_or_default();
+        if given || held.get("weatherTime").and_then(Value::as_i64).unwrap_or(0) != i64::from(time) {
+            held.insert("weatherTime".into(), json!(time));
+            fields.insert("rules".into(), Value::Object(held));
+        }
     }
     /// `setComputers(n)`.
     pub fn set_computers(&mut self, computers: i32) -> Result<(), NotOwner> {
@@ -754,13 +780,11 @@ impl RoomSession {
         self.require_host()?;
         let mut fields = Map::new();
         fields.insert("weekend".into(), weekend);
-        if let Some(r) = rules {
-            fields.insert("rules".into(), r);
-        }
+        self.time_rule(weather, rules, &mut fields);
         let id = self.server.request("settings", Value::Object(fields));
         self.noticed.insert(id);
         let list: Vec<Value> = computers.iter().map(|c| json!({ "name": c.name, "truck": c.truck, "owner": c.owner })).collect();
-        self.starting = Some((id, json!({ "weather": weather, "racers": racers, "computers": list })));
+        self.starting = Some((id, json!({ "weather": sent_weather(weather), "racers": racers, "computers": list })));
         Ok(())
     }
     /// What the round's vehicles made of it (`roundEvent`). Once all are in (or gone), a racer tells the server the race
@@ -808,16 +832,14 @@ impl RoomSession {
     /// rule and game rules, are put into the room's settings first so every player races by them.
     pub fn start(&mut self, resolve_weather: impl FnOnce() -> i32, computers: &[Computer], wheels: Option<WheelsRule>, rules: Option<Value>) -> Result<(), NotOwner> {
         self.require_host()?;
-        let w = self.settings().weather;
+        let w = self.room_weather(self.settings().weather);
         let weather = if w < 0 { resolve_weather() } else { w };
         let mut fields = Map::new();
         if let Some(wh) = wheels {
             fields.insert("wheels".into(), json!(wh.on));
             fields.insert("wheelsRepairS".into(), json!(wh.repair_s.unwrap_or(8.0).trunc().clamp(0.0, 600.0) as i64));
         }
-        if let Some(r) = rules {
-            fields.insert("rules".into(), r);
-        }
+        self.time_rule(weather, rules, &mut fields);
         if !fields.is_empty() {
             self.put_settings(Value::Object(fields));
         }
@@ -830,7 +852,7 @@ impl RoomSession {
                 None => json!({ "name": c.name, "truck": c.truck }),
             })
             .collect();
-        self.request_noticed("start", json!({ "weather": weather, "computers": list }));
+        self.request_noticed("start", json!({ "weather": sent_weather(weather), "computers": list }));
         Ok(())
     }
 
@@ -867,7 +889,7 @@ impl RoomSession {
             .collect();
         self.race = Some(Link { entrants: entrants.clone(), syncing: false, start_at: None, release_at: None, results_until: None, seq: 0 });
         let host = self.is_host();
-        self.out.push(SessionEvent::Start(StartEvent { sit: r.sit, track: r.track, laps: r.laps, weather: r.weather, mode: r.mode, entrants, host, weekend }));
+        self.out.push(SessionEvent::Start(StartEvent { sit: r.sit, track: r.track, laps: r.laps, weather: self.room_weather(r.weather), mode: r.mode, entrants, host, weekend }));
         self.changed();
     }
 
@@ -997,7 +1019,7 @@ impl RoomSession {
             game: LobbyGame {
                 track: t.map(|t| TrackRef { sit: t.sit.clone(), name: shown(t) }),
                 laps: s.laps,
-                weather: s.weather,
+                weather: self.room_weather(s.weather),
                 team_play: false,
                 crc: t.map(|t| t.crc),
                 computers: s.computers,

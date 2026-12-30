@@ -121,7 +121,7 @@ pub fn truck_env_map(vfs: &PodSet, weather: i32) -> Option<Image> {
     if raw.len() != ENV * ENV {
         return None;
     }
-    let sky = match weather {
+    let sky = match if omc_rules::weather::plain_weather(weather) == 4 { 4 } else { omc_rules::weather::dark_of(weather) } {
         4 => Some("CCLOUDS"),
         6 => Some("DUSKSKY"),
         7 => Some("NITESKY"),

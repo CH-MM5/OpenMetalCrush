@@ -909,8 +909,8 @@ impl Loader {
         // Room for every truck's slots twice over (the loose wheels, the ghost, the helicopters), and its lens groups'
         // glows.
         let glows = trucks.iter().map(|t| t.glows.len()).max().unwrap_or(0);
-        // One more for MTM2's blimp.
-        let truck_capacity = trucks.len().max(8) * (TRUCK_SLOTS * 2 + glows) + 1;
+        // One more for MTM2's blimp. As many trucks as an extension may ask for: two may share a model.
+        let truck_capacity = trucks.len().max(omc_rules::extensions::format::MOST_TRUCKS) * (TRUCK_SLOTS * 2 + glows) + 1;
         let truck_instances = d.create_buffer(&wgpu::BufferDescriptor {
             label: Some("truck instances"),
             size: (truck_capacity * std::mem::size_of::<Instance>()) as u64,

@@ -181,6 +181,8 @@ pub struct PlacedObject {
     pub billboard: bool,
     /// Never moves and nothing meets it: drawn by chunks around the camera, once (`forest` in the JS).
     pub forest: bool,
+    /// A 4x4 Evolution tree's number: the simulation names it `t<n>` when a truck touches it.
+    pub tree: Option<usize>,
     /// Moved by the simulation (a mover, a path's object): drawn by itself.
     pub moving: bool,
     /// A top-crush car's body or cab: the cab is shown by how far it is crushed.

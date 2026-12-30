@@ -1090,6 +1090,8 @@ impl LegacySession {
     /// `setWeather(weather)`: -1 for Random.
     pub fn set_weather(&mut self, weather: i32) -> Result<(), String> {
         self.require_host()?;
+        // The game has a number for each weather and each time of day, not for both at once: the weather goes.
+        let weather = crate::room_session::sent_weather(weather);
         self.game.weather = weather;
         self.send(None, Packet::Weather { weather });
         self.changed();

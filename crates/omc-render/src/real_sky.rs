@@ -590,7 +590,7 @@ impl RealSky {
             let c = look.clouds.shaped(cloud_shape(self.cloud_options, f.weather, self.cloud_roll));
             let v3 = |a: [f64; 3], w: f32| [a[0] as f32, a[1] as f32, a[2] as f32, w];
             let exposure = look.air.exposure;
-            let lit = sun_or_moon(look).map(|v| v * exposure);
+            let lit = sun_or_moon(&look).map(|v| v * exposure);
             let u = &mut self.uniform;
             u.sun_light = v3(lit, exposure as f32);
             u.layer = [c.base_ft as f32, c.top_ft as f32, c.coverage as f32, c.sheet as f32];

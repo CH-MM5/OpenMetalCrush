@@ -278,6 +278,9 @@ pub struct MenuContext<'a> {
     pub fullscreen: bool,
     /// What the mounted archives let the game offer.
     pub features: omc_rules::mounts::GameFeatures,
+    /// The most trucks a race may have, by the settings, the player's truck and the track (none: any run from a grid):
+    /// eight, or more with an imported mutator that makes room (app/extensions.js `fieldSize`).
+    pub field_size: &'a dyn Fn(&omc_rules::settings::Settings, Option<&str>, Option<&omc_rules::catalog::CatalogTrack>) -> usize,
     /// The truck preview a screen wants drawn this frame.
     pub preview: Option<PreviewRequest>,
     /// A second one beside it (the Winner's Circle's second place, a "still").

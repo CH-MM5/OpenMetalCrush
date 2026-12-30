@@ -366,7 +366,7 @@ pub fn track_race(vfs: &PodSet, mut t: TrackRace, mut times: LoadTimes) -> Resul
     // MTM2's truck reflections in the race's weather (Options, Advanced; render/truck-reflection.js).
     adapted.scene.truck_env = crate::track_scene::truck_env(vfs, weather);
     // 4x4 Evolution's grass by the Evo grass slider and AI life's birds by Options' "Evo AI life".
-    let evo = crate::evo_scenery::prepare((&mut build.render.evo_grass, &mut build.render.evo_life, build.render.water_level_ft), &mut adapted.scene, t.grass_level, t.evo_life, look == Look::Enhanced);
+    let evo = crate::evo_scenery::prepare((&mut build.render.evo_grass, &mut build.render.evo_life, build.render.water_level_ft, &build.render.objects), &mut adapted.scene, t.grass_level, t.evo_life, look == Look::Enhanced);
     // With Smooth terrain the ground drawn is not quite the ground driven on (race.js `relief`): made once, here.
     let ground = crate::race_ground::RaceGround::from_build(&build.render, &build.sim).map(std::sync::Arc::new);
     let truck_scale = omc_rules::extensions::extension_truck_scale(t.game_mode.as_ref().map(|(m, _)| *m));

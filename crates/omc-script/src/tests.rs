@@ -14,7 +14,7 @@ fn a_hook_reads_the_block_and_its_settings_and_changes_its_results() {
          };",
     );
     assert!(s.has(Stage::BeforeDrive) && s.has(Stage::AfterDrive));
-    s.set_settings(r#"{"on":true}"#).unwrap();
+    s.set_settings(r#"{"game":{"on":true}}"#).unwrap();
     s.block()[slot::WHEEL] = 2.0;
     s.block()[slot::HANDBRAKE] = 1.0;
     s.block()[slot::GEAR_RATIO] = -3.0;
@@ -101,4 +101,168 @@ fn a_script_runs_on_another_thread_than_the_one_that_made_it() {
     .unwrap();
     assert_eq!(s.block()[slot::BRAKE], 200.0);
     s.call(Stage::BeforeDrive).unwrap();
+}
+
+#[test]
+fn a_driveline_is_given_the_truck_and_its_wheels_and_keeps_its_own_data() {
+    let mut s = script(
+        "export default { driveline(truck, game) {
+           truck.data.n = (truck.data.n ?? 0) + 1;
+           truck.gear += 1; truck.rpm = truck.data.n; truck.pitchMoment = truck.mass * game.dt; truck.driving = truck.action;
+           for (const w of truck.wheels) { w.force = w.grip * w.steerCos; w.sideForce = w.x; w.spin += 1; }
+         } }",
+    );
+    assert!(s.has(Stage::Driveline) && !s.has(Stage::BeforeDrive) && !s.has(Stage::SetupTruck));
+    let wheel = |i: usize, place: usize| slot::WHEELS + i * slot::WHEEL_SIZE + place;
+    let mut run = |truck: f64| {
+        let b = s.block();
+        (b[slot::TRUCK], b[slot::ACTION], b[slot::DT], b[slot::MASS_SLUG], b[slot::GEAR]) = (truck, 1.0, 0.5, 300.0, 4.0);
+        for i in 0..4 {
+            (b[wheel(i, slot::WHEEL_GRIP)], b[wheel(i, slot::WHEEL_STEER_COS)], b[wheel(i, slot::WHEEL_HUB_X)], b[wheel(i, slot::WHEEL_SPIN)]) = (100.0 * i as f64, 0.5, -4.0, i as f64);
+        }
+        s.call(Stage::Driveline).unwrap();
+        *s.block()
+    };
+    let b = run(0.0);
+    assert_eq!((b[slot::GEAR], b[slot::ENGINE_RPM], b[slot::PITCH_MOMENT], b[slot::DRIVING]), (5.0, 1.0, 150.0, 1.0));
+    assert_eq!((b[wheel(3, slot::WHEEL_FORCE)], b[wheel(3, slot::WHEEL_SIDE_FORCE)], b[wheel(3, slot::WHEEL_SPIN)]), (150.0, -4.0, 4.0));
+    assert_eq!((run(1.0)[slot::ENGINE_RPM], run(0.0)[slot::ENGINE_RPM]), (1.0, 2.0));
+    let mut bad = script("export default { driveline(truck) { truck.wheels[3].sideForce = NaN; } }");
+    assert_eq!(bad.call(Stage::Driveline).unwrap_err(), "it gave a number that cannot be used");
+}
+
+#[test]
+fn a_truck_is_set_up_and_a_start_place_put_down() {
+    let mut s = script(
+        "export default {
+           setupTruck(truck) { truck.weight = 12000; truck.damperScale = 0.8; },
+           startPlace(place) { const p = place.grid[place.index - place.grid.length]; place.x = p.x; place.z = place.trail.at(-1).z; },
+         }",
+    );
+    (s.block()[slot::WEIGHT_LB], s.block()[slot::GEARS]) = (9000.0, 3.0);
+    s.call(Stage::SetupTruck).unwrap();
+    assert_eq!(s.block()[slot::WEIGHT_LB..=slot::GEARS], [12000.0, 1.0, 0.8, 3.0]);
+    let b = s.block();
+    (b[slot::PLACE], b[slot::PLACE_HEADING], b[slot::GRID_COUNT], b[slot::TRAIL_COUNT]) = (3.0, 0.25, 2.0, slot::TRAIL_MOST as f64);
+    (b[slot::GRID + 3], b[slot::TRAIL + slot::TRAIL_MOST * 3 - 2]) = (70.0, 80.0);
+    s.call(Stage::StartPlace).unwrap();
+    assert_eq!(s.block()[slot::PLACE_X..=slot::PLACE_HEADING], [70.0, 80.0, 0.25]);
+}
+
+#[test]
+fn a_truck_has_settings_of_its_own_or_the_general_ones() {
+    let mut s = script("export default { setupTruck(truck, game) { truck.weight = truck.settings.lb; truck.gears = game.settings.lb; truck.springScale = truck.vehicle === 'evo' ? 2 : 1; } }");
+    s.set_settings(r#"{"game":{"lb":9000},"trucks":[null,{"lb":7000}]}"#).unwrap();
+    for (truck, lb) in [(0.0, 9000.0), (1.0, 7000.0), (2.0, 9000.0)] {
+        (s.block()[slot::TRUCK], s.block()[slot::VEHICLE]) = (truck, 1.0);
+        s.call(Stage::SetupTruck).unwrap();
+        assert_eq!(s.block()[slot::WEIGHT_LB..=slot::GEARS], [lb, 2.0, 1.0, 9000.0]);
+    }
+}
+
+#[test]
+fn effects_set_the_sounds_and_the_puffs_of_a_frame() {
+    let mut s = script(
+        "export default {
+           driveline(truck) { truck.data.gear = truck.gear; if (truck.puff || truck.sound) throw new Error('not here'); },
+           effects(truck, game) {
+             truck.engineVolume = 0.5;
+             truck.sound('low', truck.throttle, 1.5);
+             if (truck.data.gear !== truck.gear) truck.play('shift');
+             if (truck.hit > 100) for (let i = 0; i < 60; i++) truck.puff({ x: truck.hull.side, z: truck.hull.back, vz: -i, color: [9, 4, 0] });
+             if (truck.carried) truck.sound('none');
+           },
+         }",
+    );
+    assert!(s.has(Stage::Effects) && !s.has(Stage::Contact));
+    s.set_settings(r#"{"game":{},"sounds":["shift","low"]}"#).unwrap();
+    s.block()[slot::GEAR] = 4.0;
+    s.call(Stage::Driveline).unwrap();
+    let b = s.block();
+    (b[slot::GEAR], b[slot::THROTTLE], b[slot::HIT], b[slot::HULL_SIDE], b[slot::HULL_BACK]) = (5.0, 0.7, 200.0, 3.5, -9.0);
+    s.call(Stage::Effects).unwrap();
+    let b = s.block();
+    assert_eq!(b[slot::ENGINE_VOLUME..slot::SOUNDS + 8], [0.5, 48.0, 0.0, 0.0, 1.0, 1.0, 0.7, 1.5, 0.0, 0.0]);
+    let last = slot::PUFFS + 47 * slot::PUFF_SIZE;
+    assert_eq!(b[last..last + 15], [3.5, 0.0, -9.0, 0.0, 0.0, -47.0, 9.0, 4.0, 0.0, 1.0, 1.0, 1.0, 1.0, 0.0, 0.0]);
+    // Nothing of a frame is left for the next.
+    (b[slot::GEAR], b[slot::HIT]) = (4.0, 0.0);
+    s.call(Stage::Effects).unwrap();
+    assert_eq!((s.block()[slot::PUFF_COUNT], s.block()[slot::SOUNDS + 2]), (0.0, 0.0));
+    s.block()[slot::CARRIED] = 1.0;
+    assert_eq!(s.call(Stage::Effects).unwrap_err(), "the extension has no sound \"none\" (MAIN.JS, line 8)");
+    let mut bad = script("export default { effects(truck) { truck.puff({ size: 'big' }); } }");
+    assert_eq!(bad.call(Stage::Effects).unwrap_err(), "it gave a number that cannot be used");
+}
+
+#[test]
+fn a_contact_is_told_of_both_trucks_and_says_what_comes_of_it() {
+    let mut s = script(
+        "export default { contact(hit) {
+           const [a, b] = hit.trucks;
+           a.data.hits = (a.data.hits ?? 0) + 1;
+           a.weight = 12000; b.weight *= 2; hit.bounce = hit.kind === 'wheelOnHull' ? 0.25 : 0; hit.strength = a.data.hits / 4;
+           if (b.vehicle !== 'evo' || !b.action || b.index !== 3) throw new Error('not told');
+         } }",
+    );
+    let b = s.block();
+    (b[slot::KIND], b[slot::OTHER], b[slot::OTHER_VEHICLE], b[slot::OTHER_ACTION]) = (2.0, 3.0, 1.0, 1.0);
+    b[slot::BOUNCE..=slot::WEIGHT_B].copy_from_slice(&[0.0, 1.0, 1.0, 9000.0, 4000.0]);
+    s.call(Stage::Contact).unwrap();
+    assert_eq!(s.block()[slot::BOUNCE..=slot::WEIGHT_B], [0.25, 0.25, 1.0, 12000.0, 8000.0]);
+}
+
+#[test]
+fn a_truck_is_told_its_own_springs_and_its_evo_figures() {
+    let mut s = script(
+        "export default {
+           setupTruck(truck) { truck.springScale = [1200 / truck.springs[0], 2]; truck.damperScale = truck.evo ? 3 : truck.file === 'BIGFOOT.TRK' ? 4 : 5; },
+           driveline(truck) { truck.gear = truck.evo.gears.length; truck.transfer = truck.transfer === '4low' ? '2wd' : 'up'; },
+         }",
+    );
+    s.set_settings(r#"{"game":{},"files":["BIGFOOT.TRK","EVO1:A.TRK"]}"#).unwrap();
+    s.set_vehicle(0, r#"{"springs":[600,500],"dampers":[1,1]}"#).unwrap();
+    s.set_vehicle(1, r#"{"springs":[400,500],"dampers":[1,1],"evo":{"gears":[3,2,1,0.7]}}"#).unwrap();
+    for (truck, front, damper) in [(0.0, 2.0, 4.0), (1.0, 3.0, 3.0)] {
+        s.block()[slot::TRUCK] = truck;
+        s.call(Stage::SetupTruck).unwrap();
+        let b = s.block();
+        assert_eq!([slot::SPRING_SCALE, slot::SPRING_SCALE_REAR, slot::DAMPER_SCALE, slot::DAMPER_SCALE_REAR].map(|k| b[k]), [front, 2.0, damper, damper]);
+    }
+    s.block()[slot::TRANSFER] = 2.0;
+    s.call(Stage::Driveline).unwrap();
+    assert_eq!((s.block()[slot::GEAR], s.block()[slot::TRANSFER]), (7.0, 0.0));
+    assert!(s.call(Stage::Driveline).unwrap_err().starts_with("\"up\" is not one of 2wd, 4high, 4low"));
+}
+
+#[test]
+fn a_hud_is_drawn_with_shapes_measured_from_the_screens_edges() {
+    let mut s = script(
+        "export default { hud(screen, truck) {
+           const p = screen.panel({ side: 'right', level: 'middle', x: 10, y: 5, width: 100, height: 40 });
+           p.rect(0, 0, 100, 40, { color: [0, 0, 0], opacity: 0.5 });
+           p.line(0, 1, 2, 3, { width: 2 });
+           p.circle(50, 20, 6);
+           p.text(truck.rpm > 9000 ? truck.nothing.x : Math.round(truck.rpm), 90, 20, { align: 'right', size: 14 });
+           if (truck.gear === 2) for (let i = 0; i < 200; i++) p.text('0123456789', 0, 0);
+           if (truck.gear === 3) p.rect(0, 0, NaN, 1);
+         } }",
+    );
+    assert!(s.has(Stage::Hud) && !s.has(Stage::Effects));
+    (s.block()[slot::ENGINE_RPM], s.block()[slot::GEAR]) = (4200.4, 4.0);
+    s.call(Stage::Hud).unwrap();
+    let b = s.block();
+    assert_eq!((b[slot::SHAPE_COUNT], b[slot::LETTER_COUNT]), (4.0, 4.0));
+    let at = |n: usize| slot::SHAPES + n * slot::SHAPE_SIZE;
+    assert_eq!(b[at(0)..at(0) + 12], [0.0, 2.0, 1.0, -110.0, -15.0, 100.0, 40.0, 0.0, 0.0, 0.0, 0.0, 0.5]);
+    assert_eq!(b[at(1)..at(1) + 8], [1.0, 2.0, 1.0, -110.0, -14.0, -108.0, -12.0, 2.0]);
+    assert_eq!(b[at(2)..at(2) + 8], [2.0, 2.0, 1.0, -60.0, 5.0, 6.0, 0.0, 0.0]);
+    assert_eq!(b[at(3)..at(3) + 15], [3.0, 2.0, 1.0, -20.0, 5.0, 0.0, 0.0, 14.0, 1.0, 1.0, 1.0, 1.0, 2.0, 0.0, 4.0]);
+    assert_eq!(b[slot::LETTERS..slot::LETTERS + 4], [52.0, 50.0, 48.0, 48.0]);
+    // What is over the limits is left out.
+    s.block()[slot::GEAR] = 5.0;
+    s.call(Stage::Hud).unwrap();
+    assert_eq!((s.block()[slot::SHAPE_COUNT], s.block()[slot::LETTER_COUNT]), (54.0, 504.0));
+    s.block()[slot::GEAR] = 6.0;
+    assert_eq!(s.call(Stage::Hud).unwrap_err(), "it gave a number that cannot be used");
 }

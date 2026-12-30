@@ -19,6 +19,7 @@ use crate::mtm2::truck::state::{set_contact_vel, set_support_vel, Mtm2TruckState
 use crate::mtm2::truck::trick::{trick_damping, trick_pitch_moment};
 use crate::mtm2::truck::water_drag::fluid_areas;
 use crate::mtm2::truck::wheel_hook::{WheelDrive, WheelForce, WheelHook};
+use crate::mtm2::truck::driveline_hook::{DrivelineHook, DrivelineWheel, TruckDriveline};
 use crate::mtm2::world::ground::{ground_weather_grip, Mtm2Ground};
 use crate::mtm2::world::surface::{cut_factor, surface_mu, surface_sink_ft, surface_type};
 use std::f64::consts::PI;
@@ -46,6 +47,8 @@ pub struct StepContext<'a> {
     pub dry_on_objects: bool,
     /// Not the game's (a host choice, OpenMTM2's extensions): a say in each wheel's drive (truck/wheel_hook.rs).
     pub wheel_hook: Option<&'a dyn WheelHook>,
+    /// Not the game's either: the host's own driveline in place of the game's (truck/driveline_hook.rs).
+    pub driveline: Option<&'a dyn DrivelineHook>,
 }
 
 impl<'a> StepContext<'a> {
@@ -63,6 +66,7 @@ impl<'a> StepContext<'a> {
             v6_world: false,
             dry_on_objects: false,
             wheel_hook: None,
+            driveline: None,
         }
     }
 }
@@ -146,6 +150,101 @@ pub fn tire_frame(m: &[f64; 9], t: &mut TireState, steer: f64) -> TireFrame {
     TireFrame { v_fwd: vz * cd + vx * sd, v_lat: vx * cd - vz * sd, nb, cd, sd }
 }
 
+/// The ground's push on a tire, body axes (§14.6).
+fn support_force(t: &TireState, m: &[f64; 9], rules: Option<&crate::mtm2::Mtm2Rules>) -> [f64; 3] {
+    let n = t.normal;
+    // CP4 beta 0.54 hotfix 4 (meshFullSupport): on a surface model the whole load, so a loop's wall and roof hold the tire.
+    // Beta 0.56: on the marked side of a loop of boxes too.
+    let full_support = (rules.and_then(|r| r.triangles.as_ref()).is_some_and(|tr| tr.mesh_full_support)
+        && t.support_source == Some(3)
+        && t.support_surface)
+        || (t.support_source == Some(2) && t.support_loop);
+    let lw = to_world(m, 0.0, t.load * if full_support { 1.0 } else { n[1] }, 0.0);
+    let s1 = dot(&n, &lw);
+    to_body(m, n[0] * s1, n[1] * s1, n[2] * s1)
+}
+
+/// The host's driveline for one step (driveline_hook.rs): its wheel forces go to `ground_f`, its spins and rpm to `s`.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn run_driveline(
+    hook: &dyn DrivelineHook,
+    s: &mut Mtm2TruckState,
+    p: &Mtm2TruckParams,
+    ground: &dyn Mtm2Ground,
+    force: &[f64; 3],
+    mass: f64,
+    weight_lb: f64,
+    speed: f64,
+    dt: f64,
+    ground_f: &mut [[f64; 3]; 4],
+    transfer: i32,
+) -> TruckDriveline {
+    let (c, m, [roll, pitch, _]) = (s.controls, s.matrix, s.rates);
+    // What moves the truck this step apart from the tires' own forces.
+    let mut free = *force;
+    for t in &s.tires {
+        let push = support_force(t, &m, ground.rules());
+        for k in 0..3 {
+            free[k] += push[k];
+        }
+    }
+    let wheels = std::array::from_fn(|i| {
+        let t = &mut s.tires[i];
+        let steer = if i < 2 { c.steer } else { c.rear_steer };
+        let mut w = DrivelineWheel { on_ground: t.on_ground, steer_cos: steer.cos(), steer_sin: steer.sin(), hub_x: t.hub[0], hub_z: t.hub[2], spin: t.spin, ..Default::default() };
+        if !t.on_ground {
+            return w;
+        }
+        let ([x, y, z], v) = (t.hub, t.velocity);
+        t.velocity[0] = v[0] - roll * y + free[0] * dt / mass;
+        t.velocity[1] = v[1] + roll * x - pitch * z + free[1] * dt / mass;
+        t.velocity[2] = v[2] + pitch * y + free[2] * dt / mass;
+        let f = tire_frame(&m, t, steer);
+        t.velocity = v;
+        w.grip = max(0.0, t.grip);
+        w.road_speed = f.v_fwd;
+        w.side_speed = f.v_lat;
+        w
+    });
+    let mut truck = TruckDriveline {
+        dt,
+        speed,
+        forward_speed: s.bvel[2],
+        throttle: c.throttle,
+        brake_front: c.brake_front,
+        brake_rear: c.brake_rear,
+        auto_shift: p.auto_shift,
+        shift_request: c.shift_request,
+        auto_override: c.auto_override,
+        mass_slug: mass,
+        weight_lb,
+        yaw_inertia: p.inertia[2],
+        tire_radius_ft: p.tire_radius_ft,
+        wheels,
+        gear: c.gear,
+        rpm: s.rpm,
+        transfer,
+        pitch_moment: 0.0,
+        driving: false,
+    };
+    hook.drive(&mut truck);
+    s.controls.gear = truck.gear;
+    s.controls.shift_request = 0;
+    s.rpm = truck.rpm;
+    for (i, w) in truck.wheels.iter().enumerate() {
+        let t = &mut s.tires[i];
+        t.spin = w.spin;
+        t.angle = wrap_pi(t.angle + t.spin * dt);
+        if !t.on_ground {
+            continue;
+        }
+        ground_f[i] = [w.force * w.steer_sin + w.side_force * w.steer_cos, 0.0, w.force * w.steer_cos - w.side_force * w.steer_sin];
+        t.grip = max(0.0, w.grip * w.grip - w.force * w.force).sqrt();
+        t.lateral = if t.grip > 1e-8 { w.side_force / t.grip } else { 0.0 };
+    }
+    truck
+}
+
 /// Advance one truck by `dt` (§14.1 steps 2-8). The controls must already be set; collision forces and the
 /// post-step come after.
 pub fn step_truck(s: &mut Mtm2TruckState, p: &Mtm2TruckParams, ctx: &StepContext<'_>, dt: f64) -> ContactResult {
@@ -162,8 +261,10 @@ pub fn step_truck(s: &mut Mtm2TruckState, p: &Mtm2TruckParams, ctx: &StepContext
     for i in 0..4 {
         tire_geometry(s, p, i);
     }
-    let gctx = GearboxContext { rpm: s.rpm, auto_shift: p.auto_shift, forward_speed: s.bvel[2], drag_staging: false };
-    step_gearbox(&mut s.controls, &gctx);
+    if ctx.driveline.is_none() {
+        let gctx = GearboxContext { rpm: s.rpm, auto_shift: p.auto_shift, forward_speed: s.bvel[2], drag_staging: false };
+        step_gearbox(&mut s.controls, &gctx);
+    }
     let c = s.controls;
 
     let w_lb = truck_weight(p);
@@ -203,7 +304,8 @@ pub fn step_truck(s: &mut Mtm2TruckState, p: &Mtm2TruckParams, ctx: &StepContext
         let t = &mut s.tires[i];
         t.load = k * t.compression;
         if t.on_ground {
-            let n_load = t.load * (t.normal[0] * m[1] + t.normal[1] * m[4] + t.normal[2] * m[7]);
+            let carried = if ctx.driveline.is_some() { max(0.0, t.load - damper * t.extension_rate) } else { t.load };
+            let n_load = carried * (t.normal[0] * m[1] + t.normal[1] * m[4] + t.normal[2] * m[7]);
             let w = to_world(&m, t.hub[0], t.hub[1], t.hub[2]);
             // CP4 reads the surface at the tire's bottom, so a lake under a tire on a prop is not water (10.3).
             let y = if surface_at_point { pos[1] + w[1] - p.tire_radius_ft } else { pos[1] + w[1] + 100.0 };
@@ -239,7 +341,9 @@ pub fn step_truck(s: &mut Mtm2TruckState, p: &Mtm2TruckParams, ctx: &StepContext
     let mut ground_f = [[0.0f64; 3]; 4];
     let mut total_grip = s.tires.iter().fold(0.0, |a, t| a + t.grip);
 
-    for i in 0..4 {
+    let own = ctx.driveline.map(|h| run_driveline(h, s, p, ctx.ground, &force, mass, w_lb, speed, dt, &mut ground_f, 0));
+
+    for i in if own.is_some() { 0..0 } else { 0..4 } {
         let front = i < 2;
         let mut brake = if front { c.brake_front } else { c.brake_rear };
         let mut wd = WheelDrive {
@@ -377,17 +481,9 @@ pub fn step_truck(s: &mut Mtm2TruckState, p: &Mtm2TruckParams, ctx: &StepContext
     for i in 0..4 {
         let t = &mut s.tires[i];
         let [fx, _, fz] = ground_f[i];
-        let fb = [t.roll_g.cos() * fx, t.roll_g.sin() * fx + t.pitch_g.sin() * fz, t.pitch_g.cos() * fz];
-        let n = t.normal;
-        // CP4 beta 0.54 hotfix 4 (meshFullSupport): on a surface model the whole load, so a loop's wall and roof hold the tire.
-        // Beta 0.56: on the marked side of a loop of boxes too.
-        let full_support = (rules.and_then(|r| r.triangles.as_ref()).is_some_and(|tr| tr.mesh_full_support)
-            && t.support_source == Some(3)
-            && t.support_surface)
-            || (t.support_source == Some(2) && t.support_loop);
-        let lw = to_world(&m, 0.0, t.load * if full_support { 1.0 } else { n[1] }, 0.0);
-        let s1 = dot(&n, &lw);
-        let nb = to_body(&m, n[0] * s1, n[1] * s1, n[2] * s1);
+        let up = t.roll_g.sin() * fx + t.pitch_g.sin() * fz;
+        let fb = [t.roll_g.cos() * fx, if own.is_some() { -up } else { up }, t.pitch_g.cos() * fz];
+        let nb = support_force(t, &m, rules);
         t.force = [fb[0] + nb[0], fb[1] + nb[1], fb[2] + nb[2]];
         for k in 0..3 {
             tire_sum[k] += t.force[k];
@@ -406,7 +502,7 @@ pub fn step_truck(s: &mut Mtm2TruckState, p: &Mtm2TruckParams, ctx: &StepContext
     let [rot_damp, yaw_damp] = trick_damping(trick.as_ref(), aloft);
     let mut moment = [
         -0.2 * q_pitch * AREA[1] * l * qbar * rot_damp,
-        -0.4 * r_yaw * AREA[0] * l * qbar * yaw_damp,
+        -0.4 * r_yaw * AREA[0] * l * if own.is_some() { speed * speed * 0.0011885 } else { qbar } * yaw_damp,
         -0.2 * p_roll * AREA[0] * l * qbar * rot_damp,
     ];
 
@@ -443,6 +539,9 @@ pub fn step_truck(s: &mut Mtm2TruckState, p: &Mtm2TruckParams, ctx: &StepContext
         moment[1] += fx * (hz - cg[2]) - fz * (hx - cg[0]);
         moment[2] += fy * (hx - cg[0]) - fx * (travel - cg[1]);
     }
+    if let Some(own) = &own {
+        moment[0] += own.pitch_moment;
+    }
     moment[0] += s.impulse_moment / dt;
     s.impulse_moment = 0.0;
     // Optional: the pedals pitch the truck in the air, throttle nose up (a negative pitch moment), brakes nose down.
@@ -476,6 +575,9 @@ pub fn step_truck(s: &mut Mtm2TruckState, p: &Mtm2TruckParams, ctx: &StepContext
     if let (true, Some(need)) = (at_rest, rules.and_then(|r| r.rest_needs_contacts)) {
         let down = s.tires.iter().filter(|t| t.on_ground).count() as f64;
         at_rest = down + s.contact_count as f64 >= need;
+    }
+    if own.as_ref().is_some_and(|o| o.driving) {
+        at_rest = false;
     }
     if at_rest {
         s.bvel = [0.0; 3];

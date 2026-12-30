@@ -22,7 +22,7 @@ use crate::bitmap::stage::{frame, Bar, BarAction, FrameSpec};
 use crate::bitmap::ui::{colors, Align, ButtonStyle, FontKind, Ui};
 use omc_rules::chat::{ChatLine, CHAT_MAX_CLASSIC};
 use omc_rules::net_weekend::WEEKEND_FILLS;
-use omc_rules::weather::WEATHER_NAMES;
+use omc_rules::weather::weather_name_in;
 
 /// The screen's regions (`regions` on the art, `modernRegions` on the plain stage).
 struct Regions {
@@ -222,7 +222,7 @@ impl Multiplayer {
         let track = g.track.clone().unwrap_or_else(|| tr(if g.is_host { "choose one on the Races screen" } else { "not chosen yet" }));
         line(ui, y, &[(&format!("{}: ", tr("Track")), true), (&track, false)]);
         y += lh;
-        let weather = if g.weather < 0 { tr("Random") } else { WEATHER_NAMES.get(g.weather as usize).map(|w| tr(w)).unwrap_or_default() };
+        let weather = if g.weather < 0 { tr("Random") } else { weather_name_in(g.weather, &|s| tr(s)) };
         // The app words the length label already (`t(... "Laps")`).
         let length = if g.length_label.is_empty() { tr("Laps") } else { g.length_label.clone() };
         line(ui, y, &[(&format!("{length}: "), true), (&format!("{}  ", g.laps), false), (&format!("{}: ", tr("Weather")), true), (&weather, false)]);
