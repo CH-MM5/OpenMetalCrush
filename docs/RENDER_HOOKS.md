@@ -253,8 +253,10 @@ the particles and the lamps plug in here. Line numbers are as Wave A left them.
 - **Lines over the ground** (the racing line, the debug view's course) are `TrackScene::lines`, recorded into copy 0's
   solid bundle with the set's line pipeline.
 - **GOLD's collision boxes** (collision_overlay.rs) are made at the first Ctrl+B (`Renderer::cycle_collision_overlay`)
-  from `track_scene::collision_boxes`, and drawn in `draw_world` before the fog volumes: the edges with the set's line
-  pipeline, the faces with the world's blended double-sided one at the identity instance.
+  from `track_scene::collision_overlay_boxes` (collision boxes, ramps and animated objects without a collision box), and
+  drawn in `draw_world` before the fog volumes: the edges with the set's line pipeline, the faces with the world's
+  blended double-sided one at the identity instance. `Renderer::update_collision_overlay` writes the current poses each
+  frame for moving and moved boxes.
 - **Skip hidden scenery** (occlusion.rs; always on, no option) is made by `Renderer::load_occlusion` after `load_track` (it needs
   `Features::INDIRECT_FIRST_INSTANCE`, asked for where the adapter has it; without it nothing is culled). It records the
   race camera's own solid and blended bundles (`Scenery::record_culled`), each static draw indirect from
@@ -262,7 +264,9 @@ the particles and the lamps plug in here. Line numbers are as Wave A left them.
   `frame`) reads the answers, writes the changed instance counts and the boxes asked; the race camera's pass takes the
   slot's query set and `draw_world` asks the boxes after the solid scene and the vegetation; the queries are resolved
   after the pass, mapped after the submit and read after the poll, as the pass times are. The ground's chunks left out
-  are skipped in `Ground::draw` (`hidden`). Only `WorldDraw::occlusion` culls: the mirror's and the water's pictures
+  are skipped in `Ground::draw` (`hidden`). A placed model with a placement come loose (`Occlusion::pin_slot`, the
+  frame the simulation first moves it) is pinned: never left out for being out of view or hidden, since its box is
+  where it was placed, not where it is drawn. Only `WorldDraw::occlusion` culls: the mirror's and the water's pictures
   pass None, and the shadows have their own bundles. A part that adds a static draw to `Scenery::statics` is culled
   with its model when its first instance has a box in `Track::object_boxes`.
 - **The frame rate limit** is the app's (`app::FramePacer`): `about_to_wait` asks for a redraw only once one is due,

@@ -119,7 +119,7 @@ fn fixture_race(args: &cli::Args, case: &str) -> Result<(app::Race, load::LoadTi
         effects: Default::default(),
         sky_source: None,
         evo: None,
-        collision_boxes: Vec::new(),
+        collision_boxes: Default::default(),
         sight_boxes: Default::default(),
         mode_dress: None,
         notices: Vec::new(),

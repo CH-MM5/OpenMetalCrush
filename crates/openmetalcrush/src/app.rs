@@ -85,8 +85,8 @@ pub struct Race {
     pub sky_source: Option<omc_assets::render_data::SkySource>,
     /// 4x4 Evolution's grass and AI life's birds (`evo_scenery`).
     pub evo: Option<crate::evo_scenery::EvoScenery>,
-    /// GOLD's collision boxes and ramps (`track_scene::collision_boxes`), drawn once Ctrl+B asks.
-    pub collision_boxes: Vec<omc_render::collision_overlay::OverlayBox>,
+    /// GOLD's collision boxes and ramps (`track_scene::collision_overlay_boxes`), drawn once Ctrl+B asks.
+    pub collision_boxes: crate::track_scene::CollisionBoxes,
     /// The fixed objects that hide a truck's name tag (`name_sight`).
     pub sight_boxes: crate::name_sight::SightBoxes,
     /// What the extension mode draws (`extensionDress`) in a `--game-mode` race; the menus' races keep theirs in
@@ -214,7 +214,7 @@ pub struct App {
     /// 4x4 Evolution's grass and AI life's birds this race (`evo_scenery`).
     evo: Option<crate::evo_scenery::EvoScenery>,
     /// GOLD's collision boxes (Ctrl+B), this race's.
-    collision_boxes: Vec<omc_render::collision_overlay::OverlayBox>,
+    collision_boxes: crate::track_scene::CollisionBoxes,
     /// The fixed objects that hide a truck's name tag (`name_sight`), this race's.
     sight_boxes: crate::name_sight::SightBoxes,
     camera_decks: crate::race_ground::CameraDecks,
@@ -420,7 +420,7 @@ impl App {
             loop_plates: race.loop_plates.clone(),
             terrain: race.terrain.clone(),
             evo: None,
-            collision_boxes: Vec::new(),
+            collision_boxes: Default::default(),
             sight_boxes: Default::default(),
             camera_decks: crate::race_ground::CameraDecks::new(race.sound.cover.clone(), &race.session.level_boxes, race.session.evo_static_scenery(), race.world_ft),
             ground: race.ground.clone(),
@@ -2741,11 +2741,15 @@ impl App {
         run.renderer.advance_keyframes(world_dt, if fly_by { None } else { frame.keyframe_clock.map(|c| c + draw_ahead_s) }, crush);
         // A replay is drawn whole (OpenMTM2's replay screen culls nothing).
         run.renderer.set_occlusion_active(self.replay.is_none());
+        // GOLD's collision boxes follow the simulation's moving and moved boxes. Updated before the first Ctrl+B too,
+        // so a box moved while the overlay was off is in its current place when it is turned on.
+        self.collision_boxes.update(&moved, w, input.camera.position);
+        run.renderer.update_collision_overlay(self.collision_boxes.boxes());
         // The harness's collision boxes (`OMC_SHOT_BOXES=1` wireframe, `2` solid, with --bench only): GOLD's Ctrl+B.
         if let (false, Some(n)) = (self.boxes_shot, self.bench.as_ref().and(std::env::var("OMC_SHOT_BOXES").ok()).and_then(|n| n.parse::<u32>().ok())) {
             self.boxes_shot = true;
             for _ in 0..n {
-                run.renderer.cycle_collision_overlay(&self.collision_boxes);
+                run.renderer.cycle_collision_overlay(self.collision_boxes.boxes());
             }
         }
         let render_began = Instant::now();
@@ -4122,7 +4126,7 @@ impl App {
                 GoldAct::LoadSit => self.prompt = Some(self.desk.borrow().track_file.clone()),
                 GoldAct::Screenshot => self.shot = Some(self.gold.next_shot()),
                 GoldAct::CollisionBoxes => {
-                    if let Some(mode) = self.run.as_mut().and_then(|r| r.renderer.cycle_collision_overlay(&self.collision_boxes)) {
+                    if let Some(mode) = self.run.as_mut().and_then(|r| r.renderer.cycle_collision_overlay(self.collision_boxes.boxes())) {
                         self.flash(format!("Collision boxes: {mode}"));
                     }
                 }

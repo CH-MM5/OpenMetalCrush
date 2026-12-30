@@ -463,7 +463,7 @@ pub fn track_race(vfs: &PodSet, mut t: TrackRace, mut times: LoadTimes) -> Resul
             effects,
             sky_source: build.render.sky_source.clone(),
             evo,
-            collision_boxes: crate::track_scene::collision_boxes(&build.sim),
+            collision_boxes: crate::track_scene::collision_overlay_boxes(&build.sim, &build.render),
             sight_boxes: crate::name_sight::sight_boxes(&build.sim),
             mode_dress: dress,
             notices: truck_notices(&build.render.trucks),
