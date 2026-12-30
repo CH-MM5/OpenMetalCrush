@@ -20,8 +20,8 @@
 //! mesh (`frustumCulled`) and OpenMTM2 gets for free: each placed model's box and each ground chunk in each copy, and a
 //! whole copy of the world whose box is out of view. That part needs no answer from the GPU, so it is decided the same
 //! frame and is on even without Skip hidden scenery (`Occlusion::queries` off: nothing asked, nothing occluded). A
-//! placed model one of whose placements has come loose (`pin_slot`) is never left out for being out of view, since its
-//! box is where it stood.
+//! placed model one of whose placements has come loose (`pin_slot`) is never left out of the picture at all: its box is
+//! where it stood, not where it draws, so it is neither frustum-culled nor hidden by an answer about the old box.
 
 use glam::{Mat4, Vec3, Vec4};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -128,23 +128,33 @@ impl Watch {
     /// while not drawn at all), which of those are left out, and which are asked (pushed onto `ask` with their boxes,
     /// grown by the margin, up to `max_ask`). Returns how many are left out.
     pub fn prepare(&mut self, frustum: &Frustum, eye: Vec3, bounds: &dyn Fn(usize) -> Option<Bounds>, ask: &mut Vec<(u32, Bounds)>, max_ask: usize) -> usize {
-        self.prepare_culled(frustum, eye, bounds, &|_| false, ask, max_ask)
+        self.prepare_culled(frustum, eye, bounds, &|_| true, ask, max_ask)
     }
 
     /// `prepare`, and the items `cull(i)` allows are left out while their box is wholly outside the view (counted in the
     /// return). Such an item is out of view for the watching too: when it comes back it is drawn until its box has been
-    /// hidden anew, so nothing learnt while it was outside leaves it out at the edge of the picture.
+    /// hidden anew, so nothing learnt while it was outside leaves it out at the edge of the picture. An item `cull(i)`
+    /// refuses (a placed model with a placement come loose) is left in the picture altogether: its box no longer holds
+    /// what it draws, so it is neither left out for being out of view nor hidden by an answer about the old box.
     pub fn prepare_culled(&mut self, frustum: &Frustum, eye: Vec3, bounds: &dyn Fn(usize) -> Option<Bounds>, cull: &dyn Fn(usize) -> bool, ask: &mut Vec<(u32, Bounds)>, max_ask: usize) -> usize {
         self.frame += 1;
         let frame = self.frame;
         let mut left_out = 0;
         for (i, t) in self.items.iter_mut().enumerate() {
             t.outside = false;
+            if !cull(i) {
+                // A loose object's model: its box is where it stood, not where it draws. Keep it drawn, and ignore
+                // any answer about the old box.
+                t.hidden = false;
+                t.runs = 0;
+                t.since = frame + 1;
+                continue;
+            }
             let in_view = bounds(i).is_some_and(|(c, h)| {
                 let (c, h) = (Vec3::from(c), Vec3::from(h) + Vec3::splat(MARGIN_FT));
                 // The eye in the box: it is about the eye, and no answer could say it is hidden.
                 let inside = ((eye - c).abs() - (h + Vec3::splat(2.0))).max_element() < 0.0;
-                if !inside && cull(i) && !frustum.meets_box(c, h) {
+                if !inside && !frustum.meets_box(c, h) {
                     t.outside = true;
                     return false;
                 }
@@ -380,7 +390,9 @@ impl Occlusion {
     }
 
     /// The placed model whose placement has instance `slot` (first copy) has come loose: its box no longer holds it, so
-    /// it is never left out for being out of view from now on (hidden behind something it still is, as before).
+    /// it is never left out of the race camera's picture from now on, whether out of view or by an answer about the old
+    /// box. In OpenMTM2 a knocked placement is drawn by itself, outside the watched instanced mesh (`occlusion.js`
+    /// never sees `loosen`'s loose group).
     pub fn pin_slot(&mut self, slot: u32) {
         if let Some(j) = self.runs.iter().position(|&(first, count)| slot >= first && slot < first + count) {
             self.pinned[j] = true;
@@ -646,6 +658,30 @@ mod tests {
         let ahead = |_: usize| Some(([0.0, 0.0, -500.0], [10.0, 10.0, 10.0]));
         assert_eq!(w.prepare_culled(&f, eye, &ahead, &|i| i == 0, &mut ask, 10), 0);
         assert!(!w.left_out(0));
+    }
+
+    #[test]
+    fn a_pinned_item_is_never_hidden_or_left_out() {
+        let (f, eye) = looking_down_z();
+        let mut w = Watch::new(1);
+        let ahead = |_: usize| Some(([0.0, 0.0, -500.0], [10.0, 10.0, 10.0]));
+        let mut ask = Vec::new();
+        // Two hidden answers hide an ordinary item: its box no longer tells where a knocked object is drawn.
+        w.prepare_culled(&f, eye, &ahead, &|_| true, &mut ask, 10);
+        w.answer(0, false);
+        ask.clear();
+        w.prepare_culled(&f, eye, &ahead, &|_| true, &mut ask, 10);
+        w.answer(0, false);
+        ask.clear();
+        assert_eq!(w.prepare_culled(&f, eye, &ahead, &|_| true, &mut ask, 10), 1);
+        assert!(w.hidden(0));
+        // Pinned (a placement came loose): drawn, not asked again, not left out near or behind the camera.
+        ask.clear();
+        assert_eq!(w.prepare_culled(&f, eye, &ahead, &|_| false, &mut ask, 10), 0);
+        assert!(!w.left_out(0) && !w.hidden(0) && ask.is_empty());
+        let behind = |_: usize| Some(([0.0, 0.0, 500.0], [10.0, 10.0, 10.0]));
+        assert_eq!(w.prepare_culled(&f, eye, &behind, &|_| false, &mut ask, 10), 0);
+        assert!(!w.left_out(0) && ask.is_empty());
     }
 
     #[test]

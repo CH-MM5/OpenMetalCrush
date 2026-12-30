@@ -97,6 +97,12 @@
   with the headlights (where they are is from OpenMetalCrush PR #48 by och-dx); rubber and padding are dull and the metal
   shines, as the files' reversed shine masks mean it. The 3D cockpit's normal and occlusion maps are loaded.
   (`omc-assets` `cockpit_atlas.rs`)
+- **Knocked objects no longer vanish** (PR #57 by CH-MM5). A placed model with a placement knocked loose (signs, cones,
+  crates, posts) could be left out of the picture by its old box, where it had stood. It is now always drawn from the
+  frame it first moves (`occlusion.rs` `prepare_culled`, `renderer.rs`).
+- **GOLD's collision boxes (Ctrl+B) follow what moves** (PR #55 by CH-MM5): trains, 4x4 Evolution's path objects and
+  boxes knocked away. Animated objects without a collision box get one round all their frames. (`track_scene.rs`
+  `CollisionBoxes`)
 
 ## v0.8.2_b2
 
