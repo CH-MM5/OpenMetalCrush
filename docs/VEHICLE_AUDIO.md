@@ -10,7 +10,7 @@ With Trucks' own engine sounds enabled, engine type selects a four, six or eight
 
 ## Live races
 
-A hull knock used to select a suspension sample. The desktop mixer now estimates closing work from the contact speed, force, mass and step duration. It uses wheel travel for compression and extension sounds. This is an audio observation only. Older replays lack the separate contact and travel signals and retain their original event selection.
+A hull knock used to select a suspension sample. The desktop mixer now estimates closing work from the contact speed, force, mass and step duration. It uses the outer 5% of each axle’s travel for compression and extension sounds. Each wheel must move at least 15% away from a stop to rearm that stop. This is an audio observation only. Older replays lack the separate contact and travel signals and retain their original event selection.
 
 Engine, tire, crash and suspension groups compress separately under the effects control. The mixer measures the decoded loops and transients once in memory. Hard impacts briefly lower the player engine. Extension volume controls still apply.
 

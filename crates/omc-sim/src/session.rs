@@ -932,6 +932,7 @@ pub struct Truck {
     on_heli_ground: bool,
     dmg: Vec<Damage>,
     snd: TruckSound,
+    sound_stops: [SoundStop; 4],
     touch: Option<Touch>,
     safe: Box<(Mtm2TruckState, Option<HeliVisual>)>,
     since_safe: u32,
@@ -3033,6 +3034,7 @@ fn create_truck(
         on_heli_ground: false,
         dmg: Vec::new(),
         snd: TruckSound::default(),
+        sound_stops: [SoundStop::default(); 4],
         touch: None,
         safe,
         since_safe: 0,
@@ -3883,8 +3885,9 @@ impl Session {
             self.post_step_truck_physics(i);
             let truck = &mut self.trucks[i];
             if truck.flight.is_none() && truck.state.heli_timer <= 0. && truck.state.collision_frame > 2. {
-                for tire in &truck.state.tires {
-                    let cues = stock_travel_cues(tire.compression, tire.extension_rate, tire.on_ground);
+                let limits = truck.params.bump_travel_ft.unwrap_or([openphotex_sim::mtm2::constants::TRUCK.bump_travel_ft; 2]);
+                for (wheel, tire) in truck.state.tires.iter().enumerate() {
+                    let cues = truck.sound_stops[wheel].observe(tire.compression, limits[wheel / 2], tire.extension_rate, tire.on_ground);
                     for (peak, cue) in truck.snd.suspension_cue.iter_mut().zip(cues) {
                         *peak = (*peak).max(cue);
                     }
@@ -7670,12 +7673,36 @@ fn stock_contact_work(speed: f64, force: f64, mass: f64, dt: f64) -> f64 {
     0.5 * speed * (force * dt).min(mass * speed)
 }
 
-fn stock_travel_cues(compression: f64, extension: f64, grounded: bool) -> [f64; 2] {
-    if grounded && compression > 0. {
-        [((-extension - 1.4) / 19.).clamp(0., 1.), 0.]
-    } else if compression <= 1e-6 {
-        [0., 0.38 * ((extension - 3.) / 16.).clamp(0., 1.)]
-    } else {
+// Audio only. Unlike the continuous stock suspension rate, a stop contact
+// is an event. Keep the latch across audio frames, independently per wheel.
+#[derive(Clone, Copy, Debug, Default)]
+enum SoundStop {
+    #[default]
+    Free,
+    Bump,
+    Droop,
+}
+
+impl SoundStop {
+    fn observe(&mut self, compression: f64, limit: f64, extension: f64, grounded: bool) -> [f64; 2] {
+        if limit <= 0. || !limit.is_finite() || !compression.is_finite() || !extension.is_finite() {
+            return [0.; 2];
+        }
+        let fraction = compression / limit;
+        // Leave the end zone by another 10% before a repeat can sound.
+        if matches!(self, Self::Bump) && fraction <= 0.85 || matches!(self, Self::Droop) && fraction >= 0.15 {
+            *self = Self::Free;
+        }
+        if matches!(self, Self::Free) {
+            if fraction >= 0.95 && grounded && extension < -1.4 {
+                *self = Self::Bump;
+                return [((-extension - 1.4) / 19.).min(1.), 0.];
+            }
+            if fraction <= 0.05 && extension > 3. {
+                *self = Self::Droop;
+                return [0., 0.38 * ((extension - 3.) / 16.).min(1.)];
+            }
+        }
         [0.; 2]
     }
 }
@@ -7690,9 +7717,35 @@ mod stock_cue_tests {
         }
         assert_eq!(stock_contact_work(10., 1e8, 300., 0.01), 15000.);
         assert_eq!(stock_contact_work(10., 0., 300., 0.01), 0.);
-        assert_eq!(stock_travel_cues(0.4, 0., true), [0.; 2]);
-        assert_eq!(stock_travel_cues(0.2, 10., false), [0.; 2]);
-        assert!(stock_travel_cues(0., 10., false)[1] > 0.);
-        assert!(stock_travel_cues(0.3, -10., true)[0] > 0.);
+    }
+
+    #[test]
+    fn ordinary_travel_is_silent_on_short_and_long_suspensions() {
+        for limit in [0.5, 1., 2.] {
+            let mut stop = SoundStop::default();
+            for i in 0..1000 {
+                let x = if i % 2 == 0 { 0.06 } else { 0.94 };
+                assert_eq!(stop.observe(limit * x, limit, (0.5 - x) * 50., true), [0.; 2]);
+            }
+            assert_eq!(stop.observe(limit, limit, -1., true), [0.; 2]);
+            assert_eq!(stop.observe(limit, limit, -10., false), [0.; 2]);
+            assert_eq!(stop.observe(0., limit, 2., false), [0.; 2]);
+        }
+    }
+
+    #[test]
+    fn stops_fire_once_per_excursion_and_rearm_independently() {
+        let mut stop = SoundStop::default();
+        assert!(stop.observe(1.92, 2., -10., true)[0] > 0.);
+        for x in [2., 1.81, 1.93, 2.] {
+            assert_eq!(stop.observe(x, 2., -10., true), [0.; 2]);
+        }
+        assert!(stop.observe(0.08, 2., 10., false)[1] > 0.);
+        for x in [0., 0.2, 0.01] {
+            assert_eq!(stop.observe(x, 2., 10., false), [0.; 2]);
+        }
+        assert_eq!(stop.observe(1., 2., 5., true), [0.; 2]);
+        assert!(stop.observe(0., 2., 10., false)[1] > 0.);
+        assert!(stop.observe(2., 2., -10., true)[0] > 0.);
     }
 }
