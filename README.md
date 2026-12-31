@@ -20,7 +20,7 @@ Each release carries the version of the OpenMTM2 release it matches, feature for
 **Website:** [openmtm2.github.io/openmetalcrush](https://openmtm2.github.io/openmetalcrush/) ·
 **Download:** [latest release](https://github.com/juanputrerasm/OpenMetalCrush/releases/latest)
 
-![An eight-truck race on Farm Road 29 in OpenMetalCrush](https://openmtm2.github.io/img/omc-tpark.jpg)
+![A 23-truck race through the autumn trees of Terramar Speedway, seen from the 3D cockpit in OpenMetalCrush 0.9.0](https://openmtm2.github.io/img/omc-v090.jpg)
 
 ---
 
