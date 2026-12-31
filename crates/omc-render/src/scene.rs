@@ -632,6 +632,9 @@ pub struct TrackScene {
     pub ground_tiles: Option<GroundTiles>,
     /// The drawn ground's two levels, drawn in place of `terrain[ground]` (None: the game's own two triangles a cell).
     pub ground_levels: Option<GroundLevels>,
+    /// The game's own ground as a fine grid: how many of its cells go to the side of a 32 ft one (omc-assets
+    /// `build_fine_terrain_mesh`), for its coarse level (ground.rs `chunk_plain`); 0 for two triangles a cell.
+    pub ground_sub: u32,
     /// The ground in the weather ("Rain puddles", "Snow cover").
     pub ground_weather: GroundWeather,
     /// How much of the snow a prop can hold lies on each placement, 0 to 1, by object and placement (omc-rules

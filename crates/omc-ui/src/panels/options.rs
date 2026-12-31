@@ -726,6 +726,7 @@ impl OptionsPanel {
             }
         });
         toggle_enabled(ui, &t.s("Ray-traced lamp shadows"), &mut s.rt_lamp_shadows, rt, Some(&t.s("The headlights, the start gantry and the track lights cast shadows: their light on what they shine at and the trucks' beams in the air are cut where something stands in the way, and in the fogs, Rain and Snow the beams show in the air. Needs Truck lamps, or a weather that lights the lamps. From the next race")));
+        toggle_enabled(ui, &t.s("Ray-traced vegetation shadows"), &mut s.rt_vegetation_shadows, rt, Some(&t.s("Trees and grass block the rays of the ray-traced shadows, ambient occlusion and global illumination. Off, those rays pass through them, which is faster on tracks with thick vegetation; ray-traced reflections still show them. From the next race")));
         if !rt && self.rt_needs_dxc {
             muted(ui, &t.s("Direct3D 12 ray traces only with Microsoft's dxcompiler.dll (DirectX Shader Compiler 1.8.2502 or later, from its GitHub releases, bin\\x64) beside openmetalcrush.exe. Or pick Vulkan in Graphics API"));
         } else if !rt {
@@ -1387,6 +1388,7 @@ impl OptionsPanel {
                     h("Under the CommPatch4 physics: each 40 ms tick runs as four 10 ms steps offline too, as Community Patch 4 always does online. From the next race").as_deref(),
                 );
                 toggle(ui, &next_race(t, "Roofed arenas lit as outdoors", ir), &mut s.cp4_shadow_shells, h("Community Patch 4 beta 0.53's outside light: with Smooth textures, while the camera is inside a big roofed building (500 ft or more across, its roof covering 70% of it), the building casts no sun shadow, so the trucks and the floor under it are lit as in the open. The building is still drawn. From the next race").as_deref());
+                toggle(ui, &next_race(t, "Vegetation shadows", ir), &mut s.cp4_vegetation_shadows, h("Trees and grass cast the sun's shadow: a track's Community Patch 4 vegetation and the trees of 4x4 Evolution tracks. Off, they are drawn without shadows. With Ray-traced sun shadows, the switch on the Ray tracing page counts instead. From the next race").as_deref());
                 toggle(
                     ui,
                     &next_race(t, "Waterfalls", ir),

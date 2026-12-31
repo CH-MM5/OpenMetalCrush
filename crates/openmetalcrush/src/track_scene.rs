@@ -1365,6 +1365,7 @@ pub fn adapt_with_pbr(r: &RenderData, look: Look, sky_shown: bool, reflections: 
         // The ground itself (track-scene.js's mesh "terrain"), which casts the sun's shadow with Natural light.
         scene.ground = Some(scene.terrain.len());
         scene.terrain.push(surface(&r.terrain.mesh, ground, shade));
+        scene.ground_sub = if r.terrain.indices_per_cell > 6 { (r.terrain.indices_per_cell / 6).isqrt() } else { 0 };
         // The drawn ground (track-scene.js `createTerrain`, `terrain.relief`): its fine level and its coarse one, whose
         // mesh is the ground's own above; the renderer draws the near chunks fine.
         if let Some(relief) = &r.terrain.relief {
@@ -1517,9 +1518,9 @@ pub fn adapt_with_pbr(r: &RenderData, look: Look, sky_shown: bool, reflections: 
             let Some(model) = r.model_index.get(&sp.model).and_then(|&m| r.models.get(m)) else { continue };
             let place = v.places.len();
             v.places.push(sp.place.clone());
-            v.layers.push(omc_render::vegetation::VegLayer { mesh: model_mesh(&mut p, r, model, look), band: band(sp.model_band), card: false, casts: sp.cast_shadow, place });
+            v.layers.push(omc_render::vegetation::VegLayer { mesh: model_mesh(&mut p, r, model, look), band: band(sp.model_band), card: false, grass: sp.grass, casts: sp.cast_shadow, place });
             if let (Some(card), Some(cb)) = (sp.card.as_ref().and_then(|c| r.model_index.get(c)).and_then(|&m| r.models.get(m)), sp.card_band) {
-                v.layers.push(omc_render::vegetation::VegLayer { mesh: model_mesh(&mut p, r, card, look), band: band(cb), card: true, casts: sp.card_shadow, place });
+                v.layers.push(omc_render::vegetation::VegLayer { mesh: model_mesh(&mut p, r, card, look), band: band(cb), card: true, grass: false, casts: sp.card_shadow, place });
             }
         }
         if !v.layers.is_empty() {

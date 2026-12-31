@@ -7,10 +7,14 @@ next race. On a card that cannot trace, the switches are greyed out and the stor
 
 | Setting (settings JSON) | Part | In place of |
 |---|---|---|
-| Ray-traced sun shadows (`rtShadows`) | the sun's shadow, a ray to the sun from each point drawn | the shadow cascades (render/sun-shadows.js) |
+| Ray-traced sun shadows (`rtShadows`) | the sun's shadow, a ray to the sun from each point seen | the shadow cascades (render/sun-shadows.js) |
 | Ray-traced reflections (`rtReflections`) | Reflective water and Rain puddles reflect what a ray meets | screen-space reflections (they are not drawn while this is on) |
 | Ray-traced ambient occlusion (`rtAmbientOcclusion`) | short rays from each point, at half size, with independent frame history, through GTAO's blur | GTAO's estimate from the depth buffer |
 | Ray-traced lamp shadows (`rtLampShadows`) | rays test which surfaces and parts of a beam receive light, with the same visible lens profile in either mode | unshadowed light pools and stylised beams where individual lamps can be mapped |
+
+"Ray-traced vegetation shadows" (`rtVegetationShadows`, on by default) is no part of its own. Off, a track's Community Patch 4
+vegetation and 4x4 Evolution's trees do not stop the rays of the sun's and the lamps' shadows, the ambient occlusion and
+the global illumination; the reflections still show them.
 
 For a run only: `--rt all`, or any of `shadows`, `reflections`, `ao`, `lamps` comma separated (not stored).
 
@@ -24,7 +28,7 @@ Vulkan.
 wgpu's ray queries (`EXPERIMENTAL_RAY_QUERY`: Vulkan with `VK_KHR_ray_query`, Direct3D 12 with DXR 1.1), two
 acceleration structures and eight storage buffers a shader stage, and room for 65,536 instances
 (`omc_render::rt::can_trace`). The headset (VR) never traces. The load's report says what the race's scene holds, for
-example `ray tracing: 79 models of 449761 triangles, 2782 instances standing still and room for 2981 moving, art at
+example `ray tracing: 79 models of 449761 triangles, room for 2782 instances standing still and 2981 moving, art at
 256 texels, 83 MB` (16 MB of it the beams' maps, with ray-traced lamp shadows or not).
 
 ## The scene the rays see
@@ -36,8 +40,17 @@ example `ray tracing: 79 models of 449761 triangles, 2782 instances standing sti
   and index buffers. Blended and added parts are left out: they cast nothing and mirror nothing.
 - Two top-level structures. What stands still: the ground and the placed models in every copy of the world in reach,
   the plants and trees at the copy nearest the eye; made again only when that changes (a copy comes into reach, a
-  chunk moves, a model comes loose, the sun turns by 0.02 rad). What moves: the trucks, the loose wheels, the
+  chunk of trees moves, a model comes loose, the sun turns by 0.02 rad, the eye goes 160 ft on a track with plants). What
+  moves: the trucks, the loose wheels, the
   helicopters, the placed models that came loose and the keyframed ones; made every frame.
+- Community Patch 4's trees are in it wherever they stand, past where their cards are drawn too: let in by distance, their
+  shadows came up a chunk at a time. Its grass is in it to 500 ft (vegetation.rs `GRASS_SHADOW_FT`) and 160 ft more
+  (`PLANTS_STEP_FT`), the way the eye goes before it is chosen again, with a mask of its own (`MASK_GRASS`): the sun's rays
+  leave it out for more and more of the pixels from 300 to 500 ft from the eye (view.wgsl `sun_blocked`), so its shadows
+  thin out before the scene has no more of it. The room for them is the most any place on the track has in reach
+  (`plants_room`), not all the track's.
+- With "Ray-traced vegetation shadows" off the plants and trees carry a mask of their own (`MASK_UNCAST`), which every ray
+  but the reflections' leaves out.
 - A dented body is built again from its own vertices as it is dented; a keyframed model as its pose changes.
 - A camera-facing card stands turned to the sun, so its shadow is its whole face, and the cards do not shadow each
   other.
@@ -47,7 +60,7 @@ example `ray tracing: 79 models of 449761 triangles, 2782 instances standing sti
   of textures in a bind group beside a uniform buffer, and the view's group holds the view's uniform.
 - The rays' bindings are the view's group 0, bindings 20 to 25, on every device that traces (an empty scene where the
   race traces nothing), and group 1 of the ambient occlusion's pass. Bindings 26 and 27 are the beams' maps and the
-  frame's beams (`BEAM_BINDING`).
+  frame's beams (`BEAM_BINDING`), 29 the sun's shadow bits (`sun_pass.rs` `BITS_BINDING`).
 - On Metal, naga writes each `rayQueryInitialize` as a scope that declares its own `RayDesc desc`, `ray`, `params`
   and others from the shader's ray. A shader's own ray named `desc` was read as itself, uninitialised, so on a Mac no
   ray met anything: no traced shadow, reflection or occlusion (fixed 2026-12-17). rt.wgsl's ray is `along`, and
@@ -58,11 +71,24 @@ example `ray tracing: 79 models of 449761 triangles, 2782 instances standing sti
 
 ## The parts
 
-- **Sun shadows** (view.wgsl `sun_shadow_of`): a ray from just off the face, on the sun's side whichever way its
+- **Sun shadows** (view.wgsl `sun_blocked`): a ray from just off the face, on the sun's side whichever way its
   normal was made, to the sun, 20,000 ft. Where the temporal anti-aliasing gathers frames, each frame's ray goes to a
   point of the sun's disc (0.008 rad) for a soft edge. Each 64-frame cycle samples 32 opposite pairs, with
   separate per-pixel rotations for squared radius and angle. Without temporal accumulation the ray stays centred. A smooth-shaded face turned from the sun is shadowed by its own
   model, which the cascades miss.
+  The rays are traced in a pass of their own (`sun_pass.rs`, `shaders/sun_pass.wgsl`), before each picture that shows the
+  world: the race's, the rear-view mirror's and the water mirror's.
+  1. What is solid is drawn once with no light (`SUN_PRE`), into how far each pixel's surface is, which way the ray lifts
+     off it and whether its shadow is read at all. A face turned from the sun asks for no ray, unless a normal map may turn
+     it back (`SUN_PRE_ALL`: Community Patch 3's and PBR materials).
+  2. A compute pass traces one ray a pixel and keeps the answer as a bit.
+  3. The world's shaders read the bit (`SUN_SEEN`, view.wgsl `sun_shadow_at`).
+
+  The distance is written by the first step itself, not read back from its depth picture: that one was feet off at the
+  far side of a town, and far walls shadowed themselves. The side of the face the ray starts on is chosen there too.
+  These still trace a ray for every point drawn: what is seen through (blended and additive parts, the water), the ruts,
+  4x4 Evolution's grass and birds, an extension's meshes, and everything in a race with MSAA, where a pixel's samples
+  lie on several surfaces. `OMC_SUN_PASS=0` (dev check, not stored) has everything trace so, to compare.
 - **Reflections** (rt_shade.wgsl `rt_seen`, water.wgsl, ground.wgsl): a ray along the mirrored view, 4,000 ft; the
   surface it meets is lit as world.wgsl lights it, its own sun shadow by a second ray. A rough surface spreads its ray
   from frame to frame. Where nothing is met, the sky and the land map as before.
@@ -165,6 +191,21 @@ race, frames a second:
 | ALASKA, snow | 430 | 379 |
 | AZTEC, fog | 511 | 436 |
 | AUSSIE, dust | 482 | 422 |
+
+On Apple's M5, 2560x1440, OOPSTERR with every Enhanced part on, frozen frame (2026-12-30): 12.7 ms with nothing traced, 17.3 ms with the
+sun's shadows traced, 29.1 ms with all four and global illumination, 27.6 ms with "Ray-traced vegetation shadows" off as
+well. Before the sun's rays had a pass of their own the same frames took 33.8 and 39.1 ms: the cost was in asking for a
+ray at every point drawn in the world's own shaders, more than in what the ray meets. The pass gains on plain tracks
+too (sun shadows alone, before and after: TPARK 17.3 and 15.1 ms, SUMMIT1 15.3 and 12.2). It keeps 4 MB of bits and 8
+bytes a pixel of each picture (29 MB at this size), and its shaders add about a second to a load with nothing in the
+driver's cache (10.2 to 11.4 s there), 0.15 s to the next ones. Tried on 2026-12-30 and left out:
+
+- One sun ray at each corner of a plant's faces, the light spread between them: 12 to 19% slower.
+- One sun ray for each two by two points on everything: 13 to 19% faster, but the shadows' edges were toothed and grainy.
+  On the plants alone it gained nothing that could be measured.
+
+- Drawing the world over the sun pass's own depth instead of a fresh one: 2% faster at most, within the noise, and
+  0.8% of the pixels changed.
 
 ## Known limits
 

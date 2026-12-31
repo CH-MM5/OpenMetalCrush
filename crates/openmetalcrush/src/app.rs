@@ -2586,7 +2586,8 @@ impl App {
         // The harness's picture: the last frame of the measurement is drawn where it can be read back.
         run.renderer.draw_offscreen = self.args.hidden() || (self.args.shot.is_some() && self.args.bench.is_some_and(|secs| since_first >= settle + secs));
         // The panels' egui pass, drawn over the HUD; their actions are the screen flow's.
-        let hide_cursor = !self.paused && self.replay.is_none() && self.prompt.is_none() && !self.shell.blocks_game_input();
+        let driving = !self.paused && self.replay.is_none() && self.prompt.is_none() && !self.shell.blocks_game_input();
+        let hide_cursor = hides_cursor(driving, cfg!(target_os = "macos"), self.modifiers.super_key());
         let (pause_menu, prompt, strings) = (&mut self.pause_menu, &mut self.prompt, self.shell.strings());
         let show_pause = self.paused && self.replay.is_none() && !self.shell.console.is_open();
         let mut picked = None;
@@ -4565,6 +4566,13 @@ fn race_key_combination(code: &str, control: bool, alt: bool, super_key: bool, g
     alt || super_key || (control && gold.is_some_and(|g| g.claims_chord(code)))
 }
 
+/// Whether the race hides the mouse pointer: while it is driven, but on a Mac not while Command is held. The pointer is
+/// the crosshair of macOS's screenshot of an area (Cmd+Shift+4), which has the keyboard until an area is picked or Escape
+/// is pressed: unseen, the truck only stopped answering. Until then the game is told Command is still down.
+fn hides_cursor(driving: bool, mac: bool, command: bool) -> bool {
+    driving && !(mac && command)
+}
+
 /// A physical key as the bindings name it: the W3C `KeyboardEvent.code` (game/input/bindings.js), which winit's
 /// `KeyCode` variants follow ("KeyW", "ArrowUp", "PageUp").
 pub(crate) fn key_code_name(code: KeyCode) -> String {
@@ -4614,6 +4622,14 @@ mod key_tests {
         assert!(race_key_combination("KeyA", false, false, true, Some(&gold)));
     }
 
+
+    #[test]
+    fn the_pointer_shows_for_a_macs_screenshot() {
+        assert!(hides_cursor(true, true, false));
+        assert!(!hides_cursor(true, true, true));
+        assert!(hides_cursor(true, false, true), "the Windows key is no screenshot");
+        assert!(!hides_cursor(false, true, false));
+    }
 
     #[test]
     fn the_first_window_is_a_share_of_the_screen_in_points() {

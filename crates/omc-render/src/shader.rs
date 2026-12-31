@@ -86,6 +86,8 @@ pub const KEYFRAMED: (&str, &str) = ("keyframed.wgsl", include_str!("shaders/key
 pub const RT_TEXELS: (&str, &str) = ("rt_texels.wgsl", include_str!("shaders/rt_texels.wgsl"));
 /// The beams' maps by rays (rt.rs `trace_beams`).
 pub const RT_BEAMS: (&str, &str) = ("rt_beams.wgsl", include_str!("shaders/rt_beams.wgsl"));
+/// The ray-traced sun's rays, one a pixel seen (sun_pass.rs).
+pub const SUN_PASS: (&str, &str) = ("sun_pass.wgsl", include_str!("shaders/sun_pass.wgsl"));
 /// Skip hidden scenery's boxes (occlusion.rs).
 pub const OCCLUSION: (&str, &str) = ("occlusion.wgsl", include_str!("shaders/occlusion.wgsl"));
 /// What the extension modes draw (extensions/gpu.rs).
@@ -314,6 +316,21 @@ mod tests {
             (KEYFRAMED, &[]),
             (RT_TEXELS, &[]),
             (RT_BEAMS, &[]),
+            // The ray-traced sun's rays in a pass of their own (sun_pass.rs): the pass, what is drawn before it, and the
+            // solid world that reads it.
+            (SUN_PASS, &["RT_SHADOWS"]),
+            (WORLD, &["SUN_PRE"]),
+            (WORLD, &["WORLD_COPIES", "CLEAN_EDGES", "POOLS", "SUN_PRE"]),
+            (WORLD, &["WORLD_COPIES", "POOLS", "SUN_PRE", "SUN_PRE_ALL"]),
+            (WORLD, &["VEG_FADE", "CLEAN_EDGES", "SUN_PRE"]),
+            (crate::ground::GROUND, &["SUN_PRE"]),
+            (crate::ground::GROUND, &["POOLS", "GROUND_SNOW", "GROUND_WEATHER", "SUN_PRE"]),
+            (crate::ground::GROUND, &["POOLS", "GROUND_WEATHER", "BOXES", "SUN_PRE"]),
+            (WORLD, &["WORLD_COPIES", "NATURAL_LIGHT", "CLEAN_EDGES", "POOLS", "VOLUMETRIC", "RT_SHADOWS", "SUN_SEEN"]),
+            (WORLD, &["GLOSS", "NATURAL_LIGHT", "RT_SHADOWS", "SUN_SEEN"]),
+            (WORLD, &["PBR", "NATURAL_LIGHT", "POOLS", "RT_LAMP_SHADOWS", "RT_REFLECTIONS", "RT_SHADOWS", "SUN_SEEN"]),
+            (WORLD, &["VEG_FADE", "NATURAL_LIGHT", "RT_SHADOWS", "SUN_SEEN"]),
+            (crate::ground::GROUND, &["NATURAL_LIGHT", "GROUND_PBR", "POOLS", "RT_SHADOWS", "SUN_SEEN"]),
             (OCCLUSION, &[]),
             (TIRE_DEBRIS, &[]),
             (TIRE_DEBRIS, &["NATURAL_LIGHT", "VOLUMETRIC"]),

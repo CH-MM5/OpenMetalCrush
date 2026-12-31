@@ -9,7 +9,7 @@
 enable wgpu_ray_query;
 #import omc::post::{post, Quad, quad, t0, t1, t2, linear_sampler, scene_depth, ao_seen, ao_lit}
 #ifdef RTAO
-#import omc::rt::{rt_nearest, rt_hemisphere, RT_MASK_ALL, RT_MASK_CARDS}
+#import omc::rt::{rt_nearest, rt_hemisphere, RT_MASK_ALL, RT_MASK_CARDS, RT_MASK_UNCAST}
 #endif
 
 const PI: f32 = 3.14159265;
@@ -266,7 +266,7 @@ fn fs_rtao(q: Quad) -> @location(0) vec4<f32> {
     var visibility = 0.0;
     for (var i = 0u; i < 2u; i++) {
         let u = fract(rot + sequence + vec2<f32>(0.5, 0.5) * f32(i));
-        let h = rt_nearest(origin, rt_hemisphere(n, u), RTAO_RADIUS_FT, RT_MASK_ALL & ~RT_MASK_CARDS);
+        let h = rt_nearest(origin, rt_hemisphere(n, u), RTAO_RADIUS_FT, RT_MASK_ALL & ~(RT_MASK_CARDS | RT_MASK_UNCAST));
         let f = clamp(h.t / RTAO_RADIUS_FT, 0.0, 1.0);
         visibility += 0.5 * select(1.0, f * f, h.hit != 0u);
     }

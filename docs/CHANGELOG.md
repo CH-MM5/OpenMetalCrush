@@ -141,6 +141,37 @@
 - **GOLD's collision boxes (Ctrl+B) follow what moves** (PR #55 by CH-MM5): trains, 4x4 Evolution's path objects and
   boxes knocked away. Animated objects without a collision box get one round all their frames. (`track_scene.rs`
   `CollisionBoxes`)
+- **Tracks with thick vegetation run much faster.** On Terramar Speedway (OOPSTERR.POD: 8,500 trees and 570,000 clumps of
+  grass), at 2560x1440 with everything on, a frame on an M5 went from 25.3 to 13.7 ms, from 26.9 to 15.1 ms with global
+  illumination, and from 64.6 to 43.5 ms with every ray-traced part. Tracks without vegetation gain by what the mirrors, the water and the sky no longer draw.
+  - Each picture draws only the vegetation in its own view, in smaller chunks. Before, all of it round the camera was drawn.
+  - Shadow maps take only what can throw a shadow into them, and grass only within 500 ft. Driving past plants no longer
+    has every shadow map drawn again. (`vegetation.rs`, `renderer.rs` `KeptCasters`)
+  - Rays see grass only within 500 ft. (`rt.rs` `Plants`)
+  - The fine ground of version 6 tracks is drawn in chunks, coarser past 2,400 ft. (`ground.rs` `chunk_plain`)
+  - The mirrors, replays, fly-bys and the headset leave out what is outside their view. (`occlusion.rs` `seen_by`)
+  - The water's reflection is not drawn while hills hide all the water. (`occlusion.rs` `WaterWatch`)
+  - Realistic sky's clouds skip the noise where there can be no cloud. The picture is the same.
+- **Ray-traced sun shadows cost much less.** Each pixel now asks for one ray, for what is seen there, in a pass before the
+  world is drawn. Before, everything drawn asked for one, hidden or not. On the same track and Mac a frame went from 33.8
+  to 17.3 ms with sun shadows alone, and from 39.1 to 29.1 ms with every ray-traced part. Tracks without vegetation gain 2 to 3
+  ms. With MSAA the rays are traced as before. (`sun_pass.rs`, RAY_TRACING.md)
+- **Vegetation no longer comes and goes suddenly in the distance**, in OpenMTM2 too.
+  - Between 900 and 1,000 ft, where a tree's model turns into its flat card, nothing shows through it any more: each takes
+    exactly the pixels the other leaves. With TAA or TAAU the pattern changes each frame, so it reads as a smooth fade.
+  - Far trees fade over 400 ft before their square of the world goes to its other side. They came and went a whole
+    square at a time. (world.wgsl `VEG_FADE`)
+  - Trees cast ray-traced shadows at any distance, not only within about 1,000 ft, and grass's thin out from 300 to 500 ft.
+    Both appeared in squares while driving. With every tree of OOPSTERR.POD in the rays' scene a frame takes 0.1 to 0.8
+    ms more. (view.wgsl `sun_blocked`, `MASK_GRASS`)
+  - With ray tracing off, a tree's shadow fades with it instead of going at once. (shadow.wgsl)
+- **The 3D cockpit's mirror is solid.** The edges of leaves and grass in it let the windshield show through. (`race_hud.rs`)
+- **On a Mac the mouse pointer shows in a race while Command is held**, for the crosshair of the system's screenshot of an
+  area (Cmd+Shift+4). macOS keeps the keyboard until an area is picked or Escape is pressed, so with the crosshair
+  unseen the truck only stopped answering. Also in OpenMTM2. (`app.rs` `hides_cursor`)
+- **Two switches for vegetation shadows**, both on by default, from the next race: "Vegetation shadows" (Options, Advanced,
+  CP4; also in OpenMTM2) and "Ray-traced vegetation shadows" (Options, Display, Ray tracing). They cover Community Patch 4
+  vegetation and 4x4 Evolution's trees. (`cp4VegetationShadows`, `rtVegetationShadows`)
 
 ## v0.8.2_b2
 

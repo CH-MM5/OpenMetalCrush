@@ -4,7 +4,7 @@
 enable wgpu_ray_query;
 #import omc::post::{post, Quad, quad, t0, t1, t2, t3, t4, scene_depth}
 #ifdef GI_TRACE
-#import omc::rt::{rt_nearest, rt_surface, rt_blocked, rt_hemisphere, RT_MASK_ALL, RT_MASK_CARDS}
+#import omc::rt::{rt_nearest, rt_surface, rt_blocked, rt_hemisphere, RT_MASK_ALL, RT_MASK_CARDS, RT_MASK_UNCAST}
 #endif
 
 @vertex
@@ -51,7 +51,7 @@ fn directions(p: vec2<u32>, i: u32, count: u32) -> vec2<f32> {
 }
 
 fn incoming(origin: vec3<f32>, dir: vec3<f32>) -> vec3<f32> {
-    let h = rt_nearest(origin,dir,64.0,RT_MASK_ALL & ~RT_MASK_CARDS);
+    let h = rt_nearest(origin,dir,64.0,RT_MASK_ALL & ~(RT_MASK_CARDS | RT_MASK_UNCAST));
     if h.hit == 0u { return vec3<f32>(0.0); }
     let hit = rt_surface(h);
     let n = select(hit.normal,-hit.normal,dot(hit.normal,dir)>0.0);

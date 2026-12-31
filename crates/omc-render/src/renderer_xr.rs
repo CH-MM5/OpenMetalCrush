@@ -405,8 +405,9 @@ impl Renderer {
                 fo.frame(&self.queue, eye.to_array(), self.forest_model_ft);
             }
             if let Some(v) = self.track.as_mut().and_then(|t| t.vegetation.as_mut()) {
-                if v.frame(&self.queue, eye.to_array()) && v.casts() {
-                    self.shadow_frames.cascades.bump_static(None);
+                let jumped = v.frame(&self.queue, eye.to_array());
+                if !jumped.is_empty() {
+                    self.shadow_frames.cascades.bump_static(Some(jumped));
                 }
             }
             if let Some(t) = self.track.as_mut() {
@@ -636,6 +637,20 @@ impl Renderer {
         // The sphere round the 3D cockpit drawn with cockpit shadows, scene feet (`shadows::cab_fit`).
         let mut cab_sphere: Option<(Vec3, f32)> = None;
 
+        // What the simulation moves is in every eye's picture from the frame it first moves (occlusion.rs `pin_slot`): its
+        // box is where it was placed.
+        if let Some(t) = self.track.as_mut().filter(|_| draw_track) {
+            if let Some((o, _, _)) = t.occlusion.as_mut() {
+                for slot in f.moved.iter().filter_map(|m| t.moving.slots.get(&m.sit_index)).flatten().map(|ms| ms.slot) {
+                    if !self.shadow_frames.loose.contains_key(&slot) {
+                        o.pin_slot(slot);
+                    }
+                }
+                for slot in self.came_loose.drain(..) {
+                    o.pin_slot(slot);
+                }
+            }
+        }
         if draw_track {
             let frames = &mut self.shadow_frames;
             if let Some(t) = &self.track {
@@ -958,7 +973,7 @@ impl Renderer {
             for (i, cascade) in frames.cascades.cascades.iter().enumerate() {
                 let Some(fit) = cascade.fit else { continue };
                 for (slot, skip, offset) in [(SLOT_STATIC, 1, frames.offset), (SLOT_LOOSE, 0, frames.offset), (SLOT_TRUCKS, 0, [0.0; 2])] {
-                    let cu = CasterUniform { view_proj: fit.view_proj.to_cols_array(), turn: [turn[0], turn[1], offset[0], offset[1]], mode: [skip, i as u32, if slot == SLOT_TRUCKS { shadows::MODE_TRUCK } else { 0 }, 0], copies: [[0.0; 4]; 9] };
+                    let cu = CasterUniform { view_proj: fit.view_proj.to_cols_array(), turn: [turn[0], turn[1], offset[0], offset[1]], mode: [skip, i as u32, if slot == SLOT_TRUCKS { shadows::MODE_TRUCK } else { 0 }, if slot == SLOT_STATIC { fit.margin().to_bits() } else { 0 }], copies: [[0.0; 4]; 9] };
                     let at = (slot + i) * CASTER_STRIDE as usize;
                     slots[at..at + std::mem::size_of::<CasterUniform>()].copy_from_slice(bytemuck::bytes_of(&cu));
                 }
@@ -992,10 +1007,14 @@ impl Renderer {
                 if plan.rebuild {
                     {
                         let mut pass = depth_pass(&mut encoder, i, true);
-                        pass.execute_bundles(std::iter::once(&sh.bundles[i].0));
-                        stats.draw_calls += sh.bundles[i].1;
+                        if let Some(fit) = &frames.cascades.cascades[i].fit {
+                            let copies = shadows::ground_copies(&copies, fit, t.world_ft as f32);
+                            sh.casters.draw(&mut pass, &self.pipelines, t, &KeptView { cascade: i, fit, offset: frames.offset, copies, eye }, &mut stats);
+                        }
                         if let Some(v) = &t.vegetation {
-                            stats.draw_calls += v.draw_shadow(&mut pass, &sh.static_group, ((SLOT_STATIC + i) as u64 * CASTER_STRIDE) as u32, &t.arrays, &t.vertices, &t.indices);
+                            let (calls, triangles) = v.draw_shadow(&mut pass, &sh.static_group, ((SLOT_STATIC + i) as u64 * CASTER_STRIDE) as u32, &t.arrays, &t.vertices, &t.indices, &frames.cascades.cast_view(i, far, to_sun));
+                            stats.draw_calls += calls;
+                            stats.triangles += triangles;
                         }
                     }
                     encoder.copy_texture_to_texture(layer(i), kept(i), whole);
@@ -1199,7 +1218,8 @@ impl Renderer {
                             sky_weather: crate::renderer::sky_in_weather(f.light.weather),
                             flare: t.weather.flare.as_ref(),
                             truck_reflections: true,
-                            ground_seen: None,
+                            ground_fine_ft: None,
+                            view: Some(crate::vegetation::VegView { frustum: crate::occlusion::Frustum::new(&(eproj * ev)), grass_ft: f32::INFINITY }),
                             occlusion: None,
                             ssr: self.ssr.as_ref().map(|s| s.disabled_group()),
                             real_sky: self.real_sky.as_ref().map(|r| (r, true)),
@@ -1268,7 +1288,8 @@ impl Renderer {
                     sky_weather: crate::renderer::sky_in_weather(f.light.weather),
                     flare: None,
                     truck_reflections: true,
-                    ground_seen: None,
+                    ground_fine_ft: None,
+                    view: Some(crate::vegetation::VegView { frustum: crate::occlusion::Frustum::new(&(views[i].3 * views[i].2)), grass_ft: f32::INFINITY }),
                     occlusion: None,
                     ssr: self.ssr.as_ref().map(|s| s.disabled_group()),
                     real_sky: None,

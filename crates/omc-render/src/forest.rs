@@ -167,6 +167,8 @@ pub struct Forest {
     /// How many of `pipelines` are the common ones (`pipe`); the rare keys' follow (`rare`).
     base: usize,
     rare: std::collections::HashMap<(bool, bool, bool, bool, bool), usize>,
+    /// The solid ones as the ray-traced sun's pass draws them before the world (sun_pass.rs), where it does.
+    sun: crate::sun_pass::PlantPipelines,
     group: wgpu::BindGroup,
     shifts: wgpu::Buffer,
     /// Each model's draws.
@@ -210,6 +212,8 @@ impl Forest {
         // CLEAN_EDGES variant for the draws with coverage, spread over the samples under MSAA.
         let clean_edges = defines.contains(&"NATURAL_LIGHT");
         let clean = if clean_edges { Some(shaders.module(d, crate::shader::WORLD, &defs.iter().copied().chain(["CLEAN_EDGES"]).collect::<Vec<_>>())?) } else { None };
+        // Where the ray-traced sun has a pass of its own, the solid parts read it, and are drawn before the world for it.
+        let rays = crate::sun_pass::PlantShaders::new(d, shaders, defines, &defs, clean_edges)?;
         let storage = |binding: u32| wgpu::BindGroupLayoutEntry { binding, visibility: wgpu::ShaderStages::VERTEX, ty: wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Storage { read_only: true }, has_dynamic_offset: false, min_binding_size: None }, count: None };
         let layout = d.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some("forest"), entries: &[storage(0), storage(1)] });
         // One band, open at both ends: every instance shown whole.
@@ -221,9 +225,9 @@ impl Forest {
             entries: &[wgpu::BindGroupEntry { binding: 0, resource: bands.as_entire_binding() }, wgpu::BindGroupEntry { binding: 1, resource: shifts.as_entire_binding() }],
         });
         let pl = d.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("forest"), bind_group_layouts: &[Some(view_layout), Some(art_layout), Some(&layout)], immediate_size: 0 });
-        let vb = [Some(vertex_layout)];
+        let vb = [Some(vertex_layout.clone())];
         let make = |double_sided: bool, blended: bool, coverage: bool, additive: bool, zflip: bool| {
-            let module = if coverage { clean.as_ref().unwrap_or(&module) } else { &module };
+            let module = rays.lit(coverage).filter(|_| !blended && !additive && !zflip).unwrap_or(if coverage { clean.as_ref().unwrap_or(&module) } else { &module });
             d.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some("forest"),
                 layout: Some(&pl),
@@ -254,6 +258,7 @@ impl Forest {
             .flat_map(|c| [(false, false), (false, true), (true, false), (true, true)].map(|(s, b)| (s, b, c)))
             .map(|(s, b, c)| make(s, b, c, false, false))
             .collect();
+        let sun = rays.pipelines(d, "forest, the sun's rays", &pl, vertex_layout);
         // The rare keys the draws take (ADDITIVE, NOZWRITE), after the common ones, built only where a draw has one.
         let base = pipelines.len();
         let mut pipelines = pipelines;
@@ -269,6 +274,7 @@ impl Forest {
         Ok(Forest {
             trees: tree_slots(scene, &runs),
             pipelines,
+            sun,
             base,
             rare,
             group,
@@ -315,7 +321,7 @@ impl Forest {
     }
 
     /// The chunks drawn this frame, after the ground. `vertices` and `indices` the track's, `arrays` its texture groups.
-    pub fn draw(&self, pass: &mut wgpu::RenderPass, group0: &wgpu::BindGroup, arrays: &[wgpu::BindGroup], vertices: &wgpu::Buffer, indices: &wgpu::Buffer) -> (u32, u64) {
+    pub fn draw(&self, pass: &mut wgpu::RenderPass, group0: &wgpu::BindGroup, arrays: &[wgpu::BindGroup], vertices: &wgpu::Buffer, indices: &wgpu::Buffer, sun: bool) -> (u32, u64) {
         let (mut calls, mut tris) = (0u32, 0u64);
         pass.set_bind_group(0, group0, &[]);
         pass.set_bind_group(2, &self.group, &[]);
@@ -328,12 +334,19 @@ impl Forest {
                     continue;
                 }
                 for dr in self.draws[c.model].iter().filter(|d| d.blended == blended) {
-                    let p = match (dr.additive || dr.zflip).then(|| self.rare.get(&(dr.double_sided, dr.blended, dr.coverage && self.base > 4, dr.additive, dr.zflip))).flatten() {
-                        Some(&p) => p,
-                        None => pipe(dr.double_sided, dr.blended, dr.coverage, self.base),
+                    let (p, pipeline) = if sun {
+                        // What is seen through, and what adds its light or writes no depth, traces its own rays.
+                        let Some(found) = self.sun.get(dr.double_sided, dr.coverage).filter(|_| !dr.blended && !dr.additive && !dr.zflip) else { continue };
+                        found
+                    } else {
+                        let p = match (dr.additive || dr.zflip).then(|| self.rare.get(&(dr.double_sided, dr.blended, dr.coverage && self.base > 4, dr.additive, dr.zflip))).flatten() {
+                            Some(&p) => p,
+                            None => pipe(dr.double_sided, dr.blended, dr.coverage, self.base),
+                        };
+                        (p, &self.pipelines[p])
                     };
                     if last != Some((p, dr.array)) {
-                        pass.set_pipeline(&self.pipelines[p]);
+                        pass.set_pipeline(pipeline);
                         pass.set_bind_group(1, &arrays[dr.array], &[]);
                         last = Some((p, dr.array));
                     }

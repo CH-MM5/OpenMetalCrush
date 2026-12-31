@@ -258,8 +258,17 @@ fn cloud_density(p: vec3<f32>, h: f32, fine: bool) -> f32 {
     // Where the heaps gather: the broad noise read flat, very large, moves the share covered about the weather's (less
     // so the nearer the sky is to all clear or all covered), so they come in groups with clear sky between.
     let coverage = sky.layer.z;
+    // The heaps' noise is at most 1, so where the layer's profile is under the cut there is no cloud whatever it reads:
+    // tried with the most the broad noise can give, then with what it gives, before each of the noises is read.
+    let fills = profile(h, sky.layer.w);
+    if fills <= 1.0 - (coverage + 0.9 * min(coverage, 1.0 - coverage)) {
+        return 0.0;
+    }
     let gathered = textureSampleLevel(shape_noise, repeat_sampler, vec3<f32>(q.xz / (size * 7.0), 0.37).xzy, 0.0).g;
     let cover = clamp(coverage + (gathered - 0.5) * 1.8 * min(coverage, 1.0 - coverage), 0.0, 1.0);
+    if fills <= 1.0 - cover {
+        return 0.0;
+    }
     // The heaps: the noise (even from 0 to 1) over the cut at 1 - cover, the share of the sky the cover asks, rounded by
     // the layer's profile; a deck's edges softer.
     // Their height against the weather's own size (sky.misc.z): a race's bigger heaps (Cloud size, Random clouds) spread
@@ -267,7 +276,7 @@ fn cloud_density(p: vec3<f32>, h: f32, fine: bool) -> f32 {
     let tall = select(size, sky.misc.z, sky.misc.z > 0.0);
     let heaps = textureSampleLevel(shape_noise, repeat_sampler, q / vec3<f32>(size, tall * 0.5, size), 0.0).r;
     let band = mix(0.18, 0.35, sky.layer.w);
-    var d = clamp((heaps * profile(h, sky.layer.w) - (1.0 - cover)) / band, 0.0, 1.0);
+    var d = clamp((heaps * fills - (1.0 - cover)) / band, 0.0, 1.0);
     if d <= 0.0 {
         return 0.0;
     }

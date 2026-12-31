@@ -7580,6 +7580,14 @@
   "text": "La luz exterior de la beta 0.53 de Community Patch 4: con Texturas suavizadas, mientras la cámara está dentro de un gran edificio techado (500 pies o más de lado, con el techo cubriendo el 70% de él), el edificio no proyecta sombra del sol, así que los camiones y el suelo bajo él se iluminan como al aire libre. El edificio se sigue dibujando. Desde la próxima carrera"
  },
  {
+  "tag": "Vegetation shadows",
+  "text": "Sombras de la vegetación"
+ },
+ {
+  "tag": "Trees and grass cast the sun's shadow: a track's Community Patch 4 vegetation and the trees of 4x4 Evolution tracks. Off, they are drawn without shadows. With Ray-traced sun shadows, the switch on the Ray tracing page counts instead. From the next race",
+  "text": "Los árboles y la hierba proyectan la sombra del sol: la vegetación de Community Patch 4 de una pista y los árboles de las pistas de 4x4 Evolution. Desactivado, se dibujan sin sombras. Con Sombras del sol con trazado de rayos cuenta en su lugar el interruptor de la página Trazado de rayos. Desde la próxima carrera"
+ },
+ {
   "tag": "Picture size",
   "text": "Tamaño de la imagen"
  },
@@ -8394,6 +8402,14 @@
  {
   "tag": "The headlights, the start gantry and the track lights cast shadows: their light on what they shine at and the trucks' beams in the air are cut where something stands in the way, and the beams show in a slight haze even on a clear night. Needs Truck lamps, or a weather that lights the lamps. From the next race",
   "text": "Los faros, el pórtico de salida y las luces de la pista proyectan sombras: su luz sobre lo que iluminan y los haces de los camiones en el aire se cortan donde algo se interpone, y los haces se ven en una ligera bruma incluso en una noche despejada. Necesita Luces de los camiones, o un clima que encienda las luces. Desde la próxima carrera"
+ },
+ {
+  "tag": "Ray-traced vegetation shadows",
+  "text": "Sombras de la vegetación con trazado de rayos"
+ },
+ {
+  "tag": "Trees and grass block the rays of the ray-traced shadows, ambient occlusion and global illumination. Off, those rays pass through them, which is faster on tracks with thick vegetation; ray-traced reflections still show them. From the next race",
+  "text": "Los árboles y la hierba bloquean los rayos de las sombras, la oclusión ambiental y la iluminación global con trazado de rayos. Desactivado, esos rayos los atraviesan, lo que es más rápido en pistas con vegetación espesa; los reflejos con trazado de rayos los siguen mostrando. Desde la próxima carrera"
  },
  {
   "tag": "Ray tracing needs a graphics card and driver that trace rays in hardware, through Vulkan or DirectX 12.",

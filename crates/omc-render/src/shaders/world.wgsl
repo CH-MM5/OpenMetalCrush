@@ -2,7 +2,10 @@
 // lights of light.wgsl, the linear haze. WORLD_COPIES draws each instance in the nine copies of the world; without it
 // (the trucks) once, where the app put it. NATURAL_LIGHT (light.wgsl) and GLOSS (gloss.wgsl) are Phase 5's switches;
 // without them this is the Off preset's picture.
-#import omc::view::{view, fog_mix, view_depth, sun_shadow_of, cab_sun}
+#import omc::view::{view, fog_mix, view_depth, sun_shadow_at, cab_sun}
+#ifdef SUN_PRE
+#import omc::view::sun_from
+#endif
 #ifdef REALISTIC_SKY
 #import omc::view::sky_round_uv
 #else
@@ -52,9 +55,16 @@ struct Instance {
 @group(1) @binding(1) var art_sampler: sampler;
 #ifdef VEG_FADE
 // Community Patch 4's vegetation (vegetation.rs, render/vegetation.js): each band [in0, in1, out0, out1] (an instance's
-// info.w), each chunk's shift to the copy of the world nearest the eye (its info.y, scene feet in x and y).
+// info.w), each chunk's shift to the copy of the world nearest the eye (its info.y, scene feet in x and y) and the middle
+// of its square (z and w). The last one's w is how far from the eye a chunk goes to the world's other side, 0 where none
+// does (and in the forest's, forest.rs, which has no such entry).
 @group(2) @binding(0) var<storage, read> veg_bands: array<vec4<f32>>;
 @group(2) @binding(1) var<storage, read> veg_shifts: array<vec4<f32>>;
+#endif
+
+#ifdef VEG_FADE
+// Over how many feet a chunk fades before it goes to the world's other side.
+const VEG_WRAP_FADE_FT: f32 = 400.0;
 #endif
 
 #ifdef CP3
@@ -166,7 +176,7 @@ struct VertexOut {
     @location(10) lamp_facing: vec3<f32>,
 #endif
 #ifdef VEG_FADE
-    // How much of the instance its band shows (`vVegFade`).
+    // How much of the instance its band shows (`vVegFade`), below 0 as it fades in with distance (a far card).
     @location(11) veg_fade: f32,
 #endif
 #ifdef CP3
@@ -322,8 +332,17 @@ fn vs_main(v: VertexIn, @builtin(instance_index) ii: u32) -> VertexOut {
         let d = distance(inst.model[3].xyz + offset, view.eye.xyz);
         let rise = select(step(band.x, d), clamp((d - band.x) / (band.y - band.x), 0.0, 1.0), band.y > band.x);
         let fall = select(1.0 - step(band.z, d), 1.0 - clamp((d - band.z) / (band.w - band.z), 0.0, 1.0), band.w > band.z);
-        out.veg_fade = rise * fall;
-        if out.veg_fade <= 0.0 {
+        var shown = rise * fall;
+        // A chunk is drawn at the copy of the world nearest the eye alone: half a world off it goes to the other side, all
+        // its trees at once. It fades before, and in again there.
+        let half_world = veg_shifts[arrayLength(&veg_shifts) - 1u].w;
+        if half_world > 0.0 {
+            let shift = veg_shifts[inst.info.y];
+            let off = abs(shift.zw + shift.xy - view.eye.xz);
+            shown *= clamp((half_world - max(off.x, off.y)) / VEG_WRAP_FADE_FT, 0.0, 1.0);
+        }
+        out.veg_fade = select(shown, -shown, rise < 1.0);
+        if shown <= 0.0 {
             out.clip = vec4<f32>(2.0, 2.0, 2.0, 1.0);
         }
     }
@@ -369,11 +388,21 @@ fn vs_main(v: VertexIn, @builtin(instance_index) ii: u32) -> VertexOut {
 }
 
 @fragment
+#ifdef SUN_PRE
+fn fs_main(in: VertexOut, @builtin(front_facing) front: bool) -> @location(0) vec2<u32> {
+#else
 fn fs_main(in: VertexOut, @builtin(front_facing) front: bool) -> @location(0) vec4<f32> {
+#endif
 #ifdef VEG_FADE
-    // A fade as a dither over the picture (interleaved gradient noise).
-    if in.veg_fade < 1.0 && in.veg_fade <= fract(52.9829189 * fract(dot(in.clip.xy, vec2<f32>(0.06711056, 0.00583715)))) {
-        discard;
+    // A fade as a dither over the picture (interleaved gradient noise), another each frame where the temporal
+    // anti-aliasing gathers them. What fades in with distance takes the pixels what fades out leaves, so between a model
+    // and its card nothing behind shows through.
+    if abs(in.veg_fade) < 1.0 {
+        let at = in.clip.xy + 5.588238 * view.rt.x * view.rt.y;
+        let noise = fract(52.9829189 * fract(dot(at, vec2<f32>(0.06711056, 0.00583715))));
+        if select(in.veg_fade <= noise, -in.veg_fade < 1.0 - noise, in.veg_fade < 0.0) {
+            discard;
+        }
     }
 #endif
     // The texture cycle (track-scene.js `cycleTexture`): its frames in consecutive layers, the one it shows now.
@@ -566,6 +595,20 @@ fn fs_main(in: VertexOut, @builtin(front_facing) front: bool) -> @location(0) ve
         var shadow = 1.0;
         var occlusion = 1.0;
 #ifndef BACKDROP
+#ifdef SUN_PRE
+        // The sun's rays' start (sun_pass.wgsl): where the shadow below is read. SUN_PRE_ALL: wherever the part is lit, as
+        // a normal map (Community Patch 3's, a PBR material's) may turn the face to the sun.
+        var asks = dot(n, view.sun.xyz) > 0.0 || foliage > 0.0;
+        if (in.inst_flags & 2u) != 0u {
+            asks = asks && view.cab_shadow.x != 0.0;
+        }
+#ifdef SUN_PRE_ALL
+        asks = true;
+#endif
+        if asks {
+            return sun_from(normalize(in.normal), in.depth, (in.inst_flags & 3u) == 1u);
+        }
+#endif
 #ifdef RT_SHADOWS
         // OMC: with the ray-traced sun a camera-facing card takes the shadows of all but the cards, which stand turned to
         // the sun in the scene the rays see (view.wgsl `sun_shadow_of`), so its own does not cross it.
@@ -574,11 +617,11 @@ fn fs_main(in: VertexOut, @builtin(front_facing) front: bool) -> @location(0) ve
         let no_sun = 3u;
 #endif
         if (dot(n, view.sun.xyz) > 0.0 || foliage > 0.0) && (in.inst_flags & no_sun) == 0u {
-            shadow = sun_shadow_of(in.world, normalize(in.normal), in.depth, (in.inst_flags & 1u) != 0u);
+            shadow = sun_shadow_at(in.clip.xy, in.world, normalize(in.normal), in.depth, (in.inst_flags & 1u) != 0u);
         }
         // The 3D cockpit with cockpit shadows: the darker of the track's shadow and the cab's own, as Community Patch 4.
         if (in.inst_flags & 2u) != 0u && view.cab_shadow.x != 0.0 && dot(n, view.sun.xyz) > 0.0 {
-            shadow = min(cab_sun(in.world, normalize(in.normal)), sun_shadow_of(in.world, normalize(in.normal), in.depth, false));
+            shadow = min(cab_sun(in.world, normalize(in.normal)), sun_shadow_at(in.clip.xy, in.world, normalize(in.normal), in.depth, false));
         }
         // OMC's wet and dirty trucks: what a truck's part keeps of the sky where it shades itself (1 elsewhere).
         occlusion *= grime_occlusion;
@@ -735,6 +778,10 @@ fn fs_main(in: VertexOut, @builtin(front_facing) front: bool) -> @location(0) ve
 #ifdef START_LAMPS
     rgb += lamp_glow;
 #endif
+#ifdef SUN_PRE
+    // Nothing here takes the sun: no ray.
+    return vec2<u32>(0u);
+#else
 #ifndef BACKDROP
     // A 4x4 Evolution lens group's glow (renderer.rs `GLOW_INSTANCE`): light added to the picture, not tone mapped, and
     // dimmed by the fog's cover as the classic fog has it (atmosphere.js `classicFogDims`).
@@ -784,6 +831,7 @@ fn fs_main(in: VertexOut, @builtin(front_facing) front: bool) -> @location(0) ve
     return vec4<f32>(fog_volume(rgb, in.world, in.depth, in.clip.xy), cover);
 #else
     return vec4<f32>(fog_mix(rgb, in.depth), c.a);
+#endif
 #endif
 #endif
 }

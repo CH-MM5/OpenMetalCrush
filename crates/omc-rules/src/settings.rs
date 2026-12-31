@@ -654,6 +654,9 @@ pub struct Settings {
     pub cp4_hit_spin: bool,
     pub cp4_substeps_offline: bool,
     pub cp4_shadow_shells: bool,
+    /// The trees and grass of a track's .VEG and 4x4 Evolution's trees cast the sun's shadow in the shadow maps (the rays'
+    /// is `rt_vegetation_shadows`). From the next race.
+    pub cp4_vegetation_shadows: bool,
     pub cp4_waterfalls: bool,
     pub cp4_waterfall_droplets: bool,
     pub cp4_terrain_normal_always: bool,
@@ -738,6 +741,9 @@ pub struct Settings {
     /// Zero keeps the legacy algorithm. V2 quality ranges from 1 through 4.
     pub rt_gi_quality: u8,
     pub rt_lamp_shadows: bool,
+    /// The trees and grass stand in the way of the shadows', the ambient occlusion's and the bounced light's rays; off,
+    /// only the reflections see them. On by default, it does nothing without one of the parts above.
+    pub rt_vegetation_shadows: bool,
     /// OMC desktop graphics additions (not in OpenMTM2): the realistic sky in place of the game's painted one, and the
     /// weather's clouds in it at a quality step (0 none to 3 High; omc-rules `sky`, docs/SKY.md). Off by default, from
     /// the next race.
@@ -949,6 +955,7 @@ impl Default for Settings {
             cp4_hit_spin: false,
             cp4_substeps_offline: false,
             cp4_shadow_shells: true,
+            cp4_vegetation_shadows: true,
             cp4_waterfalls: true,
             cp4_waterfall_droplets: true,
             cp4_terrain_normal_always: false,
@@ -1010,6 +1017,7 @@ impl Default for Settings {
             rt_gi: false,
             rt_gi_quality: 0,
             rt_lamp_shadows: false,
+            rt_vegetation_shadows: true,
             realistic_sky: false,
             cloud_quality: crate::sky::DEFAULT_CLOUD_QUALITY,
             random_clouds: true,

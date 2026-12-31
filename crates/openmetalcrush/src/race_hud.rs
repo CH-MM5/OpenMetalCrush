@@ -311,8 +311,10 @@ impl RaceHud {
                     dashboard(&mut c, cp, &art, s);
                 }
                 // The mirror's picture over the dashboard (its own layer in race.js), turned half a circle: the
-                // picture of the view back, mirrored left to right.
+                // picture of the view back, mirrored left to right. Over black: a cut-out's edges leave less than a whole
+                // alpha in that picture, and what is behind the mirror would show through every leaf.
                 if let Some((dst, [tw, th])) = s.mirror {
+                    c.hud.shapes.push(omc_render::HudShape::Rect { rect: dst, color: [0, 0, 0, 255] });
                     c.hud.shapes.push(omc_render::HudShape::Image { image: omc_render::MIRROR_IMAGE, src: [tw as f32, 0.0, -(tw as f32), th as f32], dst, color: [255; 4] });
                 }
             }

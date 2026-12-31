@@ -343,10 +343,22 @@ Not in OpenMTM2 (WebGPU has no ray queries). On a card that traces rays, the sun
 water and in the puddles, the ambient occlusion and the lamps' shadows and beams can each be traced in place of
 OpenMTM2's way of drawing them; all off by default, settings `rtShadows`, `rtReflections`, `rtAmbientOcclusion`,
 `rtLampShadows` (kept in the settings JSON, which OpenMTM2 leaves alone). Off, the picture is OpenMTM2's. See
-`docs/RAY_TRACING.md`.
+`docs/RAY_TRACING.md`. "Ray-traced vegetation shadows" (`rtVegetationShadows`, on by default) goes with them: off, the plants
+and trees stand in no ray's way but the reflections'. "Vegetation shadows" (`cp4VegetationShadows`), for the shadow maps,
+is in both games.
 
 Code: `omc_render::rt`, `shaders/rt.wgsl`, `rt_shade.wgsl`, `rt_texels.wgsl`; Options' Ray tracing rows in
 `omc_ui::panels::options`.
+
+## OMC's own: what a frame leaves out
+
+The picture is OpenMTM2's but for the last two. `docs/RENDER_HOOKS.md` has where each is made.
+
+- The mirrors', the replays' and the headset's pictures draw only what is in their view. OpenMTM2 needs no code for it:
+  three.js culls each mesh for each camera.
+- A version 6 track's own ground on the 8 ft grid (without "Smooth terrain") is drawn in chunks of 1,024 ft with a coarse
+  level beyond 2,400 ft; OpenMTM2 draws it whole, two million triangles.
+- "Realistic water" mirrors grass only within 150 ft of the eye; its waves blur what is farther.
 
 ## OMC's own: realistic sky and volumetric clouds (desktop)
 

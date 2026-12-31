@@ -439,8 +439,27 @@ keeps the art's places wherever the art has the control.
 - **OpenMTM2:** none; `src/render/sun-shadows.js` casts each chunk by the level it shows.
 - **What happened in OMC:** with Natural light only the ground's plain level (the game's facets) cast, so smoothed hills
   threw faceted shadows with hard edges over their rounded shape.
-- **OMC:** fixed (2026-12-05): `renderer.rs` casts the copy the camera is in by the fine level where it covers every
-  chunk (the static cascades are recorded once, so not chunk by chunk), the other copies by the facets.
+- **OMC:** fixed (2026-12-05), and chunk by chunk as OpenMTM2 since 2026-12-30: `ground.rs` `Ground::casts` takes each
+  chunk by the level it may show before the cascade's kept copy is drawn again.
+
+### Every shadow copy drawn again as plants come into reach
+
+- **OpenMTM2:** `src/render/vegetation.js` `update` told `src/render/track-scene.js` to draw every cascade's kept copy
+  again (`bumpShadowStatic`) in each frame that a chunk of Community Patch 4's plants moved, came into its band or left it.
+- **What happened:** driving on a track with thick vegetation, the kept copies were drawn afresh all the time, with all
+  of the track's plants in them.
+- **Both:** fixed (2026-12-30). A copy holds the plants as far past their bands as the eye goes before it is drawn again,
+  only those its light meets, and only a caster that goes to another copy of the world has it drawn again.
+
+### Trees see-through between model and card, and far ones gone at once
+
+- **OpenMTM2:** `src/render/vegetation.js`: a model fading out and its card fading in were dithered with the same noise, so
+  halfway both left the same half of the pixels open; and a chunk went to the copy of the world on its other side at once,
+  half a world off, which a long view has in sight.
+- **What happened:** a coarse pattern of holes in every tree between 900 and 1,000 ft, and squares of far trees that came
+  and went.
+- **Both:** fixed (2026-12-30). The card takes the pixels the model leaves, the noise moves by the frame under TAA, and a
+  chunk fades over 400 ft before it goes to the other side.
 
 ### The blimp flies through raised drivable surfaces
 

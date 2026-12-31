@@ -76,7 +76,9 @@ place in the lights and the paint (`SkyTones`), at most white as a painted sky's
   billows. The layer curves with the earth. Along each pixel's way through it, the march takes the weather's steps
   (Low 40, Medium 56, High 96), and from each point in a cloud a few steps toward the sun; the light is scattered by
   two lobes (forward and back), in three octaves for the light scattered many times, with the sky's light from above
-  and the ground's from below, and a storm's dark underside. Far clouds fade into the sky behind them.
+  and the ground's from below, and a storm's dark underside. Far clouds fade into the sky behind them. The heaps' noise
+  is at most 1, so where the layer's profile is under the weather's cut no noise is read (`cloud_density`); the picture
+  is the same.
 - **At a fraction of the size.** The clouds are marched at a quarter (Low) or half (Medium, High) of the scene's
   width and height, each frame from a point of its own along the way, and gathered over the frames: last frame's
   picture taken to where the clouds now are and held to this frame's neighbours. A cut (the eye moving 300 ft in a

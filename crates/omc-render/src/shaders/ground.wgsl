@@ -12,7 +12,10 @@
 //    neighbouring cells where their materials meet ("Where materials meet"), and the ground the tires pressed down in
 //    soft ground (the soft ground's map, "Ruts in soft ground").
 // Without the three switches this is the Off preset's ground.
-#import omc::view::{view, fog_mix, view_depth, sun_shadow}
+#import omc::view::{view, fog_mix, view_depth, sun_shadow_at}
+#ifdef SUN_PRE
+#import omc::view::sun_from
+#endif
 #ifdef REALISTIC_SKY
 #import omc::view::sky_round_uv
 #else
@@ -845,7 +848,11 @@ fn ground_pbr_env(way: vec3<f32>, roughness: f32) -> vec3<f32> {
 #endif
 
 @fragment
+#ifdef SUN_PRE
+fn fs_main(in: VertexOut, @builtin(front_facing) front: bool) -> @location(0) vec2<u32> {
+#else
 fn fs_main(in: VertexOut, @builtin(front_facing) front: bool) -> @location(0) vec4<f32> {
+#endif
     // Derivatives first, in uniform control flow.
     let flat_n = normalize(cross(dpdx(in.world), dpdy(in.world)));
     let wx = dpdx(in.world);
@@ -1105,7 +1112,12 @@ fn fs_main(in: VertexOut, @builtin(front_facing) front: bool) -> @location(0) ve
         }
         var shadow = 1.0;
         if dot(n, view.sun.xyz) > 0.0 {
-            shadow = sun_shadow(in.world, normalize(in.normal), in.depth);
+#ifdef SUN_PRE
+            // The sun's rays' start (sun_pass.wgsl).
+            return sun_from(normalize(in.normal), in.depth, false);
+#else
+            shadow = sun_shadow_at(in.clip.xy, in.world, normalize(in.normal), in.depth, false);
+#endif
         }
 #ifdef GROUND_PBR
         let pbr_dist = distance(view.eye.xyz, in.world);
@@ -1208,6 +1220,10 @@ fn fs_main(in: VertexOut, @builtin(front_facing) front: bool) -> @location(0) ve
         rgb = rgb * (1.0 - mirrored_a) + emitted;
 #endif
     }
+#ifdef SUN_PRE
+    // Nothing here takes the sun: no ray.
+    return vec2<u32>(0u);
+#else
     rgb = tone(rgb);
 #ifdef VOLUMETRIC
 #ifdef FADE_SOLID
@@ -1218,5 +1234,6 @@ fn fs_main(in: VertexOut, @builtin(front_facing) front: bool) -> @location(0) ve
 #endif
 #else
     return vec4<f32>(fog_mix(rgb, in.depth), tex.a);
+#endif
 #endif
 }
