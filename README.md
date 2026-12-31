@@ -177,6 +177,7 @@ Tags name the OpenMTM2 version and the build: `v0.7.5_b1` is the first build of 
 | `crates/omc-net` | multiplayer transports and sessions: online rooms, DirectPlay, CP3 UDP |
 | `crates/mtmnet` | the game's packets, the room protocol and the track checksum, shared with the OpenMTM2 server |
 | `vendor/openphotex` | OpenPhotex's Rust port: Terminal Reality formats and the MTM2 simulation |
+| `vendor/wgpu-hal` | wgpu's GPU layer with one crash fix for Direct3D 12 from a later wgpu (`OMC_PATCH.md` there) |
 
 ## Development
 
