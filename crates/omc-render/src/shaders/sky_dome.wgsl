@@ -80,20 +80,23 @@ fn stars(dir: vec3<f32>) -> vec3<f32> {
 // The sun's or the moon's disc along `dir`.
 fn disc(dir: vec3<f32>) -> vec3<f32> {
     let r = sky.disc.w;
-    let cosine = dot(dir, sky.sun.xyz);
+    let cosine = dot(dir, sky.lights.yzw);
     let off = acos(clamp(cosine, -1.0, 1.0));
-    if off > r * 1.6 {
+    // The halo belongs behind clouds, just like the lunar disc.
+    if off > r * select(1.6, 8.0, sky.sun.w > 0.5) {
         return vec3<f32>(0.0);
     }
     let edge = 1.0 - smoothstep(r * 0.92, r * 1.04, off);
     if sky.sun.w > 0.5 {
         // The moon: lit on the side away from where the sun would be, by its phase, with darker seas.
         let x = clamp(off / r, 0.0, 1.0);
-        let side = normalize(cross(sky.sun.xyz, vec3<f32>(0.0, 1.0, 0.0)) + vec3<f32>(1e-4));
-        let across = dot(dir - sky.sun.xyz * cosine, side) / max(r, 1e-5);
+        let side = normalize(cross(sky.lights.yzw, vec3<f32>(0.0, 1.0, 0.0)) + vec3<f32>(1e-4));
+        let across = dot(dir - sky.lights.yzw * cosine, side) / max(r, 1e-5);
         let lit = smoothstep(-0.1, 0.1, across - (1.0 - 2.0 * sky.misc.y));
         let seas = 0.82 + 0.18 * sin(across * 7.0 + 1.3) * sin(dot(dir, vec3<f32>(9.0, 13.0, 5.0)) / r);
-        return sky.disc.rgb * edge * mix(0.03, 1.0, lit) * seas * (1.0 - 0.25 * x * x);
+        let halo = 0.14 * exp(-0.62 * off / r) * (1.0 - smoothstep(6.0, 8.0, off / r));
+        return sky.disc.rgb * (vec3<f32>(edge * mix(0.03, 1.0, lit) * seas * (1.0 - 0.25 * x * x))
+            + vec3<f32>(0.72, 0.84, 1.0) * halo);
     }
     // The sun: darker toward its rim, as it looks.
     let x = clamp(off / r, 0.0, 1.0);

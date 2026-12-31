@@ -83,7 +83,7 @@ fn cover_map(render: &omc_assets::render_data::RenderData) -> Option<CoverMap> {
 pub fn weather_art(vfs: &PodSet, render: &omc_assets::render_data::RenderData, enhanced: bool) -> WeatherScene {
     let drops: Option<Vec<omc_assets::image::Image>> = ["NDROP1", "NDROP2", "NDROP3"].iter().map(|s| omc_assets::effects_art::load_effect_image(vfs, s)).collect();
     let flakes = omc_assets::effects_art::load_effect_image(vfs, "SNOFLAKS").map(|i| Sheet { width: i.width as u32, height: i.height as u32, rgba: i.rgba, cells: [4, 4] });
-    WeatherScene { drops: drops.and_then(|d| join_sheets(&d, true)), flakes, flare: if enhanced { flare_art(vfs) } else { None }, ground_map: ground_map(render), cover: cover_map(render), fog_floor: None, backdrops: false }
+    WeatherScene { drops: drops.and_then(|d| join_sheets(&d, true)), flakes, flare: if enhanced { Some(flare_art(vfs).unwrap_or_default()) } else { None }, ground_map: ground_map(render), cover: cover_map(render), fog_floor: None, backdrops: false }
 }
 
 /// The fog's floor (omc-rules `fog_floor`) over `ground` (game feet) along the course's straights; None where the world

@@ -48,6 +48,13 @@ fn rig_for(weather: i32, indoor: bool) -> Rig {
     if indoor {
         return FLOODLIT;
     }
+    if crate::weather::sunrise(weather) {
+        let mut morning = RIGS[6];
+        morning.sun = [1.0, 0.69, 0.47];
+        morning.elevation_deg = Some(7.);
+        morning.sun_strength *= weather_look(plain_weather(weather)).sun;
+        return morning;
+    }
     if weather >= FIRST_PAIR {
         // At a time of day of its own the time's rig, its sun and shadow as weak as the weather's clouds leave them.
         let (sky, time) = (plain_weather(weather), RIGS[dark_of(weather) as usize]);
@@ -185,6 +192,13 @@ pub fn sun_direction(weather: i32, to_sun: [f64; 3], indoor: bool) -> [f64; 3] {
     let (bx, bz) = if flat > 1e-4 { (unit[0] / flat, unit[2] / flat) } else { (1.0, 0.0) };
     let e = deg.to_radians();
     [bx * e.cos(), e.sin(), bz * e.cos()]
+}
+
+/// Turn the track bearing once, before the sky and lighting each adjust the elevation.
+/// A track with a vertical sun uses +x at dusk, so use -x at sunrise.
+pub fn morning_sun([x, y, z]: [f64; 3]) -> [f64; 3] {
+    let bearing = if x.hypot(z) < 1e-4 { [-1.0, 0.0, 0.0] } else { [-x, y, -z] };
+    sun_direction(crate::weather::TimeOfDay::Sunrise.scene(0), bearing, false)
 }
 
 /// Whether the sun is below the horizon (`sunBelowHorizon`): then it gives no direct light.
@@ -335,6 +349,16 @@ mod tests {
         let shade = luma(r.sky) / std::f64::consts::PI / level;
         assert!(shade > 0.2 && shade < 0.34, "{shade}");
         assert_eq!(r.shadow, 1.0);
+    }
+
+    #[test]
+    fn sunrise_faces_away_from_dusk() {
+        for level in [[1.0, 1.0, -1.0], [0.0, 1.0, 0.0]] {
+            let dawn = morning_sun(level);
+            let dusk = sun_direction(6, level, false);
+            near(dawn[1].asin().to_degrees(), 7.0, 1e-9);
+            assert!(dawn[0] * dusk[0] + dawn[2] * dusk[2] < 0.0);
+        }
     }
 
     #[test]

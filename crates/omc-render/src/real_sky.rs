@@ -605,7 +605,13 @@ impl RealSky {
             let (bright, radius) = if look.air.moon { (if self.hdr { 1.6 } else { 0.95 }, MOON_RADIUS) } else { (if self.hdr { DISC_LIGHT as f64 } else { 1.0 }, SUN_RADIUS) };
             let hue = if look.air.moon { [1.0, 0.97, 0.9] } else { [1.0; 3] };
             let lit_disc = [0, 1, 2].map(|i| through[i] / most * bright * hue[i] * (through[i] > 0.0) as u8 as f64);
-            u.disc = v3(lit_disc, radius as f32);
+            // A rainy sky still needs overcast attenuation with cloud marching disabled.
+            let overcast = match crate::sun_flare::celestial_for(f.weather) {
+                crate::sun_flare::Celestial::None => 0.0,
+                _ if omc_rules::weather::plain_weather(f.weather) == 4 => 0.035,
+                _ => 1.0,
+            };
+            u.disc = v3(lit_disc.map(|v| v * overcast), radius as f32);
         }
         let dt = self.last_time.map(|l| (f.time_s - l).clamp(0.0, 0.25)).unwrap_or(0.0);
         self.last_time = Some(f.time_s);
@@ -652,7 +658,8 @@ impl RealSky {
         // w: the sky drawn darker at Dusk, Night and Pitch Black (`light_rig::real_sky_shade`).
         u.misc = [self.hdr as u32 as f32, MOON_PHASE, look.clouds.size_ft as f32, crate::light_rig::real_sky_shade(f.weather, f.night)];
         u.track = track;
-        u.lights = [crate::light_rig::real_sky_lights(f.weather), 0.0, 0.0, 0.0];
+        let disc = omc_rules::sky::visible_disc(f.weather, sun);
+        u.lights = [crate::light_rig::real_sky_lights(f.weather), disc[0] as f32, disc[1] as f32, disc[2] as f32];
         q.write_buffer(&self.buffer, 0, bytemuck::bytes_of(&self.uniform));
         if eye {
             self.last = Some((turn_lens, f.eye, f.forward));

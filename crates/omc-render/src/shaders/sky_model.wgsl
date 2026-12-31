@@ -50,6 +50,7 @@ struct SkyParams {
     misc: vec4<f32>,
     // x how bright the stars and the sun's or the moon's disc are drawn (light_rig.rs `real_sky_lights`: Night's sky
     // is darker than its stars, `real_sky_shade`).
+    // yzw: visible disc direction for its placement and cloud occlusion.
     lights: vec4<f32>,
     // The track's own sky (omc-rules `ambience`): x 1 where it is drawn, in Clear weather; y 1 where it has colours of
     // its own, 0 where its picture alone lies over the air.

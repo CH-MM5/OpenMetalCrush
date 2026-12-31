@@ -36,6 +36,7 @@ pub const fn weather_code(sky: i32, time: i32) -> i32 {
 pub const fn plain_weather(weather: i32) -> i32 {
     match weather {
         0..=5 => weather,
+        FIRST..=LAST => weather - FIRST,
         9..=23 => (weather - FIRST_PAIR) / 3 + 1,
         _ => 0,
     }
@@ -45,6 +46,7 @@ pub const fn plain_weather(weather: i32) -> i32 {
 pub const fn time_of(weather: i32) -> i32 {
     match weather {
         6..=8 => weather - 5,
+        FIRST..=LAST => 1,
         9..=23 => (weather - FIRST_PAIR) % 3 + 1,
         _ => 0,
     }
@@ -131,8 +133,58 @@ const fn look_at(sky: WeatherLook, dark: WeatherLook) -> WeatherLook {
     }
 }
 
+/// The race clock is local to a single-player race. The track and simulation
+/// always receive their original weather numbers.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum TimeOfDay {
+    #[default]
+    Day,
+    Sunrise,
+}
+
+impl TimeOfDay {
+    pub fn for_track(self, mask: Option<u32>) -> Self {
+        if self == Self::Day { return self; }
+        let (_, times) = allowed_pairs(mask);
+        if times.contains(&0) && times.contains(&1) { self } else { Self::Day }
+    }
+
+    /// Sunrise is a visual override. Replays, rooms and track masks keep their existing codes.
+    pub fn scene(self, weather: i32) -> i32 {
+        if self == Self::Sunrise && (0..SKY_COUNT).contains(&weather) { FIRST + weather } else { weather }
+    }
+}
+
+const FIRST: i32 = 32;
+const LAST: i32 = FIRST + SKY_COUNT - 1;
+
+pub const fn sunrise(w: i32) -> bool { w >= FIRST && w <= LAST }
+
+/// Use the track's dusk artwork where there is no separate morning texture.
+pub fn lighting_preset(w: i32) -> i32 { if sunrise(w) { 6 } else { w } }
+
+const MORNING: [WeatherLook; SKY_COUNT as usize] = {
+    let mut out = [LOOKS[6]; SKY_COUNT as usize];
+    let mut i = 0;
+    while i < out.len() {
+        let sky = LOOKS[i];
+        let mut look = look_at(sky, LOOKS[6]);
+        if sky.fog_end_ft.is_some() {
+            let [r, g, b] = sky.fog_color;
+            look.fog_color = [(r as f64 * 0.76) as u8, (g as f64 * 0.61) as u8, (b as f64 * 0.57) as u8];
+        }
+        out[i] = look;
+        i += 1;
+    }
+    out
+};
+
 /// A weather's look, clear for an unknown one.
 pub fn weather_look(weather: i32) -> &'static WeatherLook {
+    if sunrise(weather) {
+        return &MORNING[(weather - FIRST) as usize];
+    }
     WEATHER_LOOK.get(weather.max(0) as usize).unwrap_or(&WEATHER_LOOK[0])
 }
 
@@ -264,5 +316,41 @@ mod tests {
         assert_eq!(resolve_weather(code, both), code);
         assert_eq!(resolve_weather(code, Some(1 | 1 << 4)), 4);
         assert_eq!(resolve_weather(code, Some(1 | 1 << 7)), 7);
+    }
+
+    #[test]
+    fn sunrise_requires_day_and_dusk_and_leaves_existing_times_alone() {
+        use TimeOfDay::{Day, Sunrise};
+        assert_eq!(Sunrise.for_track(Some(1)), Day);
+        assert_eq!(Sunrise.for_track(Some(1 << 6)), Day);
+        assert_eq!(Sunrise.for_track(Some(1 | 1 << 6)), Sunrise);
+        for w in 0..WEATHER_CODES {
+            assert_eq!(Day.scene(w), w);
+            if w >= SKY_COUNT { assert_eq!(Sunrise.scene(w), w); }
+        }
+    }
+
+    #[test]
+    fn sunrise_round_trips_separately_from_the_weather() {
+        use crate::settings::{Settings, WeatherChoice};
+        let original = Settings::from_json(r#"{"weather":5}"#);
+        assert_eq!(original.time_of_day, TimeOfDay::Day);
+        let saved = Settings { time_of_day: TimeOfDay::Sunrise, ..original };
+        let loaded = Settings::from_json(&saved.to_json());
+        assert_eq!(loaded.time_of_day, TimeOfDay::Sunrise);
+        assert_eq!(loaded.weather, WeatherChoice::Fixed(5));
+    }
+
+    #[test]
+    fn sunrise_is_separate_from_public_codes() {
+        for sky in 0..6 {
+            let w = TimeOfDay::Sunrise.scene(sky);
+            assert!(w >= WEATHER_CODES && sunrise(w));
+            assert_eq!(plain_weather(w), sky);
+            assert_eq!(weather_look(w).rain, sky == 4);
+            assert_eq!(weather_look(w).snow, sky == 5);
+            assert_eq!(dark_of(w), 6);
+        }
+        for w in 0..WEATHER_CODES { assert!(!sunrise(w)); }
     }
 }

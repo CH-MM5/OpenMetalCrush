@@ -446,8 +446,11 @@ impl Renderer {
             }
         }
 
-        let mut level_sun = Vec3::from(sun);
         let mut light_scene = self.track.as_ref().and_then(|t| t.light_scene);
+        let mut level_sun = Vec3::from(sun);
+        if omc_rules::weather::sunrise(f.light.weather) && !light_scene.is_some_and(|s| s.indoor) {
+            level_sun = glam::DVec3::from_array(omc_rules::lighting::morning_sun(level_sun.as_dvec3().to_array())).as_vec3();
+        }
         // The realistic sky (real_sky.rs) as the desktop's frame works it out (renderer.rs `render`), for the eyes'
         // middle: its clouds marched once for both eyes, through a lens as wide as the two together (`both_eyes_fov`),
         // at the eyes' sharpness. The menus' preview windows draw no realistic sky.
