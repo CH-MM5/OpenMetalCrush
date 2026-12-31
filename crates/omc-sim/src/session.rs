@@ -534,6 +534,8 @@ pub struct ObjectHit {
 #[derive(Debug, Clone, Copy, Default)]
 struct TruckSound {
     impact: f64,
+    suspension_cue: [f64; 2],
+    wall_work: f64,
     bottoming: f64,
     collide: f64,
     crash: f64,
@@ -573,6 +575,8 @@ pub struct Sound {
     pub collide: f64,
     pub crash: f64,
     pub impact: f64,
+    pub suspension_cue: [f64; 2],
+    pub wall_work: Option<f64>,
     pub hit: Option<ObjectHit>,
     pub clearance: f64,
     pub splash: bool,
@@ -3824,7 +3828,13 @@ impl Session {
                 self.fly_truck(i);
                 continue;
             }
+            let speed = closing_at_hull(&self.trucks[i].state);
             self.step_truck_physics(i);
+            let t = &mut self.trucks[i];
+            if speed > 0. && t.state.heli_timer <= 0. {
+                let work = stock_contact_work(speed, t.state.impact_force, t.params.mass_slug, dt);
+                t.snd.wall_work = t.snd.wall_work.max(work);
+            }
         }
         for &k in &self.stirring {
             step_box(&mut self.level_boxes[k], &self.world.ground, dt);
@@ -3871,6 +3881,15 @@ impl Session {
         // Each truck's own ground: the wheels meet the same one the hull does.
         for i in 0..n {
             self.post_step_truck_physics(i);
+            let truck = &mut self.trucks[i];
+            if truck.flight.is_none() && truck.state.heli_timer <= 0. && truck.state.collision_frame > 2. {
+                for tire in &truck.state.tires {
+                    let cues = stock_travel_cues(tire.compression, tire.extension_rate, tire.on_ground);
+                    for (peak, cue) in truck.snd.suspension_cue.iter_mut().zip(cues) {
+                        *peak = (*peak).max(cue);
+                    }
+                }
+            }
         }
         // The world is a torus: a truck that has left it comes in at the other side; the state it is drawn from goes
         // with it.
@@ -6788,6 +6807,8 @@ impl Session {
             collide: t.snd.collide,
             crash: t.snd.crash,
             impact: t.snd.impact,
+            suspension_cue: t.snd.suspension_cue,
+            wall_work: Some(t.snd.wall_work),
             hit: t.snd.hit,
             clearance: s.pos[1] - g.height(s.pos[0], s.pos[2]),
             splash: t.snd.splash,
@@ -7608,5 +7629,70 @@ mod heli_drop_tests {
         let mut beside = [2.0, 40.0, 20.0];
         raise_heli_drop(&mut beside, &deck, 8192.0);
         assert_eq!(beside[1], 40.0);
+    }
+}
+
+// Audio-only observer. Stock solvers expose net force, which includes
+// support and overlap correction. Only an approaching contact can make a knock.
+fn closing_at_hull(s: &Mtm2TruckState) -> f64 {
+    if s.contact_count == 0 || s.heli_timer > 0. {
+        return 0.;
+    }
+    let [roll, pitch, yaw] = s.rates;
+    let mut fastest = 0_f64;
+    for (j, &depth) in s.depths.iter().enumerate() {
+        if depth < -0.25 {
+            continue;
+        }
+        let k = 3 * j;
+        // Tire support is heard through the suspension. Keep upright barriers.
+        if j >= 12 && s.normals[k + 1].abs() > 0.1 {
+            continue;
+        }
+        let (x, y, z) = (s.contact_points[k], s.contact_points[k + 1], s.contact_points[k + 2]);
+        let v = body_to_world(&s.matrix, &[s.bvel[0] + yaw * z - roll * y, s.bvel[1] + roll * x - pitch * z, s.bvel[2] + pitch * y - yaw * x]);
+        let mut approach = 0.;
+        for a in 0..3 {
+            let surface = s.contact_vel.as_ref().map_or(0., |vel| vel[k + a]);
+            approach -= (v[a] - surface) * s.normals[k + a];
+        }
+        fastest = fastest.max(approach);
+    }
+    fastest
+}
+
+// Estimate audible work, bounded by incoming kinetic energy. The stock
+// force includes friction and recovery. It never supplies a speed by itself.
+fn stock_contact_work(speed: f64, force: f64, mass: f64, dt: f64) -> f64 {
+    if speed <= 0.7 || force <= 0. || mass <= 0. || dt <= 0. {
+        return 0.;
+    }
+    0.5 * speed * (force * dt).min(mass * speed)
+}
+
+fn stock_travel_cues(compression: f64, extension: f64, grounded: bool) -> [f64; 2] {
+    if grounded && compression > 0. {
+        [((-extension - 1.4) / 19.).clamp(0., 1.), 0.]
+    } else if compression <= 1e-6 {
+        [0., 0.38 * ((extension - 3.) / 16.).clamp(0., 1.)]
+    } else {
+        [0.; 2]
+    }
+}
+
+#[cfg(test)]
+mod stock_cue_tests {
+    use super::*;
+    #[test]
+    fn support_and_slow_corrections_are_quiet() {
+        for v in [-3., 0., 0.5] {
+            assert_eq!(stock_contact_work(v, 1e8, 300., 0.01), 0.);
+        }
+        assert_eq!(stock_contact_work(10., 1e8, 300., 0.01), 15000.);
+        assert_eq!(stock_contact_work(10., 0., 300., 0.01), 0.);
+        assert_eq!(stock_travel_cues(0.4, 0., true), [0.; 2]);
+        assert_eq!(stock_travel_cues(0.2, 10., false), [0.; 2]);
+        assert!(stock_travel_cues(0., 10., false)[1] > 0.);
+        assert!(stock_travel_cues(0.3, -10., true)[0] > 0.);
     }
 }

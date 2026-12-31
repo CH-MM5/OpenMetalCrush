@@ -17,5 +17,6 @@ serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["float_roundtrip"] }
 
 [dev-dependencies]
+omc-audio = { path = "../omc-audio" }
 base64 = "0.22"
 omc-sim = { path = "../omc-sim", features = ["fixtures"] }

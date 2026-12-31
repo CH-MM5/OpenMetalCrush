@@ -44,6 +44,9 @@ pub fn sit_game(bytes: &[u8], title: &str) -> Option<String> {
 /// The game of an archive from what it holds (`detectArchiveGame`): its first track script, else its Terminal Velocity,
 /// Fury3 or Hellbender levels, else its vehicles.
 pub fn detect_archive_game(archive: &PodArchive, read: &dyn Fn(&PodEntry) -> Option<Vec<u8>>) -> Option<String> {
+    if crate::sounds::evo2_bank(archive) {
+        return Some("EVO2".into());
+    }
     if let Some(e) = archive.entries.iter().find(|e| is_track_script(e)) {
         return sit_game(&read(e)?, &pod_path_title(&e.normalized_name));
     }
