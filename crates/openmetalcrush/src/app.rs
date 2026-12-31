@@ -351,6 +351,16 @@ pub struct App {
     mode_action: Option<String>,
     /// Wheels damage's news for the player (race.js `looseWheelsFrame`).
     wheels_news: crate::race_mode::WheelsNews,
+    /// The player's wheel-loss state changes during the race as `(session clock, wheels missing)`, for the Mudroom
+    /// photo chooser's guaranteed shot of the most wheels off and for hiding those wheels in the captured frame.
+    wheel_timeline: Vec<(f64, [bool; 4])>,
+    /// The player's wheels missing on the previous frame.
+    wheel_mask_seen: [bool; 4],
+    /// New highs of the player's non-wheel damage (parts off/hanging, axles, body damage zones) as
+    /// `(session clock, score)`, for the photo chooser's guaranteed shot of the worst damage.
+    damage_peaks: Vec<(f64, u32)>,
+    /// The highest damage score seen so far this race.
+    damage_peak_seen: u32,
     /// How many of the imported mutators' messages the player was told (`SimFrame::extension_messages`).
     extension_messages_seen: usize,
     prompt: Option<String>,
@@ -541,6 +551,10 @@ impl App {
             watched_over: false,
             mode_action: None,
             wheels_news: Default::default(),
+            wheel_timeline: Vec::new(),
+            wheel_mask_seen: [false; 4],
+            damage_peaks: Vec::new(),
+            damage_peak_seen: 0,
             extension_messages_seen: 0,
             prompt: None,
             shot: None,
@@ -1432,6 +1446,10 @@ impl App {
         self.loose_parts = Default::default();
         self.truck_flags = Default::default();
         self.wheels_news = Default::default();
+        self.wheel_timeline.clear();
+        self.wheel_mask_seen = [false; 4];
+        self.damage_peaks.clear();
+        self.damage_peak_seen = 0;
         self.extension_messages_seen = 0;
         self.lamps = vec![omc_rules::truck_lights::lamps_at_start(omc_rules::truck_lights::weather_lamps(self.weather)); self.truck_count];
         let sim = sim_thread::spawn(race.session);
@@ -2045,6 +2063,48 @@ impl App {
                 race_message(&mut self.chat, &mut self.caption, &self.shell.settings, message.say(&self.shell.strings()), 4.0);
             }
             self.extension_messages_seen = self.extension_messages_seen.max(frame.extension_messages.len());
+            // Remember the player's wheel losses and other bad damage during the race, for the Mudroom photo picker.
+            if let Some(race) = &frame.race {
+                let slot = self.desk.borrow().player;
+                if let Some(wheels) = &frame.wheels {
+                    if let Some(arr) = wheels
+                        .get("trucks")
+                        .and_then(|t| t.get(slot))
+                        .and_then(|t| t.get("wheels"))
+                        .and_then(serde_json::Value::as_array)
+                    {
+                        let mut mask = [false; 4];
+                        for (w, m) in mask.iter_mut().enumerate() {
+                            *m = arr.get(w).and_then(serde_json::Value::as_f64).is_some_and(|x| x < 0.0);
+                        }
+                        if mask != self.wheel_mask_seen && race.clock.is_finite() {
+                            self.wheel_mask_seen = mask;
+                            self.wheel_timeline.push((race.clock, mask));
+                        }
+                    }
+                }
+                let mut score = 0u32;
+                if let Some(d) = frame.damage.get(slot) {
+                    score += omc_rules::replay::damage_zones(d.code).iter().map(|(_, level)| *level).sum::<u32>();
+                }
+                if let Some(parts) = frame.parts.as_ref().and_then(|p| p.trucks.get(slot)).copied().flatten() {
+                    score += parts.off.count_ones() * 5 + parts.hanging.count_ones() * 4;
+                }
+                if let Some(axles) = frame
+                    .wheels
+                    .as_ref()
+                    .and_then(|w| w.get("trucks"))
+                    .and_then(|t| t.get(slot))
+                    .and_then(|t| t.get("axles"))
+                    .and_then(serde_json::Value::as_array)
+                {
+                    score += axles.iter().filter(|a| a.as_bool() == Some(true)).count() as u32 * 3;
+                }
+                if score > self.damage_peak_seen && race.clock.is_finite() {
+                    self.damage_peak_seen = score;
+                    self.damage_peaks.push((race.clock, score));
+                }
+            }
             // Wheels damage's news (`looseWheelsFrame`), as the caption's.
             if let Some(w) = &frame.wheels {
                 let strings = self.shell.strings();
@@ -4010,7 +4070,7 @@ impl App {
         self.bodies_lent = true;
         // Over the picture: the names, the caption and the version mark (`race_hud::replay_layer`), then the panels'
         // egui pass with the controls' bar.
-        let (shell, pads, race_hud, window) = (&mut self.shell, &mut self.pads, &self.race_hud, &run.window);
+        let (shell, pads, race_hud, window, parity_ui) = (&mut self.shell, &mut self.pads, &self.race_hud, &run.window, &mut self.parity_ui);
         let strings = shell.strings();
         let ppp = window.scale_factor();
         let mut bar = crate::replay_bar::BarOut::default();

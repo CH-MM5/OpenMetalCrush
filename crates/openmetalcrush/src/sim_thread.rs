@@ -1064,6 +1064,8 @@ fn run(mut session: Session, rx: Receiver<SimCommand>, mut out: Writer<SimFrame>
     // Off until the app sets the race's switch.
     let mut damage = crate::truck_damage::SimDamage::new(0, false);
     let mut heli_path = HeliPathMode::Off;
+    let mut hard_ghosts: Vec<HardGhostState> = Vec::new();
+    let mut ghost_arm_at = HARD_GHOST_ARM_DELAY;
     let mut first: Option<SimCommand> = None;
     let mut net: Option<Sender<NetReply>> = None;
     // What Wheels damage's dents and pit crews were taken so far (`dentsSeen`, `pitsSeen`).

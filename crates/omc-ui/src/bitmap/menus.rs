@@ -33,6 +33,8 @@ pub enum Route {
     Multiplayer,
     /// The room's drag weekend (`net-weekend`).
     NetWeekend,
+    /// The Mudroom Events wall (OMC only).
+    Mudroom,
 }
 
 /// What a screen's frame leads to.

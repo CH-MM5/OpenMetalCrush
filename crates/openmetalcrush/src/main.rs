@@ -15,6 +15,7 @@ mod menu_preview;
 mod menu_race;
 mod menu_sound;
 mod mudroom_sync;
+mod nn_autopilot;
 mod name_sight;
 mod lobby_missing;
 mod net;

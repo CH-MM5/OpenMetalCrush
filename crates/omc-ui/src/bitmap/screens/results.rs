@@ -334,7 +334,7 @@ mod tests {
         h.results = Some(RaceResults {
             request: req,
             rows: vec![ResultRow { place: 1, name: "Ann".into(), truck_name: "Bigfoot".into(), file: "BIGFOOT.TRK".into(), player: true, finished: true, race_time: 60.0, best: 20.0, ..Default::default() }],
-            replay: false, note: None, hall: None,
+            replay: false, note: None, hall: None, mutators: Vec::new(),
         });
         let net = NetView::default();
         let (mut s, _) = h.with(&net, |ctx| Results::new(ctx));
@@ -407,6 +407,7 @@ mod tests {
             replay: true,
             note: None,
             hall: None,
+            mutators: Vec::new(),
         };
         let catalog = Catalog::default();
         let mut off = data();

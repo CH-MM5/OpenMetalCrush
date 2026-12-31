@@ -2569,8 +2569,9 @@ impl Game {
             net: None,
             game_mode: String::new(),
             ghost: None,
+            conditions: None,
         };
-        let built = Built { entrants: Vec::new(), player_slot: None, sit_text: None, laps: 1, tile_overlap: overlap.unwrap_or(true), grid: Vec::new(), net: Vec::new(), mode: None, mutators: Vec::new(), ghost_models: Vec::new() };
+        let built = Built { entrants: Vec::new(), player_slot: None, sit_text: None, laps: 1, tile_overlap: overlap.unwrap_or(true), grid: Vec::new(), net: Vec::new(), mode: None, mutators: Vec::new(), ghost_models: Vec::new(), ghost_trucks: Vec::new() };
         // Built on a worker thread behind the loading board, as a race; a fly-by has no skill.
         let strings = panels.strings();
         let (race, _) = race_and_skill(&t.name, -1, &|tag, args| strings.t(tag, args));
@@ -2722,7 +2723,7 @@ impl Game {
                     ghost: None,
                     conditions: None,
                 });
-                let built = Built { entrants: Vec::new(), player_slot: None, sit_text: None, laps: 1, tile_overlap: true, grid: Vec::new(), net: Vec::new(), mode: None, mutators: Vec::new(), ghost_models: Vec::new() };
+                let built = Built { entrants: Vec::new(), player_slot: None, sit_text: None, laps: 1, tile_overlap: true, grid: Vec::new(), net: Vec::new(), mode: None, mutators: Vec::new(), ghost_models: Vec::new(), ghost_trucks: Vec::new() };
                 self.start_race_now(race, times, built, request);
             }
             Err(e) => self.alert(&e),

@@ -109,6 +109,8 @@ pub struct Args {
     pub menu: Option<String>,
     /// An online room's invite link (`--invite`, OpenMTM2's `?room=CODE&server=address`).
     pub invite: Option<String>,
+    /// A Mudroom event URL, its `openmetalcrush://` link, or an event slug (`--mudroom`).
+    pub mudroom: Option<String>,
     /// A panel opened over the menus (`--panel`, a dev check): pod-manager, kpodman-lite[:lists|:prefs|:about],
     /// extensions[:<id>] (Options' Extension Manager, on that extension's settings).
     pub panel: Option<String>,

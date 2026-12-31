@@ -539,6 +539,8 @@ pub struct Settings {
     /// OMC's local Options window height. Saved independently of the options draft.
     pub options_window_height: u32,
     pub pod_window_height: u32,
+    /// Which settings categories are shared by all players (Options, Data, Settings).
+    pub shared_settings: crate::player_settings::SharedSettings,
     pub developer: bool,
     pub sound: SoundSettings,
     pub commentary: bool,
@@ -868,6 +870,7 @@ impl Default for Settings {
             skin: Skin::Auto,
             options_window_height: OPTIONS_DEFAULT_HEIGHT,
             pod_window_height: OPTIONS_DEFAULT_HEIGHT,
+            shared_settings: Default::default(),
             developer: false,
             sound: SoundSettings::default(),
             commentary: true,

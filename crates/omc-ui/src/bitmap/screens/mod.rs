@@ -51,6 +51,7 @@ pub fn make(route: &Route, ctx: &mut MenuContext) -> Box<dyn Screen> {
         Route::Rooms { invite } => Box::new(rooms::Rooms::new(ctx, invite.clone())),
         Route::Multiplayer => Box::new(multiplayer::Multiplayer::new(ctx)),
         Route::NetWeekend => Box::new(net_weekend::NetWeekendScreen::new(ctx)),
+        Route::Mudroom => Box::new(mudroom::Mudroom::new(ctx)),
     }
 }
 

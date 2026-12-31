@@ -489,7 +489,7 @@ pub fn build_with(
     // The announcer and truck voices know the solid ghosts as their recorded drivers, in session-truck order.
     let sound_entrants: Vec<(String, String)> = entrants.iter().cloned().chain(hard_ghosts.iter().cloned()).collect();
     let world_ft = session.world.world_ft;
-    let mut sound = crate::race_audio::prepare(vfs, &build, &sit, weather, &entrants, world_ft);
+    let mut sound = crate::race_audio::prepare(vfs, &build, &sit, weather, &sound_entrants, world_ft);
     sound.extension_sounds = extension_sounds;
     let effects = crate::race_effects::prepare(vfs, &build, true);
     let mut replay = crate::replay::race_replay_with_detail(&sit, weather, detail_level as f64, entrants, &build.replay, &build.sim.checkpoints);
@@ -560,7 +560,7 @@ pub fn build_with(
             out
         })
         .unwrap_or_default();
-    Ok((race, times, Built { entrants: by_slot, player_slot, sit_text, laps: req.laps, tile_overlap, grid, net: net_seated, mode, mutators, ghost_models }))
+    Ok((race, times, Built { entrants: by_slot, player_slot, sit_text, laps: req.laps, tile_overlap, grid, net: net_seated, mode, mutators, ghost_models, ghost_trucks }))
 }
 
 #[cfg(test)]
@@ -659,6 +659,7 @@ mod tests {
             track: track.into(), mode: mode.into(), laps: 2, difficulty: 1, opponents: (0..31).map(|i| own[i % own.len()].clone()).collect(), weather: Some(0), free_roam: false,
             truck: "BIGFOOT.TRK".into(), setup: None, demo: false, spectator: false, tournament: false, ai_speed: None, drag: None, net: None, game_mode: game_mode.into(),
             ghost: None,
+            conditions: None,
         };
         let mut s = 7u64;
         let mut random = move || {
