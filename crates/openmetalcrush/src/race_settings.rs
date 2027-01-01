@@ -30,6 +30,7 @@ pub fn rig_settings(s: &Settings, camera_system: Option<&str>) -> RigSettings {
         camera_clearance: s.camera_clearance,
         follow_slope: s.camera_follow_slope,
         advanced_follow_hill: s.advanced_follow_hill,
+        balanced_follow_hill: s.balanced_follow_hill,
         momentary_cockpit_look_back: s.momentary_cockpit_look_back,
         momentary_external_look_back: s.momentary_external_look_back,
         chase_fov: Some(s.chase_fov),
@@ -151,10 +152,12 @@ mod tests {
         s.short_view_cycle = true;
         s.camera_tilt_swap = true;
         s.momentary_external_look_back = false;
+        s.set_hill_following(omc_rules::settings::HillFollowing::Balanced);
         let r = rig_settings(&s, Some("mtm2"));
         assert_eq!(r.camera_system, "mtm2");
         assert_eq!(r.short_view_cycle, Some(vec![0, 1, 2]));
         assert!(r.tilt_swap);
+        assert!(r.advanced_follow_hill && r.balanced_follow_hill && !r.follow_slope);
         assert!(r.momentary_cockpit_look_back && !r.momentary_external_look_back);
         let p = PadSettings::of(&s);
         assert!((p.rumble_strength - 0.7).abs() < 1e-9);

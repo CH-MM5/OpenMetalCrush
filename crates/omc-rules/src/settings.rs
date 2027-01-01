@@ -618,12 +618,14 @@ pub struct Settings {
     pub short_views: Vec<u32>,
     pub camera_clearance: bool,
     /// "Follow the slope" (OMC's own, user 2026-12-07): the chase camera keeps its angle to the truck up and down
-    /// hills, as Wreckfest's does; off, MTM2's camera, level with the horizon. Hill Following's Classic
+    /// hills, as Wreckfest's does; off, MTM2's camera, level with the horizon. Hill Following's Standard
     /// (`hill_following`), the default until 2026-12-25.
     pub camera_follow_slope: bool,
-    /// Hill Following's Advanced: the chase camera reads the road ahead. On by default and in the OpenMTM2 preset, off in
+    /// Hill Following's Aggressive: the chase camera reads the road ahead. On by default and in the OpenMTM2 preset, off in
     /// the classic ones (user 2026-12-25).
     pub advanced_follow_hill: bool,
+    /// Balanced blends Standard and Aggressive. Keep the old advanced flag for older settings readers.
+    pub balanced_follow_hill: bool,
     pub drag_roster: Vec<DragEntry>,
     pub drag_roster_size: u32,
     pub ai_names: Vec<String>,
@@ -930,6 +932,7 @@ impl Default for Settings {
             camera_clearance: true,
             camera_follow_slope: false,
             advanced_follow_hill: true,
+            balanced_follow_hill: false,
             drag_roster: Vec::new(),
             drag_roster_size: 8,
             ai_names: Vec::new(),
@@ -1302,25 +1305,27 @@ pub enum CameraWheelAction {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum HillFollowing {
     Off,
-    Classic,
-    Advanced,
+    Standard,
+    Balanced,
+    Aggressive,
 }
 
 impl Settings {
     pub fn hill_following(&self) -> HillFollowing {
-        // Prioritize Advanced when loading files with both flags set.
+        // Preserve the old priority when loading files with both legacy flags set.
         if self.advanced_follow_hill {
-            HillFollowing::Advanced
+            if self.balanced_follow_hill { HillFollowing::Balanced } else { HillFollowing::Aggressive }
         } else if self.camera_follow_slope {
-            HillFollowing::Classic
+            HillFollowing::Standard
         } else {
             HillFollowing::Off
         }
     }
 
     pub fn set_hill_following(&mut self, mode: HillFollowing) {
-        self.camera_follow_slope = mode == HillFollowing::Classic;
-        self.advanced_follow_hill = mode == HillFollowing::Advanced;
+        self.camera_follow_slope = mode == HillFollowing::Standard;
+        self.advanced_follow_hill = matches!(mode, HillFollowing::Balanced | HillFollowing::Aggressive);
+        self.balanced_follow_hill = mode == HillFollowing::Balanced;
     }
 
     fn resolve_hill_settings(mut self) -> Self {
@@ -1488,8 +1493,7 @@ pub fn apply_mtm1_classic(s: &mut Settings) {
     s.look = Look::Enhanced;
     s.hd_weather = false;
     s.camera_clearance = true;
-    s.advanced_follow_hill = false;
-    s.camera_follow_slope = false;
+    s.set_hill_following(HillFollowing::Off);
     s.camera_system = "mtm1".into();
     s.ai_behaviour = AiBehaviour::Mtm1;
     s.shift_in_auto = false;
@@ -1542,8 +1546,7 @@ pub fn apply_mtm2_classic(s: &mut Settings) {
     s.backdrops = true;
     s.graphics = GraphicsChoice::Off;
     s.camera_clearance = true;
-    s.advanced_follow_hill = false;
-    s.camera_follow_slope = false;
+    s.set_hill_following(HillFollowing::Off);
     s.camera_system = "mtm2".into();
     s.ai_behaviour = AiBehaviour::Mtm2;
     s.shift_in_auto = false;
@@ -1582,8 +1585,7 @@ pub fn apply_open_mtm2(s: &mut Settings) {
     s.hd_weather = true;
     s.reflections = true;
     s.camera_clearance = true;
-    s.advanced_follow_hill = true;
-    s.camera_follow_slope = false;
+    s.set_hill_following(HillFollowing::Aggressive);
     s.ground_box_grain = false;
     s.camera_system = "omtm2".into();
     s.ai_behaviour = AiBehaviour::Omtm2;
@@ -1653,11 +1655,12 @@ mod tests {
     #[test]
     fn hill_modes_are_exclusive_and_survive_reload() {
         let mut s = Settings::default();
-        assert_eq!(s.hill_following(), HillFollowing::Advanced);
-        for mode in [HillFollowing::Advanced, HillFollowing::Classic, HillFollowing::Off] {
+        assert_eq!(s.hill_following(), HillFollowing::Aggressive);
+        for mode in [HillFollowing::Aggressive, HillFollowing::Balanced, HillFollowing::Standard, HillFollowing::Off] {
             s.set_hill_following(mode);
-            assert_eq!(s.camera_follow_slope, mode == HillFollowing::Classic);
-            assert_eq!(s.advanced_follow_hill, mode == HillFollowing::Advanced);
+            assert_eq!(s.camera_follow_slope, mode == HillFollowing::Standard);
+            assert_eq!(s.advanced_follow_hill, matches!(mode, HillFollowing::Balanced | HillFollowing::Aggressive));
+            assert_eq!(s.balanced_follow_hill, mode == HillFollowing::Balanced);
             assert_eq!(read_options_file(&options_file(&s, "")).unwrap().hill_following(), mode);
             assert_eq!(Settings::from_json(&serde_json::to_string(&s).unwrap()).hill_following(), mode);
         }
@@ -1668,22 +1671,29 @@ mod tests {
         let old = Settings { camera_follow_slope: true, advanced_follow_hill: true, ..Default::default() };
         for s in [Settings::from_json(&serde_json::to_string(&old).unwrap()),
                   read_options_file(&options_file(&old, "")).unwrap()] {
-            assert!(s.advanced_follow_hill && !s.camera_follow_slope);
+            assert!(s.advanced_follow_hill && !s.camera_follow_slope && !s.balanced_follow_hill);
         }
     }
 
     #[test]
     fn advanced_hill_following_is_the_default_and_an_old_off_stays_off() {
-        assert_eq!(load(json!({})).hill_following(), HillFollowing::Advanced);
-        assert_eq!(load(json!({ "cameraFollowSlope": true })).hill_following(), HillFollowing::Advanced);
+        assert_eq!(load(json!({})).hill_following(), HillFollowing::Aggressive);
+        assert_eq!(load(json!({ "cameraFollowSlope": true })).hill_following(), HillFollowing::Aggressive);
         assert_eq!(load(json!({ "cameraFollowSlope": false })).hill_following(), HillFollowing::Off);
         // A choice made since is kept.
-        assert_eq!(load(json!({ "cameraFollowSlope": true, "advancedFollowHill": false })).hill_following(), HillFollowing::Classic);
+        assert_eq!(load(json!({ "cameraFollowSlope": true, "advancedFollowHill": false })).hill_following(), HillFollowing::Standard);
         let mut s = Settings::default();
-        apply_mtm2_classic(&mut s);
-        assert_eq!(s.hill_following(), HillFollowing::Off);
+        for preset in [apply_mtm1_classic, apply_mtm2_classic] {
+            s.set_hill_following(HillFollowing::Balanced);
+            preset(&mut s);
+            assert_eq!(s.hill_following(), HillFollowing::Off);
+            assert!(!s.balanced_follow_hill);
+        }
+        s.set_hill_following(HillFollowing::Balanced);
         apply_open_mtm2(&mut s);
-        assert_eq!(s.hill_following(), HillFollowing::Advanced);
+        assert_eq!(s.hill_following(), HillFollowing::Aggressive);
+        assert!(!s.balanced_follow_hill);
+        assert_eq!(load(json!({ "cameraFollowSlope": false, "advancedFollowHill": false, "balancedFollowHill": true })).hill_following(), HillFollowing::Off);
     }
 
     fn load(v: Value) -> Settings {

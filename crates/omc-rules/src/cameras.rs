@@ -435,6 +435,8 @@ pub struct ChaseOptions<'a> {
     /// "Follow the slope": the camera keeps its angle to the truck up and down hills (needs `matrix`).
     pub follow_slope: bool,
     pub advanced_follow_hill: bool,
+    /// Blend body slope and terrain preview instead of using either alone.
+    pub balanced_follow_hill: bool,
     /// The truck's size against its own (Tiny trucks): seen from that share of the distance, aimed at that share of the
     /// height.
     pub truck_scale: f64,
@@ -457,6 +459,7 @@ impl Default for ChaseOptions<'_> {
             matrix: None,
             follow_slope: false,
             advanced_follow_hill: false,
+            balanced_follow_hill: false,
             truck_scale: 1.0,
         }
     }
@@ -636,8 +639,9 @@ impl ChaseCamera {
         // Sample the rendered terrain before resolving clearance and line of sight.
         // Keep the original orbit for front, side and aerial views. Fade out during manual turns.
         let advanced = o.advanced_follow_hill && matches!(mode, 1 | 2 | 8 | 10..=12 | 14 | 15 | 17..=19);
+        let balanced = o.advanced_follow_hill && o.balanced_follow_hill;
         let mut aim = 0.0;
-        let slope = if advanced {
+        let preview_slope = if advanced {
             let blend = smooth(((facing - yaw).cos() - 0.25) / 0.65);
             let (grade, bias) = hill_preview(origin, self.previous_pos, facing, o.speed_ft, dt, height, o.deck);
             self.previous_pos = Some(origin);
@@ -647,14 +651,17 @@ impl ChaseCamera {
             let eased = old + (grade - old) * k;
             let framing = old_bias + (bias - old_bias) * k;
             self.preview = Some((eased, framing));
-            self.slope = None;
             aim = framing * blend;
             eased * blend
         } else {
             self.previous_pos = None;
             self.preview = None;
-            match (o.follow_slope, o.matrix.as_ref()) {
-                (true, Some(matrix)) => {
+            0.0
+        };
+        // Smooth both corrections independently in Balanced, then mix the angles before resolving clearance.
+        let body_slope = if balanced || (!advanced && o.follow_slope) {
+            match o.matrix.as_ref() {
+                Some(matrix) => {
                     let want = truck_slope(matrix, yaw, facing);
                     let s = match self.slope {
                         None => want,
@@ -668,6 +675,17 @@ impl ChaseCamera {
                     0.0
                 }
             }
+        } else {
+            self.slope = None;
+            0.0
+        };
+        let slope = if balanced {
+            aim *= 0.5;
+            (body_slope + preview_slope) * 0.5
+        } else if advanced {
+            preview_slope
+        } else {
+            body_slope
         };
         let pitch = (player_pitch - slope).clamp(angle(CAMERA_PITCH_MIN) - slope.max(0.0), angle(CAMERA_PITCH_MAX));
         let at = |t: f64, p: f64| [pos[0] - facing.sin() * p.cos() * t, pos[1] + p.sin() * t, pos[2] - facing.cos() * p.cos() * t];
@@ -936,6 +954,49 @@ mod tests {
         // The line to the road 60 feet ahead clears the lip at z=12.
         let lip = |a: [f64;3]| a[1] + (-24.0-a[1])*(12.0-a[2])/(60.0-a[2]);
         assert!(lip(base) < 0.0 && lip(down) > 0.0);
+    }
+
+    #[test]
+    fn balanced_is_the_midpoint_of_the_two_smoothed_corrections() {
+        let mut standard = ChaseCamera::new();
+        let mut balanced = ChaseCamera::new();
+        let mut aggressive = ChaseCamera::new();
+        // Approach a crest, pass over a drop and change truck pitch independently of the terrain.
+        let ground = |_: f64, z: f64| {
+            if z < 12.0 { 0.0 } else if z < 40.0 { (z - 12.0) * 0.4 } else { 11.2 - (z - 40.0) * 0.5 }
+        };
+        let angle_from = |p: [f64; 3], c: [f64; 3]| (c[1] - p[1]).atan2((c[0] - p[0]).hypot(c[2] - p[2]));
+        for i in 0..90 {
+            let p = [0.0, ground(0.0, i as f64) + 30.0, i as f64];
+            let body = ChaseOptions { matrix: Some(pitched((i as f64 * 0.15).sin() * 12.0)), speed_ft: 60.0, ..plain() };
+            let a = standard.update(2, p, 0.0, &ground, 1.0 / 60.0,
+                &ChaseOptions { follow_slope: true, ..body }).unwrap();
+            let b = balanced.update(2, p, 0.0, &ground, 1.0 / 60.0,
+                &ChaseOptions { advanced_follow_hill: true, balanced_follow_hill: true, ..body }).unwrap();
+            let c = aggressive.update(2, p, 0.0, &ground, 1.0 / 60.0,
+                &ChaseOptions { advanced_follow_hill: true, ..body }).unwrap();
+            assert_eq!(balanced.slope, standard.slope);
+            assert_eq!(balanced.preview, aggressive.preview);
+            near(angle_from(p, b.position), (angle_from(p, a.position) + angle_from(p, c.position)) * 0.5, 1e-9);
+            let framing = |v: CameraPlace| (v.target[1] - p[1]).atan2((v.position[0] - p[0]).hypot(v.position[2] - p[2]));
+            near(framing(b), framing(c) * 0.5, 1e-9);
+        }
+    }
+
+    #[test]
+    fn balanced_does_not_preview_terrain_in_front_views() {
+        let p = [0.0, 30.0, 0.0];
+        let ground = |_: f64, z: f64| -(z - 12.0).max(0.0);
+        let mut cam = ChaseCamera::new();
+        let body = ChaseOptions { matrix: Some(pitched(20.0)), speed_ft: 60.0, ..plain() };
+        let b = cam.update(5, p, 0.0, &ground, 1.0 / 60.0,
+            &ChaseOptions { advanced_follow_hill: true, balanced_follow_hill: true, ..body }).unwrap();
+        let a = place(5, p, 0.0, &ground, &ChaseOptions { follow_slope: true, ..body });
+        let c = place(5, p, 0.0, &ground, &ChaseOptions { advanced_follow_hill: true, ..body });
+        let pitch = |v: [f64; 3]| (v[1] - p[1]).atan2((v[0] - p[0]).hypot(v[2] - p[2]));
+        near(pitch(b.position), (pitch(a) + pitch(c)) * 0.5, 1e-9);
+        assert_eq!(cam.preview, None);
+        assert_eq!(b.target, p);
     }
 
     #[test]

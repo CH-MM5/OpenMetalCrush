@@ -34,6 +34,7 @@ pub struct RigSettings {
     /// "Follow the slope" (OMC's own): the chase views keep their angle to the truck up and down hills.
     pub follow_slope: bool,
     pub advanced_follow_hill: bool,
+    pub balanced_follow_hill: bool,
     pub momentary_cockpit_look_back: bool,
     pub momentary_external_look_back: bool,
 }
@@ -51,6 +52,7 @@ impl Default for RigSettings {
             look: LookOptions::default(),
             follow_slope: false,
             advanced_follow_hill: false,
+            balanced_follow_hill: false,
             momentary_cockpit_look_back: true,
             momentary_external_look_back: true,
         }
@@ -554,6 +556,7 @@ impl CameraRig {
                     matrix: Some(p.matrix),
                     follow_slope: self.settings.follow_slope,
                     advanced_follow_hill: self.settings.advanced_follow_hill,
+                    balanced_follow_hill: self.settings.balanced_follow_hill,
                     truck_scale: self.truck_scale,
                 };
                 match self.chase.update(mode, p.pos, p.yaw, world.height, dt, &o) {

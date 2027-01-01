@@ -1582,11 +1582,12 @@ impl OptionsPanel {
         let mut hill = s.hill_following();
         let modes = [
             (HillFollowing::Off, t.s("Off")),
-            (HillFollowing::Classic, t.s("Classic")),
-            (HillFollowing::Advanced, t.s("Advanced")),
+            (HillFollowing::Standard, t.s("Standard")),
+            (HillFollowing::Balanced, t.s("Balanced")),
+            (HillFollowing::Aggressive, t.s("Aggressive")),
         ];
         if choose(ui, "opt-hill-following", &t.s("Hill Following"), &mut hill, &modes,
-            Some(&t.s("Off keeps the camera level. Classic follows the truck's pitch (Follow the slope). Advanced reads the terrain ahead to anticipate climbs and crests in rear chase and inertia views (Advanced Follow Hill)."))) {
+            Some(&t.s("Off keeps the camera level. Standard (formerly Classic) follows the truck's pitch. Balanced blends Standard with half the terrain preview and framing of Aggressive. Aggressive (formerly Advanced) anticipates climbs, crests and landings in rear chase and inertia views."))) {
             s.set_hill_following(hill);
         }
         toggle(ui, &t.s("Z-mode cameras"), &mut s.z_mode_cameras, Some(&t.s("Enable the Inertia view and Z-mode track-loading shortcut in any race without GOLD. FOV zoom is independently configurable under Keys and works without this option.")));
