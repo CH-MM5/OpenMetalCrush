@@ -1673,8 +1673,9 @@ impl<'a> Ui<'a> {
     }
 
     /// A small gold trophy (12 x 12 stage pixels, with a one-pixel shade) for a track with a saved Hall of Fame
-    /// recording. The handles, bowl, stem and stepped base read as a cup.
-    fn trophy(&mut self, x: f32, y: f32) {
+    /// recording. The handles, bowl, stem and stepped base read as a cup. Hovering turns it white over a gold tint, as
+    /// OpenMTM2's `.track-hall-open:hover`; an unselected classic row uses the art's darker gold.
+    fn trophy(&mut self, x: f32, y: f32, hovered: bool, classic: bool, selected: bool) {
         const SHAPES: [(f32, f32, f32, f32); 15] = [
             (0.0, 1.0, 1.0, 3.0), (1.0, 1.0, 1.0, 1.0), (1.0, 3.0, 1.0, 1.0),
             (11.0, 1.0, 1.0, 3.0), (10.0, 1.0, 1.0, 1.0), (10.0, 3.0, 1.0, 1.0),
@@ -1682,17 +1683,24 @@ impl<'a> Ui<'a> {
             (5.0, 6.0, 2.0, 2.0),
             (4.0, 8.0, 4.0, 1.0), (3.0, 9.0, 6.0, 1.0), (2.0, 10.0, 8.0, 1.0), (1.0, 11.0, 10.0, 1.0),
         ];
+        let (base, light, shade) = if hovered {
+            (WHITE, WHITE, [0xdd, 0xdd, 0xdd, 255])
+        } else if classic && !selected {
+            ([0x8a, 0x65, 0x00, 255], [0xb0, 0x8a, 0x18, 255], [0x5c, 0x43, 0x00, 255])
+        } else {
+            (GOLD, [0xff, 0xf2, 0xb0, 255], [0xb0, 0x7f, 0x1e, 255])
+        };
         for &(dx, dy, w, h) in &SHAPES {
             self.fill([x + dx - 1.0, y + dy - 1.0, w + 2.0, h + 2.0], [0, 0, 0, 140]);
         }
         for &(dx, dy, w, h) in &SHAPES {
-            self.fill([x + dx, y + dy, w, h], GOLD);
+            self.fill([x + dx, y + dy, w, h], base);
         }
         for &(dx, dy, w, h) in &[(2.0, 0.0, 8.0, 1.0), (2.0, 1.0, 1.0, 3.0), (4.0, 5.0, 2.0, 1.0), (5.0, 6.0, 1.0, 2.0), (2.0, 10.0, 8.0, 1.0)] {
-            self.fill([x + dx, y + dy, w, h], [0xff, 0xf2, 0xb0, 255]);
+            self.fill([x + dx, y + dy, w, h], light);
         }
         for &(dx, dy, w, h) in &[(9.0, 1.0, 1.0, 3.0), (8.0, 4.0, 1.0, 1.0), (1.0, 11.0, 10.0, 1.0)] {
-            self.fill([x + dx, y + dy, w, h], [0xb0, 0x7f, 0x1e, 255]);
+            self.fill([x + dx, y + dy, w, h], shade);
         }
     }
 
@@ -1950,8 +1958,8 @@ impl<'a> Ui<'a> {
         self.list_rows(font, key, r, rows, cols, selected, enabled, false, None, &[])
     }
 
-    /// `list_in`, with a small gold trophy just left of each marked row (outside the list box) whose `marks` entry
-    /// is true. Clicking a row's trophy reports `ListEvent::icon_clicked` instead of picking the row.
+    /// `list_in`, with a small gold trophy before each marked row's name (after its track icon) whose `marks` entry is
+    /// true. Clicking a row's trophy reports `ListEvent::icon_clicked` instead of picking the row.
     #[allow(clippy::too_many_arguments)]
     pub fn list_in_marks(&mut self, font: FontKind, key: &str, r: Rect, rows: &[Vec<String>], cols: &[f32], selected: Option<usize>, enabled: bool, marks: &[bool]) -> ListEvent {
         self.list_rows(font, key, r, rows, cols, selected, enabled, false, None, marks)
@@ -2033,12 +2041,16 @@ impl<'a> Ui<'a> {
         }
         top = top.clamp(0.0, max_top);
         let body = [r[0], r[1], r[2] - if illustrated && n > visible { gutter } else { 0.0 }, r[3]];
-        let mark_w = if marks.iter().any(|&m| m) && !standings { 15.0 } else { 0.0 };
-        if enabled && mark_w > 0.0 && self.click_in([r[0] - mark_w, r[1], mark_w, r[3]]) {
-            if let Some(p) = p {
-                let k = top.floor() as usize + ((p[1] - r[1]) / row_h).floor().max(0.0) as usize;
-                if k < n && marks.get(k).copied().unwrap_or(false) {
+        let first = top.floor() as usize;
+        let drawn = if illustrated { (r[3] / row_h).ceil() as usize } else { visible };
+        let mark_w = if marks.iter().any(|&m| m) && !standings { 19.0 } else { 0.0 };
+        let mark_x = r[0] + if illustrated { 38.0 } else { 3.0 };
+        if enabled && mark_w > 0.0 {
+            for (vis, k) in (first..n).take(drawn).enumerate() {
+                if !marks.get(k).copied().unwrap_or(false) { continue; }
+                if self.click_in([mark_x, r[1] + vis as f32 * row_h, mark_w, row_h]) {
                     ev.icon_clicked = Some(k);
+                    break;
                 }
             }
         }
@@ -2060,8 +2072,6 @@ impl<'a> Ui<'a> {
         }
         self.state.scroll.insert(id, top);
         // Drawn.
-        let first = top.floor() as usize;
-        let drawn = if illustrated { (r[3] / row_h).ceil() as usize } else { visible };
         for (vis, k) in (first..n).take(drawn).enumerate() {
             let start = self.out.over.len();
             let rr = [r[0], r[1] + vis as f32 * row_h, body[2], row_h];
@@ -2085,21 +2095,31 @@ impl<'a> Ui<'a> {
                 }
                 x = rr[0] + if standings { cols[0] } else { 38.0 };
             }
+            let marked = mark_w > 0.0 && marks.get(k).copied().unwrap_or(false);
+            let slot_x = x;
+            if marked { x += mark_w; }
             let last = rows[k].len().saturating_sub(1);
             for (c, cell) in rows[k].iter().enumerate().skip(usize::from(standings)) {
-                let w = if c == last { rr[0] + rr[2] - x - if illustrated { 1.0 } else { 8.0 } } else { cols.get(c).copied().unwrap_or(80.0) };
+                let mut w = if c == last { rr[0] + rr[2] - x - if illustrated { 1.0 } else { 8.0 } } else { cols.get(c).copied().unwrap_or(80.0) };
+                if marked && c == 0 && c != last { w = (w - mark_w).max(0.0); }
                 let color = if Some(k) == selected { WHITE } else if illustrated { [0, 0, 0, 255] } else { TEXT };
                 self.text_in(font, [x, rr[1], w, rr[3]], cell, color, Align::Left);
                 x += w;
             }
-            if mark_w > 0.0 && marks.get(k).copied().unwrap_or(false) {
-                // A gold trophy just left of the row's track icon (outside the list box), for a track with a saved
-                // Hall of Fame recording.
-                self.trophy(r[0] - mark_w, rr[1] + ((rr[3] - 12.0) / 2.0).round());
+            if marked {
+                // A trophy in the row before the track name, after its icon (a track with a saved Hall of Fame
+                // recording). Its 16 x 16 box sits in the 19 px slot before the name; hovering turns it white over a
+                // gold tint.
+                let hover_h = rr[3].min(16.0);
+                let hy = rr[1] + ((rr[3] - hover_h) / 2.0).round();
+                let hover = enabled && self.hovered([slot_x, hy, 16.0, hover_h]);
+                if hover { self.fill([slot_x, hy, 16.0, hover_h], [0xf2, 0xc1, 0x4e, 61]); }
+                let ty = hy + ((hover_h - 12.0) / 2.0).round();
+                self.trophy(slot_x + 2.0, ty, hover, illustrated, Some(k) == selected);
             }
             // Clip the partial last row, including the trophy and icon, to the bottom of the art.
             if vis >= visible {
-                let clip = self.map.to_window([r[0] - mark_w, r[1], r[2] + mark_w, r[3]]);
+                let clip = self.map.to_window([r[0], r[1], body[2], r[3]]);
                 for quad in &mut self.out.over[start..] {
                     let c = quad.clip.get_or_insert(clip);
                     c[3] = c[3].min(clip[1] + clip[3] - c[1]).max(0.0);
