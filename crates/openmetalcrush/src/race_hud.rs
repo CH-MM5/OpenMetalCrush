@@ -584,31 +584,36 @@ impl RaceHud {
                     let col = if next { cm::NEXT_CHECKPOINT_COLOR } else { cm::CHECKPOINT_COLOR };
                     c.line(a, b, line, [col[0], col[1], col[2]], col[3] as f64 / 255.0, false);
                 }
-                let names = cm::name_transparency(st.name_transparency);
-                for g in &s.map_ghosts {
-                    let [x, y] = px(g.pos[0], g.pos[2], true);
-                    let off = x < 6.0 * unit || y < 7.0 * unit || x > w - 6.0 * unit || y > h - 7.0 * unit;
-                    if !off {
-                        for (dx, dy) in [(0.0, 0.0), (1.0, 0.0), (-1.0, 0.0), (0.0, 1.0), (0.0, -1.0)] {
-                            c.rect([x + (dx - 0.5) * unit, y + (dy - 0.5) * unit, unit, unit], [pulse; 3], 1.0);
-                        }
-                        let label = cm::map_label(mode, &MapTruck { truck: &g.truck_name, driver: &g.driver, place: None, summit });
-                        if let (false, Some(font)) = (label.is_empty(), art.hud.as_deref()) {
-                            let colour = cm::map_label_color(s.trucks.len(), s.player);
-                            let saved = c.alpha;
-                            c.alpha *= 1.0 - names;
-                            let sc = unit * 0.6;
-                            let (left, top) = (x - Canvas::width(font, &label, sc) / 2.0, y + 3.0 * unit);
-                            c.text(font, &label, left + unit, top + unit, BLACK, sc);
-                            c.text(font, &label, left, top, colour, sc);
-                            c.alpha = saved;
-                        }
+                let names = 1.0 - cm::name_transparency(st.name_transparency);
+                let off_map = |[x, y]: [f64; 2]| x < 6.0 * unit || y < 7.0 * unit || x > w - 6.0 * unit || y > h - 7.0 * unit;
+                let cross = |c: &mut Canvas, [x, y]: [f64; 2], colour: Rgb| {
+                    for (dx, dy) in [(0.0, 0.0), (1.0, 0.0), (-1.0, 0.0), (0.0, 1.0), (0.0, -1.0)] {
+                        c.rect([x + (dx - 0.5) * unit, y + (dy - 0.5) * unit, unit, unit], colour, 1.0);
                     }
+                };
+                let map_label = |c: &mut Canvas, text: &str, [x, y]: [f64; 2], colour: Rgb| {
+                    let Some(font) = art.hud.as_deref().filter(|_| !text.is_empty()) else { return };
+                    let saved = c.alpha;
+                    c.alpha *= names;
+                    let sc = unit * 0.6;
+                    let (left, top) = (x - Canvas::width(font, text, sc) / 2.0, y + 3.0 * unit);
+                    c.text(font, text, left + unit, top + unit, BLACK, sc);
+                    c.text(font, text, left, top, colour, sc);
+                    c.alpha = saved;
+                };
+                for g in &s.map_ghosts {
+                    let at = px(g.pos[0], g.pos[2], true);
+                    if off_map(at) {
+                        continue;
+                    }
+                    cross(c, at, [pulse; 3]);
+                    let text = cm::map_label(mode, &MapTruck { truck: &g.truck_name, driver: &g.driver, place: None, summit });
+                    map_label(c, &text, at, cm::map_label_color(s.trucks.len(), s.player));
                 }
                 for i in (0..s.trucks.len()).rev() {
                     let t = &s.trucks[i];
                     let [mut x, mut y] = px(t.pos[0], t.pos[2], true);
-                    let off = x < 6.0 * unit || y < 7.0 * unit || x > w - 6.0 * unit || y > h - 7.0 * unit;
+                    let off = off_map([x, y]);
                     let mark = mark_of(i);
                     let arrow = mark.is_some_and(|m| m.1);
                     if off && !arrow {
@@ -630,24 +635,10 @@ impl RaceHud {
                             continue;
                         }
                     } else {
-                        let colour = mark.map_or([pulse; 3], |m| m.0);
-                        for (dx, dy) in [(0.0, 0.0), (1.0, 0.0), (-1.0, 0.0), (0.0, 1.0), (0.0, -1.0)] {
-                            c.rect([x + (dx - 0.5) * unit, y + (dy - 0.5) * unit, unit, unit], colour, 1.0);
-                        }
+                        cross(c, [x, y], mark.map_or([pulse; 3], |m| m.0));
                     }
-                    let label = cm::map_label(mode, &MapTruck { truck: &t.truck_name, driver: &t.driver, place: places[i], summit });
-                    if label.is_empty() {
-                        continue;
-                    }
-                    let Some(font) = art.hud.as_deref() else { continue };
-                    let colour = cm::map_label_color(i, s.player);
-                    let saved = c.alpha;
-                    c.alpha *= 1.0 - names;
-                    let sc = unit * 0.6;
-                    let (left, top) = (x - Canvas::width(font, &label, sc) / 2.0, y + 3.0 * unit);
-                    c.text(font, &label, left + unit, top + unit, BLACK, sc);
-                    c.text(font, &label, left, top, colour, sc);
-                    c.alpha = saved;
+                    let text = cm::map_label(mode, &MapTruck { truck: &t.truck_name, driver: &t.driver, place: places[i], summit });
+                    map_label(c, &text, [x, y], cm::map_label_color(i, s.player));
                 }
                 c.alpha = 1.0;
             }
@@ -770,14 +761,18 @@ impl RaceHud {
                     c.text(font, txt, ox + left, oy + top, colour, label_scale);
                     c.alpha = saved;
                 };
+                let marker = |c: &mut Canvas, x: f64, y: f64, colour: Rgb, alpha: f64| {
+                    c.disc([ox + x, oy + y], 4.5 * u, BLACK, alpha);
+                    c.disc([ox + x, oy + y], 3.0 * u, colour, alpha);
+                };
+                let open_label = |truck: &str, driver: &str, place: Option<u32>| cm::open_map_label(mode, &MapTruck { truck, driver, place, summit });
                 for g in &s.map_ghosts {
-                    let txt = cm::open_map_label(mode, &MapTruck { truck: &g.truck_name, driver: &g.driver, place: None, summit });
+                    let txt = open_label(&g.truck_name, &g.driver, None);
                     let [r, a] = frame(g.pos[0], g.pos[2], true);
                     if let Some([x, y]) = screen(r, a) {
                         let alpha = fade(x, y);
                         if alpha > 0.0 {
-                            c.disc([ox + x, oy + y], 4.5 * u, BLACK, alpha);
-                            c.disc([ox + x, oy + y], 3.0 * u, [255, 255, 255], alpha);
+                            marker(c, x, y, [255, 255, 255], alpha);
                             let colour = if Some(s.trucks.len()) == s.player { [0xff, 0xd2, 0x1f] } else { [255, 255, 255] };
                             label(c, &txt, x, y, colour, name_alpha * alpha);
                         }
@@ -787,7 +782,7 @@ impl RaceHud {
                 order.push(focus.min(s.trucks.len() - 1));
                 for i in order {
                     let t = &s.trucks[i];
-                    let txt = cm::open_map_label(mode, &MapTruck { truck: &t.truck_name, driver: &t.driver, place: places[i], summit });
+                    let txt = open_label(&t.truck_name, &t.driver, places[i]);
                     let colour_of = |i: usize| if Some(i) == s.player { [0xff, 0xd2, 0x1f] } else { [255, 255, 255] };
                     let colour = colour_of(i);
                     if i == focus {
@@ -832,8 +827,7 @@ impl RaceHud {
                     if alpha <= 0.0 {
                         continue;
                     }
-                    c.disc([ox + x, oy + y], 4.5 * u, BLACK, alpha);
-                    c.disc([ox + x, oy + y], 3.0 * u, mark.map_or([255, 255, 255], |m| m.0), alpha);
+                    marker(c, x, y, mark.map_or([255, 255, 255], |m| m.0), alpha);
                     label(c, &txt, x, y, colour, name_alpha * alpha);
                 }
                 c.alpha = 1.0;
