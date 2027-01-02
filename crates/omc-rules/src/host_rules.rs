@@ -25,8 +25,10 @@ pub const HOST_RULE_KEYS: [&str; 16] = [
 pub const AI_RULE_KEYS: [&str; 4] = ["aiBehaviour", "aiSpeed", "opponentFps", "sonicTrucks"];
 
 /// Simulation and driving options shared for a fair replay race that are not room host rules (the room sends
-/// Wheels damage separately, and these stay with each player online). `difficulty` stays a shared rule: in MTM2 it
-/// changes the player's transfer ratio, steering at Rookie and tire wear as well as the computer trucks.
+/// Wheels damage separately, and these stay with each player online). `difficulty` stays a shared rule for rooms and
+/// events: in MTM2 it changes the player's transfer ratio, Rookie analog steering and the friction circle above
+/// Rookie as well as the computer trucks. A live ghost race keeps the driver's own skill level (see
+/// `RaceConditions::apply_to_ghost_settings`).
 pub const EXTRA_RACE_RULE_KEYS: [&str; 14] = [
     "heliResponse", "crashDamage", "looseWheels", "looseWheelsRepairS", "autoShift", "steeringResponse", "steerModel", "steerRange",
     "steerExpo", "steerSpeedSens", "fullAutopilot", "autoStage", "cprSkill", "cp4SubstepsOffline",
@@ -153,7 +155,8 @@ mod tests {
         for key in HOST_RULE_KEYS {
             assert_eq!(is_shared_race_rule(key), !AI_RULE_KEYS.contains(&key), "{key}");
         }
-        // Difficulty stays: MTM2 changes the player's transfer ratio, Rookie steering and tire wear with it.
+        // Difficulty stays a shared room/event rule: MTM2 changes the player's transfer ratio, Rookie analog steering
+        // and the friction circle above Rookie with it; ghost races preserve the live driver's own difficulty.
         assert!(is_shared_race_rule("difficulty"));
         for key in ["heliResponse", "looseWheelsRepairS", "crashDamage", "cp4DragNoHeli"] {
             assert!(is_shared_race_rule(key), "{key}");

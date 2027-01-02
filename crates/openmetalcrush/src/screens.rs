@@ -1388,10 +1388,11 @@ impl Game {
         let (Some(vfs), Some(panels), Some(data)) = (self.vfs.clone(), self.panels.as_ref(), self.data.as_ref()) else { return };
         // A network race runs by the owner's rules over this player's settings, for that race only (race.js
         // `raceRules`, game/host-rules.js `withHostRules`); a Hall of Fame ghost race by the recording's own race
-        // conditions (physics, rescue rules, difficulty, start position: `RaceConditions`).
+        // conditions (physics, rescue rules, start position: `RaceConditions`), while keeping the live driver's own
+        // difficulty.
         let mut settings = omc_rules::host_rules::with_host_rules(&panels.settings, req.net.as_ref().and_then(|n| n.rules.as_ref()));
         if let Some(c) = req.ghost.as_ref().and_then(|g| g.conditions.as_ref()) {
-            c.apply_to_settings(&mut settings);
+            c.apply_to_ghost_settings(&mut settings);
         }
         let name = data.profiles.current_driver().name.clone();
         let catalog = self.catalog.clone();
@@ -2053,7 +2054,9 @@ impl Game {
         let mode = if entry.is_time_attack() || entry.mode.is_empty() { track.race_type.clone() } else { entry.mode.clone() };
         let game_mode = if entry.is_time_attack() { "time-attack".to_string() } else { String::new() };
         let laps = entry.ghost_race_laps();
-        let difficulty = conditions.as_ref().and_then(|c| c.difficulty()).unwrap_or(entry.difficulty.max(0) as u32);
+        // A ghost race uses the live driver's own skill level, not the recording's: a Rookie racing a Professional
+        // ghost stays Rookie, and a Professional racing a Rookie ghost keeps the Professional handling and grip.
+        let difficulty = self.data.as_ref().map_or(1, |d| d.settings.difficulty);
         // The player races with the truck and Garage setup they chose in Driver Check-in and the Garage, not the
         // recorded entry's truck; only the ghost itself keeps the recorded truck's model.
         let (truck, setup) = match self.data.as_ref() {

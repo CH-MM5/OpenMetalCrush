@@ -7,7 +7,8 @@
 //! the simulation and its finish times, so reloading a replay can restore the same physics, CP4/race rules, start
 //! position, helicopter timing and wheel repair time. The shared keys live in `host_rules` (room host rules except
 //! the AI-only ones, plus simulation and driving options), so a new shared rule is picked up automatically. Weather
-//! and detail level are already in the replay header.
+//! and detail level are already in the replay header. `difficulty` is saved for the record and shared event rules; a
+//! live ghost race keeps the driver's own skill level instead.
 
 use crate::host_rules::is_shared_race_rule;
 use crate::settings::{HeliResponse, Physics, Settings};
@@ -31,8 +32,9 @@ pub struct RaceConditions {
 }
 
 impl RaceConditions {
-    /// The conditions of a race built from `s`, with the resolved `physics` and the actual race `difficulty` and
-    /// `start_slot`. AI-only host rules are left out; `difficulty` stays because it changes the player's physics too.
+    /// The conditions of a race built from `s`, with the resolved `physics` and the recorded race `difficulty` and
+    /// `start_slot`. AI-only host rules are left out. `difficulty` is recorded for the board and shared event rules;
+    /// a live race against a recorded ghost uses the driver's own skill level (`apply_to_ghost_settings`).
     pub fn from_settings(s: &Settings, physics: Physics, difficulty: u32, start_slot: Option<usize>) -> RaceConditions {
         let stored = match serde_json::to_value(s) {
             Ok(Value::Object(m)) => m,
@@ -87,6 +89,16 @@ impl RaceConditions {
             .map(|slot| (slot as u32).saturating_add(1))
             .or_else(|| self.rules.get("startPlace").and_then(Value::as_u64).map(|place| place as u32))
             .unwrap_or(0)
+    }
+
+    /// Put these conditions into `s` for a live race against a recorded ghost: each shared rule (physics, CP4 rules,
+    /// helicopter, wheel repair and driving options) and the start position, but not `difficulty`. A Rookie racing a
+    /// Professional recording stays Rookie, and a Professional racing a Rookie recording keeps the Professional
+    /// handling and friction circle.
+    pub fn apply_to_ghost_settings(&self, s: &mut Settings) {
+        let difficulty = s.difficulty;
+        self.apply_to_settings(s);
+        s.difficulty = difficulty;
     }
 
     /// Put these conditions into `s`: each shared rule (physics, CP4 rules, difficulty, helicopter, wheel repair and
@@ -203,6 +215,19 @@ mod tests {
         assert_eq!(back.loose_wheels_repair_s, 12);
         assert_eq!(back.cpr_skill, CprSkill::Professional);
         assert!(back.cp4_substeps_offline && back.cp4_low_speed_neutral);
+    }
+
+    #[test]
+    fn a_ghost_race_keeps_the_live_drivers_own_difficulty() {
+        let pro = RaceConditions::from_settings(&Settings { difficulty: 2, ..Default::default() }, Physics::Cp4, 2, Some(1));
+        let mut rookie = Settings { difficulty: 0, ..Default::default() };
+        pro.apply_to_ghost_settings(&mut rookie);
+        assert_eq!(rookie.difficulty, 0, "a Rookie racing a Professional recording stays Rookie");
+        assert_eq!(rookie.physics, Physics::Cp4, "the recording's shared rules still apply");
+        let rookie_cond = RaceConditions::from_settings(&Settings { difficulty: 0, ..Default::default() }, Physics::Omtm2, 0, None);
+        let mut pro_driver = Settings { difficulty: 2, ..Default::default() };
+        rookie_cond.apply_to_ghost_settings(&mut pro_driver);
+        assert_eq!(pro_driver.difficulty, 2, "a Professional racing a Rookie recording keeps Professional handling");
     }
 
     #[test]
