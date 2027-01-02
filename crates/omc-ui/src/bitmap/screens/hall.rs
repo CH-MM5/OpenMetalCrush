@@ -120,7 +120,7 @@ impl Screen for Hall {
         let mut tip: Option<([f32; 4], String)> = None;
         for (vis, k) in (top..rows.len()).take(drawn).enumerate() {
             let row_y = table[1] + vis as f32 * row_h;
-            if row_y + row_h > table[1] + table[3] {
+            if row_y >= table[1] + table[3] {
                 break;
             }
             let icon_y = (row_y + (row_h - 10.0) / 2.0).round();
