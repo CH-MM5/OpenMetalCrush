@@ -359,7 +359,7 @@ pub const INFO_SHADOW: Shadow = Shadow { dx: 0.0, dy: 1.0, blur: 2.0, color: [0,
 /// `text-shadow: 1px 1px 0 #000` (the Winner's Circle's and the Hall of Fame's lines).
 pub const HARD_SHADOW: Shadow = Shadow { dx: 1.0, dy: 1.0, blur: 0.0, color: [0, 0, 0, 255] };
 /// `text-shadow: 1px 1px 0 #fff` (classic blank keys' labels, matching the stock Continue key art).
-pub const WHITE_SHADOW: Shadow = Shadow { dx: 1.0, dy: 1.0, blur: 0.0, color: [255, 255, 255, 255] };
+pub const WHITE_SHADOW: Shadow = Shadow { dx: 1.0, dy: 1.0, blur: 0.0, color: [255, 255, 255, 190] };
 
 /// What a combo box did this frame (`Ui::combo`).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -1075,7 +1075,7 @@ impl<'a> Ui<'a> {
             };
             self.round_box(r, 5.0, 1.0, top, bottom, edge, Some([255, 255, 255, 54]));
         }
-        self.blank_key_label(FontKind::Button, r, label, color);
+        self.blank_key_label(FontKind::ButtonPrimary, r, label, color);
         if focused && sheet.is_none() {
             self.focus_ring(r);
         }
@@ -1734,7 +1734,7 @@ impl<'a> Ui<'a> {
             (4.0, 8.0, 4.0, 1.0), (3.0, 9.0, 6.0, 1.0), (2.0, 10.0, 8.0, 1.0), (1.0, 11.0, 10.0, 1.0),
         ];
         let color = if hovered {
-            [0, 92, 196, 255]
+            [0, 0, 255, 255]
         } else if classic && !selected {
             [0x8a, 0x65, 0x00, 255]
         } else {
