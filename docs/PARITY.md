@@ -294,8 +294,10 @@ Silent updates to v0.7.5, ported under the same version:
   drawn by `race_hud::engine_hud`. Tests: `evo_engine`, `omc-assets/tests/evo_part_groups.rs`.
 - **Community Patch 4's Hood view (game/hood-eye.js):** `cameras.rs` `cp4_hood_eye`, `TruckRender::hood_eye`; view 20 for every
   truck, an Evolution vehicle at its own eye. In replays too (`replay_views`).
-- **Only in OpenMetalCrush so far (2027-01-01):** Sunrise, the sun's and moon's new discs and glare (PR #66), and Hill Following's
-  Balanced with the names Standard and Aggressive (PR #71).
+- **Sunrise and Hill Following's Balanced (PRs #66 and #71, 2027-01-01) are in both games:** OpenMTM2 `game/weather.js`
+  `sceneWeather`, `game/lighting.js` `morningSun`, `game/cameras.js` `balancedHill`. At Sunrise OpenMTM2 draws Dusk's sky art
+  as it is painted, where `light_rig::sky_shade` halves it.
+- **Only in OpenMetalCrush so far (2027-01-01):** the sun's and moon's new discs and glare (PR #66).
 - **Low cars' chase camera (cameras.js `CAMERA_LINE_FT`):** `cameras.rs` has the same line, starting at least 5 ft over the
   ground, with the same test in both. The dust's shadow read fixed in OpenMTM2 at the same time is WebGL's alone.
 - **Each view's tilt and wheel zoom kept (race.js `keptTilt`, `createCameraLook`'s `saved` and `onZoom`):** a
