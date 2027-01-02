@@ -358,6 +358,8 @@ pub const SOFT_SHADOW: Shadow = Shadow { dx: 0.0, dy: 1.0, blur: 3.0, color: [0,
 pub const INFO_SHADOW: Shadow = Shadow { dx: 0.0, dy: 1.0, blur: 2.0, color: [0, 0, 0, 255] };
 /// `text-shadow: 1px 1px 0 #000` (the Winner's Circle's and the Hall of Fame's lines).
 pub const HARD_SHADOW: Shadow = Shadow { dx: 1.0, dy: 1.0, blur: 0.0, color: [0, 0, 0, 255] };
+/// `text-shadow: 1px 1px 0 #fff` (classic blank keys' labels, matching the stock Continue key art).
+pub const WHITE_SHADOW: Shadow = Shadow { dx: 1.0, dy: 1.0, blur: 0.0, color: [255, 255, 255, 255] };
 
 /// What a combo box did this frame (`Ui::combo`).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -937,6 +939,11 @@ impl<'a> Ui<'a> {
         self.text_in_with(k, r, text, color, align, Some(shadow));
     }
 
+    /// A classic blank key's label, centred with the light drop shadow of the stock Continue key art.
+    pub fn blank_key_label(&mut self, font: FontKind, r: Rect, label: &str, color: [u8; 4]) {
+        self.text_in_shadowed(font, r, label, color, Align::Centre, WHITE_SHADOW);
+    }
+
     /// Text at `(x, y)`. In the game's bitmap fonts it takes a dark edge so it reads over the art; the page's own text
     /// has none (screens.css), so the system fonts draw it plain.
     pub fn text(&mut self, k: FontKind, x: f32, y: f32, text: &str, color: [u8; 4]) -> f32 {
@@ -1029,6 +1036,50 @@ impl<'a> Ui<'a> {
 
     pub fn button_art(&mut self, key: &str, r: Rect, label: &str, style: ButtonStyle, enabled: bool, sound: &'static str, sheet: Option<&Image>) -> bool {
         self.button_art_hit(key, r, r, label, style, enabled, sound, sheet)
+    }
+
+    /// A classic four-state oval blank key with its label drawn over it (normal, pressed, hover, disabled), matching
+    /// the stock Continue key's lettering and light drop shadow. Unlike a `Hotspot` this draws no hover box of its own,
+    /// so the transparent corners of the oval art stay clean. Returns whether it was pressed.
+    pub fn classic_oval_key(&mut self, key: &str, r: Rect, label: &str, enabled: bool, sheet: Option<&Image>) -> bool {
+        #[cfg(test)]
+        self.out.texts.push(label.to_string());
+        let id = Id::of(key);
+        let focused = enabled && self.focusable(id, r);
+        let hover = enabled && self.hovered(r);
+        let (clicked, activated) = if enabled { self.button_pointer(id, r, "STARTOFF") } else { (false, false) };
+        let held = self.state.held_button.is_some_and(|(owner, _)| owner == id);
+        let accepted = enabled && self.accepted(id);
+        let pressed = activated || accepted;
+        if accepted && !clicked {
+            self.state.sounds.push(("STARTOFF", 0.6));
+        }
+        if clicked {
+            self.state.focus = Some(id);
+        }
+        let lit = hover || (focused && self.state.keyboard);
+        let frame = if !enabled { 3 } else if held || accepted || clicked { 1 } else if lit { 2 } else { 0 };
+        let color = if !enabled { [76, 76, 80, 255] } else if lit || pressed { [0, 0, 255, 255] } else { [16, 16, 18, 255] };
+        if let Some(img) = sheet {
+            let fh = img.height as f32 / 4.0;
+            self.image(img, [0.0, frame as f32 * fh, img.width as f32, fh], r, true);
+        } else {
+            let (top, bottom, edge) = if !enabled {
+                ([92, 96, 100, 255], [62, 66, 70, 255], [70, 74, 78, 255])
+            } else if held || accepted || clicked {
+                ([196, 204, 214, 255], [118, 128, 140, 255], [90, 240, 110, 255])
+            } else if lit {
+                ([176, 184, 194, 255], [104, 114, 126, 255], [226, 232, 240, 255])
+            } else {
+                ([150, 156, 164, 255], [88, 94, 102, 255], [208, 212, 218, 255])
+            };
+            self.round_box(r, 5.0, 1.0, top, bottom, edge, Some([255, 255, 255, 54]));
+        }
+        self.blank_key_label(FontKind::Button, r, label, color);
+        if focused && sheet.is_none() {
+            self.focus_ring(r);
+        }
+        pressed
     }
 
     /// A separate pointer rectangle lets a painted label share its button's actions and hover state.
@@ -1672,9 +1723,8 @@ impl<'a> Ui<'a> {
         self.fill([x - 1.5, r[1] + 13.0, 1.5, 1.0], ink);
     }
 
-    /// A small gold trophy (12 x 12 stage pixels, with a one-pixel shade) for a track with a saved Hall of Fame
-    /// recording. The handles, bowl, stem and stepped base read as a cup. Hovering turns it white over a gold tint, as
-    /// OpenMTM2's `.track-hall-open:hover`; an unselected classic row uses the art's darker gold.
+    /// A simple single-colour trophy for a track with a saved Hall of Fame recording, matching OpenMTM2's SVG icon.
+    /// Hovering turns it blue like the classic menu keys' blue hover lettering.
     fn trophy(&mut self, x: f32, y: f32, hovered: bool, classic: bool, selected: bool) {
         const SHAPES: [(f32, f32, f32, f32); 15] = [
             (0.0, 1.0, 1.0, 3.0), (1.0, 1.0, 1.0, 1.0), (1.0, 3.0, 1.0, 1.0),
@@ -1683,24 +1733,15 @@ impl<'a> Ui<'a> {
             (5.0, 6.0, 2.0, 2.0),
             (4.0, 8.0, 4.0, 1.0), (3.0, 9.0, 6.0, 1.0), (2.0, 10.0, 8.0, 1.0), (1.0, 11.0, 10.0, 1.0),
         ];
-        let (base, light, shade) = if hovered {
-            (WHITE, WHITE, [0xdd, 0xdd, 0xdd, 255])
+        let color = if hovered {
+            [0, 92, 196, 255]
         } else if classic && !selected {
-            ([0x8a, 0x65, 0x00, 255], [0xb0, 0x8a, 0x18, 255], [0x5c, 0x43, 0x00, 255])
+            [0x8a, 0x65, 0x00, 255]
         } else {
-            (GOLD, [0xff, 0xf2, 0xb0, 255], [0xb0, 0x7f, 0x1e, 255])
+            GOLD
         };
         for &(dx, dy, w, h) in &SHAPES {
-            self.fill([x + dx - 1.0, y + dy - 1.0, w + 2.0, h + 2.0], [0, 0, 0, 140]);
-        }
-        for &(dx, dy, w, h) in &SHAPES {
-            self.fill([x + dx, y + dy, w, h], base);
-        }
-        for &(dx, dy, w, h) in &[(2.0, 0.0, 8.0, 1.0), (2.0, 1.0, 1.0, 3.0), (4.0, 5.0, 2.0, 1.0), (5.0, 6.0, 1.0, 2.0), (2.0, 10.0, 8.0, 1.0)] {
-            self.fill([x + dx, y + dy, w, h], light);
-        }
-        for &(dx, dy, w, h) in &[(9.0, 1.0, 1.0, 3.0), (8.0, 4.0, 1.0, 1.0), (1.0, 11.0, 10.0, 1.0)] {
-            self.fill([x + dx, y + dy, w, h], shade);
+            self.fill([x + dx, y + dy, w, h], color);
         }
     }
 
@@ -2108,12 +2149,10 @@ impl<'a> Ui<'a> {
             }
             if marked {
                 // A trophy in the row before the track name, after its icon (a track with a saved Hall of Fame
-                // recording). Its 16 x 16 box sits in the 19 px slot before the name; hovering turns it white over a
-                // gold tint.
+                // recording). Its 16 x 16 hover box sits in the 19 px slot before the name.
                 let hover_h = rr[3].min(16.0);
                 let hy = rr[1] + ((rr[3] - hover_h) / 2.0).round();
                 let hover = enabled && self.hovered([slot_x, hy, 16.0, hover_h]);
-                if hover { self.fill([slot_x, hy, 16.0, hover_h], [0xf2, 0xc1, 0x4e, 61]); }
                 let ty = hy + ((hover_h - 12.0) / 2.0).round();
                 self.trophy(slot_x + 2.0, ty, hover, illustrated, Some(k) == selected);
             }

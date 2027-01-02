@@ -5,7 +5,6 @@
 use super::results::{short_time, winner_color, winner_stat};
 use super::Screen;
 use crate::bitmap::context::{MenuAction, MenuContext, PreviewRequest};
-use crate::bitmap::draw::Image;
 use crate::bitmap::menus::Nav;
 use crate::bitmap::stage::{frame, Bar, FrameSpec};
 use crate::bitmap::ui::{colors, inside, Align, ButtonStyle, FontKind, Ui, HARD_SHADOW};
@@ -213,7 +212,7 @@ impl Screen for Hall {
         let race_rect = [388.0, key_y, 115.0, key_h];
         if out.art {
             let sheet = ctx.art.ui_image("HLFOVAL");
-            if oval_key(ui, "hall.race", race_rect, &ctx.tr("Race Ghost"), can_run, sheet.as_ref()) {
+            if ui.classic_oval_key("hall.race", race_rect, &ctx.tr("Race Ghost"), can_run, sheet.as_ref()) {
                 race = true;
             }
         } else if ui.button_art("hall.race", race_rect, &ctx.tr("Race Ghost"), ButtonStyle::Bar { current: false, go: false, primary: false }, can_run, "STARTOFF", None) {
@@ -230,40 +229,6 @@ impl Screen for Hall {
         }
         Nav::Stay
     }
-}
-
-/// A four-state oval blank key with its label drawn over it (normal, pressed, hover, disabled). The `HLFOVAL`
-/// sheet is the high-resolution classic blank oval shipped with the menus.
-fn oval_key(ui: &mut Ui, key: &str, rect: [f32; 4], label: &str, enabled: bool, sheet: Option<&Image>) -> bool {
-    let hover = enabled && ui.hovered(rect);
-    let pressed = ui.button_art(key, rect, label, ButtonStyle::Hotspot, enabled, "STARTOFF", None);
-    let down = enabled && hover && ui.input.down;
-    let (frame, color) = if !enabled {
-        (3, [76, 76, 80, 255])
-    } else if pressed || down {
-        (1, [0, 0, 255, 255])
-    } else if hover {
-        (2, [0, 0, 255, 255])
-    } else {
-        (0, [16, 16, 18, 255])
-    };
-    if let Some(img) = sheet {
-        let fh = img.height as f32 / 4.0;
-        ui.image(img, [0.0, frame as f32 * fh, img.width as f32, fh], rect, true);
-    } else {
-        let (top, bottom, edge) = if !enabled {
-            ([92, 96, 100, 255], [62, 66, 70, 255], [70, 74, 78, 255])
-        } else if pressed || down {
-            ([196, 204, 214, 255], [118, 128, 140, 255], [90, 240, 110, 255])
-        } else if hover {
-            ([176, 184, 194, 255], [104, 114, 126, 255], [226, 232, 240, 255])
-        } else {
-            ([150, 156, 164, 255], [88, 94, 102, 255], [208, 212, 218, 255])
-        };
-        ui.round_box(rect, 5.0, 1.0, top, bottom, edge, Some([255, 255, 255, 54]));
-    }
-    ui.text_in(FontKind::Button, rect, label, color, Align::Centre);
-    pressed
 }
 
 /// A small right-pointing triangle for a Hall of Fame row's View Replay icon, in a 10 x 10 pixel box.
