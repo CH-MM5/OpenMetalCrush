@@ -30,7 +30,7 @@ pub struct HallEntry {
     pub fastest_lap: f64,
     #[serde(default)]
     pub date: String,
-    /// The key of this entry's saved replay of the human-driven truck (OMC only): a file under the player's data,
+    /// The key of this entry's saved replay of the human-driven truck: a file under the player's data,
     /// absent for results without one (imported boards, races before the option was on).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub replay: Option<String>,
@@ -157,7 +157,7 @@ pub fn top_for<'a>(hall: &'a Hall, track: &str, mode: &str) -> Vec<&'a HallEntry
     board
 }
 
-/// `addEntry`: the result's rank (1 is best) among the track's entries; every result is kept (OMC only: no top-ten
+/// `addEntry`: the result's rank (1 is best) among the track's entries; every result is kept (no top-ten
 /// cut-off, so the board grows with every race).
 pub fn add_entry(hall: &mut Hall, entry: HallEntry) -> Option<usize> {
     let mut board: Vec<HallEntry> = top_for(hall, &entry.track, &entry.mode).into_iter().cloned().collect();

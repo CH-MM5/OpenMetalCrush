@@ -177,10 +177,10 @@ impl Screen for Hall {
             if !e.truck.is_empty() {
                 ctx.preview = Some(PreviewRequest { truck: e.truck.clone(), rect: if out.art { [397.0, 74.0, 194.0, 145.0] } else { [398.0, 75.0, 194.0, 146.0] }, mode: "crown", control: Default::default() });
             }
-            // A saved race of the human-driven truck can be watched again (OMC only): press Enter, double-click the
+            // A saved race of the human-driven truck can be watched again: press Enter, double-click the
             // row, or click Replay. Race runs a live race against it as a ghost.
             let info = replay_id.as_deref().and_then(|id| ctx.data.hall_replay_info(id)).copied();
-            // The main race settings a ghost race loads, shown before the player clicks Race (OMC only): the laps,
+            // The main race settings a ghost race loads, shown before the player clicks Race: the laps,
             // the weather from the replay header, and the physics from its conditions block.
             let mut settings = vec![(ctx.tr("Laps"), e.ghost_race_laps().to_string())];
             if let Some(info) = info {

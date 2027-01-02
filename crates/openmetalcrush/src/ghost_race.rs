@@ -1,4 +1,4 @@
-//! A saved Hall of Fame recording raced against live as a see-through ghost (OMC only): the recording is compacted to
+//! A saved Hall of Fame recording raced against live as a see-through ghost: the recording is compacted to
 //! the human-driven truck (and the moved objects/crush/penalties), and the ghost follows it on the race's session
 //! clock - so the countdown and the launch line up with the recording's own start, including the recorded grid slot
 //! (`RaceConditions::start_slot`). The ghost uses the recorded truck's model and is drawn through the Time Attack

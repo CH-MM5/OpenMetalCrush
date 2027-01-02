@@ -1,4 +1,4 @@
-//! The race conditions a replay was recorded under (OMC only, not in OpenMTM2), stored in a trailing
+//! The race conditions a replay was recorded under, stored in a trailing
 //! `OpenMTM2 conditions` block of the `.rpl` file after the counted records and the other OpenMTM2 blocks.
 //!
 //! Classic Monster Truck Madness 2 and Community Patch 3 read exactly `demoRecordCount` records and stop, so the

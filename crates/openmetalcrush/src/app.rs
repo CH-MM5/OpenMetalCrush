@@ -298,7 +298,7 @@ pub struct App {
     pane_lasers: crate::vr_pane::PaneLasers,
     /// Whether the race's pane was up last frame: the lasers are armed when it comes up (`PaneLasers::arm`).
     pane_was_up: bool,
-    /// Recorded runs raced against live as see-through ghosts (OMC only).
+    /// Recorded runs raced against live as see-through ghosts.
     ghosts: Vec<crate::ghost_race::LiveGhost>,
     /// The settings the race reads (`race_settings`), fixed at its start as race.js reads them at mount.
     pad_settings: crate::race_settings::PadSettings,

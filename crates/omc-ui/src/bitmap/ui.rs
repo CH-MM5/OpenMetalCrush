@@ -2094,7 +2094,7 @@ impl<'a> Ui<'a> {
             }
             if mark_w > 0.0 && marks.get(k).copied().unwrap_or(false) {
                 // A gold trophy just left of the row's track icon (outside the list box), for a track with a saved
-                // Hall of Fame recording (OMC only).
+                // Hall of Fame recording.
                 self.trophy(r[0] - mark_w, rr[1] + ((rr[3] - 12.0) / 2.0).round());
             }
             // Clip the partial last row, including the trophy and icon, to the bottom of the art.

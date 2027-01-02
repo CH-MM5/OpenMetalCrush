@@ -170,7 +170,7 @@ pub struct HudState<'a> {
     pub dt: f64,
     pub camera: CameraInput,
     pub trucks: &'a [HudTruck],
-    /// Ghost trucks' name tags, laid over their drawn poses like another competitor (OMC only).
+    /// Ghost trucks' name tags, laid over their drawn poses like another competitor.
     pub ghosts: &'a [HudTruck],
     /// The truck the camera is on (the gauges' and the map's) and the player's (-1: a spectator).
     pub watched: usize,
@@ -222,7 +222,7 @@ pub struct HudState<'a> {
     pub extensions: &'a [omc_sim::imported_mutators::HudMark],
     /// Where the mirror's picture goes, `[x, y, w, h]` window pixels, and its size in texels.
     pub mirror: Option<([f32; 4], [u32; 2])>,
-    /// Ghost cars, shown on the course map like another competitor (OMC only).
+    /// Ghost cars, shown on the course map like another competitor.
     pub map_ghosts: Vec<MapGhost>,
 }
 

@@ -55,7 +55,7 @@ pub struct RaceReplay {
     pub boxes: Vec<usize>,
     pub gates: Vec<Gate>,
     pub file: Option<ReplayFile>,
-    /// The race conditions the recording was made under (`OpenMTM2 conditions` block, OMC only).
+    /// The race conditions the recording was made under (`OpenMTM2 conditions` block).
     pub conditions: Option<RaceConditions>,
 }
 
@@ -75,7 +75,7 @@ pub struct ReplayFile {
     pub surface_boxes: Option<Vec<usize>>,
     /// The size a mode raced its trucks at (Tiny trucks; race.js `Object.assign(replay, { truckScale })`); 1 from a file.
     pub truck_scale: f64,
-    /// The race conditions saved in the replay's trailing `OpenMTM2 conditions` block (OMC only), when it has one.
+    /// The race conditions saved in the replay's trailing `OpenMTM2 conditions` block, when it has one.
     pub conditions: Option<RaceConditions>,
 }
 
@@ -148,7 +148,7 @@ pub fn take_replay(sim: &crate::sim_thread::SimHandle, last_seconds: Option<f64>
     rx.recv_timeout(Duration::from_secs(2)).ok()
 }
 
-/// The text of a replay file, with its `OpenMTM2 conditions` block appended when it has one (OMC only; classic MTM2
+/// The text of a replay file, with its `OpenMTM2 conditions` block appended when it has one (classic MTM2
 /// reads only the records before it and ignores the trailing block).
 pub fn replay_text(replay: &MtmReplay, conditions: Option<&RaceConditions>) -> String {
     let mut text = write_mtm_replay(replay);

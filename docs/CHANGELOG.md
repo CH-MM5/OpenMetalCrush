@@ -300,7 +300,7 @@
 
 ### Hall of Fame
 
-- **Hall of Fame replays (OMC only):** Options, Game, Save Hall of Fame replays keeps a replay of the human-driven truck
+- **Hall of Fame replays:** Options, Game, Save Hall of Fame replays keeps a replay of the human-driven truck
   from every race that enters the Hall of Fame. On the Hall of Fame, pick an entry and press Enter, double-click it,
   or click Replay to watch that run again. Off by default; replays are removed when their entry leaves its board.
   Saved replays keep a trailing `OpenMTM2 conditions` block (ignored by classic MTM2 and Community Patch 3) with the

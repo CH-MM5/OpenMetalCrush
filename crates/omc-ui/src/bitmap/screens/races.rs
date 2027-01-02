@@ -466,7 +466,7 @@ impl Screen for Races {
         }
         let rows: Vec<Vec<String>> = tracks.iter().map(|t| vec![t.name.clone(), type_label(ctx, t, art)]).collect();
         // Tracks with a saved Hall of Fame recording that can be raced against as a ghost get a small icon; clicking
-        // it opens the Hall of Fame on that track (OMC only).
+        // it opens the Hall of Fame on that track.
         let replay_marks: Vec<bool> = tracks.iter().map(|t| ctx.data.track_has_hall_replay(&t.file)).collect();
         let at = tracks.iter().position(|t| t.key() == self.track);
         // Reveal on entry, selection and filtering, leaving the wheel free between changes.
