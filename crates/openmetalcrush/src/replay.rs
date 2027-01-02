@@ -223,6 +223,15 @@ pub fn start_view(stored: u32) -> u32 {
     }
 }
 
+/// The Camera key's views in a replay (replay.js `replayViews`): the game's ten, with the Hood after the cockpit as
+/// Community Patch 4 has it.
+pub fn replay_views() -> Vec<u32> {
+    use omc_rules::cameras::{CAMERA_MODES, HOOD_MODE};
+    let mut views: Vec<u32> = CAMERA_MODES.iter().map(|m| m.id).collect();
+    views.insert(1, HOOD_MODE.id);
+    views
+}
+
 /// The world a replay is drawn in, lent each frame by the app.
 pub struct ReplayScene<'a> {
     pub renderer: &'a mut Renderer,
@@ -476,6 +485,11 @@ impl ReplayView {
         self.announce_view();
     }
 
+    /// The Hood eye of each of the film's trucks (`TruckRender::hood_eye`).
+    pub fn set_hood_eyes(&mut self, eyes: Vec<Option<[f64; 3]>>) {
+        self.rig.set_hood_eyes(eyes, None);
+    }
+
     /// The camera in view `v` (the Camera key, a number key, the Camera list).
     fn set_view(&mut self, v: u32) {
         self.rig.view = v;
@@ -589,7 +603,7 @@ impl ReplayView {
                 self.watch((self.rig.target + if k.shift { n - 1 } else { 1 }) % n);
             }
             _ if (k.camera || shortcut.is_some()) && !k.repeat => {
-                let v = shortcut.unwrap_or_else(|| omc_rules::cameras::next_mode(self.rig.view, k.shift, omc_rules::cameras::CAMERA_MODES.len() as u32));
+                let v = shortcut.unwrap_or_else(|| omc_rules::cameras::next_in_list(self.rig.view, &replay_views(), k.shift));
                 self.set_view(v);
             }
             _ if k.names && !k.repeat => self.names_mode = omc_rules::names::next_names_mode(self.names_mode.min(3) as u8) as u32,
@@ -657,7 +671,7 @@ impl ReplayView {
         if self.flyer.wheel(delta_y) {
             return;
         }
-        if !self.flyer.enabled() && self.rig.view != 0 {
+        if !self.flyer.enabled() && self.rig.view != 0 && self.rig.view != omc_rules::cameras::HOOD_MODE.id {
             self.rig.look.wheel(self.rig.view, delta_y);
         }
     }
@@ -1233,6 +1247,12 @@ mod tests {
         assert_eq!(v.rig.view, 0);
         v.on_key(ReplayKey { camera: true, repeat: true, ..key("KeyC") });
         assert_eq!(v.rig.view, 0, "a held key steps once");
+        v.on_key(ReplayKey { camera: true, ..key("KeyC") });
+        assert_eq!(v.rig.view, omc_rules::cameras::HOOD_MODE.id, "the Hood after the cockpit");
+        v.on_key(ReplayKey { camera: true, ..key("KeyC") });
+        assert_eq!(v.rig.view, 1);
+        v.on_key(key("Digit1"));
+        assert_eq!(v.rig.view, 0);
         // Names, the FPS counter, and nothing with Ctrl, Alt or Cmd; S is no key of the replay's.
         v.on_key(ReplayKey { names: true, ..key("KeyN") });
         assert_eq!(v.names_mode, 1);

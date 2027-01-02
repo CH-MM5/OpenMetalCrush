@@ -148,10 +148,37 @@ pub const EVO_INERTIA_REACH: f64 = 40.0;
 pub const EVO_INERTIA_BASE: f64 = 1.0;
 pub const EVO_INERTIA_HEAD_FT: f64 = 3.0;
 
-/// 4x4 Evolution 2's Hood view (EVO2_EXE_ANALYSIS.md 10.1, mode 0, `0x5f3920`), for an Evolution 1 or 2 vehicle in any
-/// camera system (OMC only, user 2026-12-14; not in OpenMTM2): rigid in the body frame, at `evo_hood_eye`, looking
-/// along the body, zoom 1.0 (90 degrees across).
-pub const HOOD_MODE: CameraMode = CameraMode { choice: Some("EVO Hood"), system: Some("evo"), ..view(20, "Hood") };
+/// The Hood view, in every camera system: rigid in the body frame, looking along the body, zoom 1.0 (90 degrees across).
+/// Community Patch 4's for every truck, at `cp4_hood_eye`; an Evolution 1 or 2 vehicle has 4x4 Evolution 2's
+/// (EVO2_EXE_ANALYSIS.md 10.1, mode 0, `0x5f3920`), at `evo_hood_eye`.
+pub const HOOD_MODE: CameraMode = view(20, "Hood");
+
+/// The eye of a truck whose body gives none, feet (x right, y up, z forward).
+pub const CP4_HOOD_DEFAULT: [f64; 3] = [0.0, 4.0, 4.0];
+
+/// Community Patch 4's Hood eye (OpenMTM2's CP4_EXE_ANALYSIS.md 25.5, `0x140954d30`; game/hood-eye.js `cp4HoodEye`), from
+/// the body's points, feet, z forward: at the back of the front 30 % of its length, over the highest point there within
+/// the middle 60 % of its half width, by that length x tan 14 degrees held to 0.75 to 3 ft. A body under 3 ft long or
+/// over 80 ft has the default.
+pub fn cp4_hood_eye(points: impl Iterator<Item = [f64; 3]> + Clone) -> [f64; 3] {
+    let (mut half, mut front, mut back) = (0.0_f64, f64::NEG_INFINITY, f64::INFINITY);
+    for [x, _, z] in points.clone() {
+        half = half.max(x.abs());
+        front = front.max(z);
+        back = back.min(z);
+    }
+    let length = front - back;
+    if !(3.0..=80.0).contains(&length) {
+        return CP4_HOOD_DEFAULT;
+    }
+    let z = front - length * 0.3;
+    let highest = |width: f64| points.clone().filter(|p| p[2] >= z && p[0].abs() <= width).map(|p| p[1]).fold(f64::NEG_INFINITY, f64::max);
+    let mut top = highest(half * 0.6);
+    if top == f64::NEG_INFINITY {
+        top = highest(f64::INFINITY);
+    }
+    [0.0, top + (14.0_f64.to_radians().tan() * (front - z)).clamp(0.75, 3.0), z]
+}
 
 /// The Hood view's eye in the body frame (game feet, z forward): (0, head.y + 0.667, head.z + 2.9), `head` the TRK's
 /// `driverHead.initBPos` (EVO2_EXE_ANALYSIS.md 10.1).
@@ -218,6 +245,10 @@ pub fn camera_display_name(mode: &CameraMode, strings: &crate::strings::Strings)
     if name.is_empty() {
         name = mode.name;
     }
+    // The Hood is in every system: its name alone.
+    if mode.id == HOOD_MODE.id {
+        return name.to_string();
+    }
     let systems = if mode.id == INERTIA_MODE.id {
         "OMC / Z-mode".to_string()
     } else {
@@ -249,9 +280,9 @@ pub fn next_mode(mode: u32, back: bool, count: u32) -> u32 {
 /// The short camera cycle as the port first had it.
 pub const DEFAULT_SHORT_VIEWS: [u32; 3] = [0, 1, 2];
 
-/// Every view the short cycle may hold, in order: the game's ten, the Inertia view and every system's own.
+/// Every view the short cycle may hold, in order: the game's ten, the Inertia view, every system's own and the Hood.
 pub fn short_view_choices() -> Vec<&'static CameraMode> {
-    CAMERA_MODES.iter().chain(std::iter::once(&INERTIA_MODE)).chain(EXTRA_MODES.iter()).collect()
+    CAMERA_MODES.iter().chain(std::iter::once(&INERTIA_MODE)).chain(EXTRA_MODES.iter()).chain(std::iter::once(&HOOD_MODE)).collect()
 }
 
 /// The views in the short cycle: those of `list` that are views, once each, in order; the default when none are.
@@ -1191,7 +1222,7 @@ mod tests {
         assert_eq!(shortcut_views("omtm2", Some(&[])), DEFAULT_SHORT_VIEWS);
         let all: Vec<_> = short_view_choices().iter().map(|m| m.id).collect();
         assert_eq!(shortcut_views("omtm2", Some(&all)), (0..10).collect::<Vec<u32>>());
-        assert_eq!(short_views(Some(&all)).len(), 20, "V still reaches every selected camera");
+        assert_eq!(short_views(Some(&all)).len(), 21, "V still reaches every selected camera");
     }
 
     #[test]
@@ -1207,6 +1238,7 @@ mod tests {
         let plain = crate::strings::Strings::default();
         assert_eq!(camera_display_name(camera_mode(0).unwrap(), &plain), "Cockpit (OMTM2 / MTM2 / MTM1 / EVO)");
         assert_eq!(camera_display_name(camera_mode(10).unwrap(), &plain), "Inertia (OMC / Z-mode)");
+        assert_eq!(camera_display_name(&HOOD_MODE, &plain), "Hood", "in every system");
     }
 
     #[test]
@@ -1310,6 +1342,24 @@ mod tests {
     }
 
     #[test]
+    fn cp4s_hood_eye_over_the_front_of_the_body() {
+        // 20 ft long, 4 ft half wide: a cab roof at 8 ft, a hood at 5, a mirror at 7 out by the side.
+        let body = [[-4.0, 1.0, -10.0], [4.0, 1.0, 10.0], [0.0, 8.0, 0.0], [1.0, 5.0, 6.0], [3.0, 7.0, 6.0]];
+        let near = |a: [f64; 3], b: [f64; 3]| assert!(a.iter().zip(b).all(|(a, b)| (a - b).abs() < 1e-9), "{a:?} {b:?}");
+        let clear = 6.0 * 14.0_f64.to_radians().tan();
+        near(cp4_hood_eye(body.into_iter()), [0.0, 5.0 + clear, 4.0]);
+        // Nothing within the middle: the highest point at any width.
+        let sides = [[-4.0, 1.0, -10.0], [4.0, 1.0, 10.0], [3.0, 7.0, 6.0]];
+        near(cp4_hood_eye(sides.into_iter()), [0.0, 7.0 + clear, 4.0]);
+        // The clearance is held to 0.75 and 3 ft.
+        near(cp4_hood_eye([[0.0, 2.0, 0.0], [0.0, 2.0, 5.0]].into_iter()), [0.0, 2.75, 3.5]);
+        near(cp4_hood_eye([[0.0, 2.0, 0.0], [0.0, 2.0, 70.0]].into_iter()), [0.0, 5.0, 49.0]);
+        for body in [vec![], vec![[0.0, 2.0, 0.0], [0.0, 2.0, 2.0]], vec![[0.0, 2.0, 0.0], [0.0, 2.0, 90.0]]] {
+            assert_eq!(cp4_hood_eye(body.into_iter()), CP4_HOOD_DEFAULT);
+        }
+    }
+
+    #[test]
     fn camera_systems() {
         assert_eq!(system_views("mtm2", false), [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]);
         assert_eq!(system_views("omtm2", true), [0, 19, 14, 10]);
@@ -1317,7 +1367,7 @@ mod tests {
         assert_eq!(system_shortcut("mtm1", Some(2)), Some(12));
         assert_eq!(system_shortcut("mtm1", Some(7)), None);
         for s in CAMERA_SYSTEMS {
-            for id in s.views.iter().filter(|&&id| id != HOOD_MODE.id) {
+            for id in s.views {
                 assert!(short_view_choices().iter().any(|m| m.id == *id));
             }
         }

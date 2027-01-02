@@ -2285,8 +2285,8 @@ mod tests {
         let strings = Strings::default();
         let t = Tr(&strings);
         let labels: Vec<_> = short_view_choices().into_iter().map(|v| camera_choice_label(v, &t)).collect();
-        assert_eq!(labels.len(), 20);
-        assert_eq!(labels.iter().collect::<std::collections::HashSet<_>>().len(), 20);
+        assert_eq!(labels.len(), 21);
+        assert_eq!(labels.iter().collect::<std::collections::HashSet<_>>().len(), 21);
         for name in ["Cockpit (OMTM2 / MTM2 / MTM1 / EVO)", "RaceCam (MTM2 / MTM1)",
             "Chase Near (EVO)", "Chase Near (OMTM2)", "Chase Near (MTM1)", "Chase Near (MTM2)",
             "Inertia (OMC / Z-mode)", "Inertia (EVO)"] {

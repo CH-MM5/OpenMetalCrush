@@ -419,7 +419,7 @@ pub fn build_with(
         ground,
         seats,
         evo_engines: build.render.trucks.iter().map(|t| t.evo_engine.clone()).collect(),
-        hood_eyes: build.render.trucks.iter().map(|t| t.driver_head.map(omc_rules::cameras::evo_hood_eye)).collect(),
+        hood_eyes: build.render.trucks.iter().map(|t| Some(t.hood_eye())).collect(),
         straights,
         checkpoints,
         weather,

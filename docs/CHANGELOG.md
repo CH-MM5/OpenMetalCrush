@@ -2,6 +2,9 @@
 
 ## v0.9.0_b2
 
+- **Hood view for every truck**, from Community Patch 4: the camera sits over the back of the hood, at a height worked out from
+  the truck's own body. It comes after the cockpit on the Camera key, in every camera system and in replays, and can join
+  the short view cycle. 4x4 Evolution vehicles keep the Hood view they had (`cameras.rs` `cp4_hood_eye`).
 - **Fixed a crash with Direct3D 12**, at some moment while a race loaded or after it. Shaders built on several threads
   could be freed while still in use, by a bug in the graphics library (wgpu) that its next version fixes; its fix is
   taken over in `vendor/wgpu-hal`. The party modes, Deathmatch among them, build more of them at once than a plain race.

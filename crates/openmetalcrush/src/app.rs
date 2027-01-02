@@ -62,7 +62,7 @@ pub struct Race {
     /// The drawn ground with Smooth terrain (`race_ground`), and each truck model's wheels to seat on it.
     pub ground: Option<std::sync::Arc<crate::race_ground::RaceGround>>,
     pub seats: Vec<crate::race_ground::Seat>,
-    /// Each built truck's Hood eye (by render model), an Evolution vehicle's (`cameras::evo_hood_eye`; OMC only).
+    /// Each built truck's Hood eye (by render model), `TruckRender::hood_eye`.
     pub hood_eyes: Vec<Option<[f64; 3]>>,
     /// Each built truck's engine (by render model), an Evolution vehicle's, for its counters.
     pub evo_engines: Vec<Option<omc_rules::evo_engine::Engine>>,
@@ -683,7 +683,7 @@ impl App {
         // And each view's turn round the truck (View Left, View Right; OMC, docs/OPENMTM2_BUGS.md).
         self.rig.keep_turns(crate::race_settings::kept_by_view(&s.camera_turn));
         self.rig.target = target;
-        // An Evolution vehicle's Hood view (OMC only, user 2026-12-14).
+        // The trucks' Hood eyes, and a saved Hood view back.
         let eyes = self.slot_models.iter().map(|&m| self.hood_eyes.get(m).copied().flatten()).collect();
         self.rig.set_hood_eyes(eyes, saved_view);
         if self.args.view.is_none() && view != self.rig.view && self.menu_flow.as_ref().is_some_and(|f| f.demo) {
@@ -3620,7 +3620,9 @@ impl App {
             chase_fov: Some(s.chase_fov),
             strings: self.shell.strings(),
         };
+        let hood_eyes = slot_models.iter().map(|&m| self.hood_eyes.get(m).copied().flatten()).collect();
         let mut view = crate::replay::ReplayView::new(replay, slot_models, names, &r.boxes, &r.gates, self.rig.clone(), self.world_ft, in_race, o);
+        view.set_hood_eyes(hood_eyes);
         view.effects = effects;
         view.classic = classic;
         view.opened();

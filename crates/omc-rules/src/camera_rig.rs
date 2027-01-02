@@ -141,8 +141,8 @@ pub struct CameraRig {
     kept_turn: BTreeMap<u32, f64>,
     /// A view's tilt, turn or the wheel's zoom changed since `take_kept`.
     kept_changed: bool,
-    /// Each truck's Hood eye in its body frame (`cameras::evo_hood_eye`), an Evolution vehicle's; None for the others
-    /// (OMC only, user 2026-12-14). The Hood view is in the Camera key's views while the watched truck has one.
+    /// Each truck's Hood eye in its body frame (`cameras::cp4_hood_eye`, an Evolution vehicle's `evo_hood_eye`). The
+    /// Hood view is in the Camera key's views while the watched truck has one.
     pub hood_eyes: Vec<Option<[f64; 3]>>,
     /// The trucks' size against their own (Tiny trucks): the eyes in the body and the chase views' distances go by it.
     pub truck_scale: f64,
@@ -159,7 +159,7 @@ impl CameraRig {
     /// cycle outside them (the MTM2 Chase Near or Chase Far under OMTM2's cameras) started the next race in Chase Far
     /// (docs/OPENMTM2_BUGS.md).
     pub fn new(settings: RigSettings, saved_view: Option<u32>) -> CameraRig {
-        // Not the Hood, which not every vehicle has (EVO's list names it first): `set_hood_eyes` brings a saved one back.
+        // Not the Hood, which EVO's list names first: `set_hood_eyes` brings a saved one back.
         let views: Vec<u32> = system_views(&settings.camera_system, settings.z_mode_cameras).into_iter().filter(|&v| v != HOOD_MODE.id).collect();
         let short = settings.short_view_cycle.as_ref().map(|list| short_views(Some(list))).unwrap_or_default();
         let view = saved_view.filter(|v| views.contains(v) || short.contains(v)).unwrap_or(views[2.min(views.len() - 1)]);
@@ -282,8 +282,8 @@ impl CameraRig {
     /// The Camera key's views: the camera system's, with the Inertia view under Z-mode cameras.
     pub fn view_list(&self) -> Vec<u32> {
         let mut views = system_views(&self.settings.camera_system, self.settings.z_mode_cameras);
-        // An Evolution vehicle's Hood after the cockpit (first in EVO's list, as 4x42.exe numbers it); a vehicle without
-        // one goes without it.
+        // The Hood after the cockpit, as Community Patch 4 has it (first in EVO's list, as 4x42.exe numbers it); a truck
+        // without an eye for it goes without.
         if self.hood_eye().is_none() {
             views.retain(|&v| v != HOOD_MODE.id);
         } else if !views.contains(&HOOD_MODE.id) {
@@ -293,7 +293,7 @@ impl CameraRig {
         views
     }
 
-    /// The watched truck's Hood eye, when it is an Evolution vehicle.
+    /// The watched truck's Hood eye.
     pub fn hood_eye(&self) -> Option<[f64; 3]> {
         self.hood_eyes.get(self.target).copied().flatten()
     }
@@ -505,7 +505,7 @@ impl CameraRig {
             return CameraView { position: eye.position, forward: eye.forward, up: eye.up, fov_deg: self.cockpit_zoomed_fov(self.fov) };
         }
         if self.view == HOOD_MODE.id {
-            // The Hood (4x42.exe 0x5f3920): rigid on the body, no lag, looking along it; the cockpit's eye for a truck
+            // The Hood (monster.exe's view 10, 4x42.exe 0x5f3920): rigid on the body, no lag, looking along it; the cockpit's eye for a truck
             // without one (the camera stepped onto another truck).
             // The mouse looks round from there as in the cockpit; Backspace looks back.
             let turn = if self.temporary_external_back || self.cockpit_back || self.look.back() { PI } else { 0.0 };
@@ -1020,9 +1020,9 @@ mod tests {
     }
 
     #[test]
-    fn an_evo_vehicle_has_the_hood_view_after_the_cockpit() {
+    fn a_truck_with_an_eye_for_it_has_the_hood_view_after_the_cockpit() {
         let mut rig = CameraRig::new(RigSettings { camera_system: "mtm2".into(), ..Default::default() }, Some(20));
-        assert_ne!(rig.view, 20, "no Hood without an Evolution vehicle");
+        assert_ne!(rig.view, 20, "no Hood without an eye for it");
         assert!(!rig.view_list().contains(&20));
         let head = [-1.1857, 3.14032, -0.12071];
         rig.set_hood_eyes(vec![Some(crate::cameras::evo_hood_eye(head)), None], Some(20));

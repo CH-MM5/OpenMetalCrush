@@ -354,7 +354,7 @@ pub struct TruckRender {
     /// (docs/OPENMTM2_BUGS.md); `crate::truck::missing_notice` words it.
     pub missing: Vec<String>,
     /// An Evolution vehicle's driver's head, body feet, game frame (its TRK's `driverHead.initBPos`, else 3 ft over the
-    /// origin): where 4x42.exe's Hood view sits (OMC only, user 2026-12-14; omc-rules `cameras::evo_hood_eye`). None
+    /// origin): where 4x42.exe's Hood view sits (omc-rules `cameras::evo_hood_eye`). None
     /// for the other games' trucks.
     pub driver_head: Option<[f64; 3]>,
     /// An Evolution vehicle's engine, for its counters (`omc_rules::evo_engine`).
@@ -365,6 +365,20 @@ pub struct TruckRender {
     pub flags: Vec<TruckFlag>,
     /// Its own engine sounds (`.TR2`), none when it has the game's.
     pub engine_sounds: Option<omc_rules::sound_model::EngineSounds>,
+}
+
+impl TruckRender {
+    /// Its Hood view's eye, body feet, z forward (game/hood-eye.js `hoodEye`): an Evolution vehicle's by its driver's
+    /// head, any other's over its body with a destructible truck's parts on.
+    pub fn hood_eye(&self) -> [f64; 3] {
+        if let Some(head) = self.driver_head {
+            return omc_rules::cameras::evo_hood_eye(head);
+        }
+        let body = self.parts.iter().filter(|p| p.role == "body").map(|p| &p.model);
+        let models = body.chain(self.destructible.iter().filter_map(|p| p.model.as_ref()));
+        // The scene's z is the game's mirrored.
+        omc_rules::cameras::cp4_hood_eye(models.flat_map(|m| &m.meshes).flat_map(|m| m.positions.chunks_exact(3)).map(|p| [p[0] as f64, p[1] as f64, -p[2] as f64]))
+    }
 }
 
 /// A truck's flag (truck-build.js `truckFlags`) and its picture, by its stem and once the truck is in a build's table.
