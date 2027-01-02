@@ -5,6 +5,13 @@
 - **Hood view for every truck**, from Community Patch 4: the camera sits over the back of the hood, at a height worked out from
   the truck's own body. It comes after the cockpit on the Camera key, in every camera system and in replays, and can join
   the short view cycle. 4x4 Evolution vehicles keep the Hood view they had (`cameras.rs` `cp4_hood_eye`).
+- **Sunrise** (Races, Time & Weather, Custom; PR #66 by och-dx), on tracks that have both Day and Dusk, with any weather. The
+  sun stands low, opposite Dusk's. In single races and fly-bys only: replays and online races keep the weather's own time.
+- **The sun and the moon show better** (PR #66): the sun stands at 7 degrees at Sunrise and 10 at Dusk, the moon at 12 at Night, and
+  their discs no longer depend on Lens flare. Lens flare now draws one soft glare, hidden by whatever stands before the
+  sun and dimmed by clouds, in place of the flare pictures of `SUN.TXT` (`sun_flare.rs`).
+- **Hill Following has clearer names and a new choice** (Options, Advanced, Cameras; PR #71 by och-dx): Classic is now Standard,
+  Advanced is now Aggressive, and **Balanced** is halfway between the two. Your setting and the default stay as they were.
 - **Fixed a crash with Direct3D 12**, at some moment while a race loaded or after it. Shaders built on several threads
   could be freed while still in use, by a bug in the graphics library (wgpu) that its next version fixes; its fix is
   taken over in `vendor/wgpu-hal`. The party modes, Deathmatch among them, build more of them at once than a plain race.
