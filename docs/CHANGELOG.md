@@ -12,6 +12,12 @@
   sun and dimmed by clouds, in place of the flare pictures of `SUN.TXT` (`sun_flare.rs`).
 - **Hill Following has clearer names and a new choice** (Options, Advanced, Cameras; PR #71 by och-dx): Classic is now Standard,
   Advanced is now Aggressive, and **Balanced** is halfway between the two. Your setting and the default stay as they were.
+- **Crashes and the suspension sound apart** (PR #64 by och-dx), for every truck: a crash is as loud as the hit is hard, and the
+  suspension thumps only near the end of its travel. Engines, tires, crashes and suspension are balanced separately, and a hard
+  hit lowers your engine for a moment. Replays keep the sounds they had.
+- **4x4 Evolution 2's own recordings** (PR #64) for its vehicles' engines and tires, when its `SOUND.POD` is mounted beside MTM2's
+  ([VEHICLE_AUDIO.md](VEHICLE_AUDIO.md)). Only a `SOUND.POD` with the `I4_1000`, `V6_5000` and `V8_1000` recordings is
+  recognized; a retail one dated September 2001 lacks them and is mounted as before.
 - **Fixed a crash with Direct3D 12**, at some moment while a race loaded or after it. Shaders built on several threads
   could be freed while still in use, by a bug in the graphics library (wgpu) that its next version fixes; its fix is
   taken over in `vendor/wgpu-hal`. The party modes, Deathmatch among them, build more of them at once than a plain race.
