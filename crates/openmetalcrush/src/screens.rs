@@ -252,6 +252,8 @@ pub struct Game {
     fonts: Fonts,
     data: Option<GameData>,
     user: UserData,
+    /// Whether `hall.json` loaded cleanly. A damaged Hall file must not let a later save prune saved replays.
+    hall_prunable: bool,
     race_config: Option<RaceConfig>,
     results: Option<RaceResults>,
     menus: Option<Menus>,
@@ -408,6 +410,7 @@ impl Game {
             fonts: Fonts::default(),
             data: None,
             user: UserData::new(&crate::storage::config_dir()),
+            hall_prunable: true,
             race_config: None,
             results: None,
             menus: None,
@@ -474,10 +477,12 @@ impl Game {
             d.own_tournaments = self.user.tournaments(&self.catalog);
             d.hall_replays = hall_replays;
         } else {
+            let (hall, hall_ok) = self.user.hall_state();
+            self.hall_prunable = hall_ok;
             self.data = Some(GameData {
                 settings: Default::default(),
                 profiles: self.user.profiles(),
-                hall: self.user.hall(),
+                hall,
                 hall_replays,
                 own_tournaments: self.user.tournaments(&self.catalog),
                 stock_tournaments: stock,
@@ -622,9 +627,16 @@ impl Game {
             report(self.user.write("profiles", &serde_json::to_value(&data.profiles).unwrap_or_default()));
         }
         if d.hall {
-            report(self.user.write("hall", &serde_json::to_value(&data.hall).unwrap_or_default()));
-            self.user.prune_hall_replays(&data.hall);
-            data.hall_replays = self.user.hall_replay_infos();
+            let saved = self.user.write("hall", &serde_json::to_value(&data.hall).unwrap_or_default());
+            if saved.is_ok() {
+                // Only remove replay files that the committed Hall no longer references; a failed write or a damaged
+                // Hall load leaves unreferenced replays in place as recoverable orphans.
+                if self.hall_prunable {
+                    self.user.prune_hall_replays(&data.hall);
+                }
+                data.hall_replays = self.user.hall_replay_infos();
+            }
+            report(saved);
         }
         if d.tournaments {
             report(self.user.save_tournaments(&data.own_tournaments, data.stock_tournaments.len()));
@@ -2010,28 +2022,48 @@ impl Game {
 
     /// Save the human-driven truck (`slot`) of the last race's replay for the Hall of Fame entry whose replay key is
     /// `id`; a missing recording or a failed write clears the entry's replay link, so the Hall of Fame shows no replay.
+    /// A written file is kept even if its metadata cannot be read back, and never overwrites an existing replay.
     fn store_hall_replay(&mut self, id: &str, slot: usize) {
+        let requested = id;
+        let referenced: Vec<String> = self
+            .data
+            .as_ref()
+            .into_iter()
+            .flat_map(|d| d.hall.entries.iter().filter_map(|e| e.replay.clone()))
+            .filter(|r| r != requested)
+            .collect();
+        let id = self.user.free_hall_replay_id(requested, &referenced);
         let (single, conditions) = match self.side.last_replay.as_ref() {
             Some(f) => (omc_rules::replay::human_truck_replay(&f.replay, slot), f.conditions.clone()),
             None => (None, None),
         };
-        let ok = single
+        let written = single
             .filter(|r| !r.records.is_empty())
             .is_some_and(|r| {
-                if let Err(e) = self.user.write_hall_replay_with_conditions(id, &r, conditions.as_ref()) {
+                if let Err(e) = self.user.write_hall_replay_with_conditions(&id, &r, conditions.as_ref()) {
                     eprintln!("{}: {e}", crate::product::NAME);
                     false
                 } else {
                     true
                 }
             });
-        let info = ok.then(|| self.user.hall_replay_info(id)).flatten();
         if let Some(data) = self.data.as_mut() {
-            if let Some(info) = info {
-                data.hall_replays.insert(id.to_string(), info);
+            if id != requested {
+                for e in data.hall.entries.iter_mut().filter(|e| e.replay.as_deref() == Some(requested)) {
+                    e.replay = Some(id.clone());
+                }
+            }
+            if written {
+                if let Some(info) = self.user.hall_replay_info(&id) {
+                    data.hall_replays.insert(id.clone(), info);
+                } else {
+                    // The file was written: do not drop its link or let pruning delete it just because metadata
+                    // could not be read back.
+                    data.hall_replays.remove(&id);
+                }
             } else {
-                data.hall_replays.remove(id);
-                for e in data.hall.entries.iter_mut().filter(|e| e.replay.as_deref() == Some(id)) {
+                data.hall_replays.remove(&id);
+                for e in data.hall.entries.iter_mut().filter(|e| e.replay.as_deref() == Some(id.as_str())) {
                     e.replay = None;
                 }
             }

@@ -158,6 +158,24 @@ pub fn replay_text(replay: &MtmReplay, conditions: Option<&RaceConditions>) -> S
     text
 }
 
+/// A replay file's bytes as the games read them: Windows-1252. Anything outside that encoding is written as `?` so a
+/// non-Latin name cannot make the whole replay unsavable.
+pub fn replay_bytes(replay: &MtmReplay, conditions: Option<&RaceConditions>) -> Vec<u8> {
+    let text = replay_text(replay, conditions);
+    if let Ok(bytes) = openphotex::text::encode_windows1252(&text) {
+        return bytes;
+    }
+    let mut out = Vec::with_capacity(text.len());
+    for ch in text.chars() {
+        let mut buf = [0u8; 4];
+        match openphotex::text::encode_windows1252(ch.encode_utf8(&mut buf)) {
+            Ok(bytes) => out.extend(bytes),
+            Err(_) => out.push(b'?'),
+        }
+    }
+    out
+}
+
 /// A replay's bytes and its conditions block (`None` for a replay saved before the block existed).
 pub fn read_replay(bytes: &[u8]) -> Result<(MtmReplay, Option<RaceConditions>), String> {
     let text = openphotex::text::decode_latin1(bytes);
@@ -195,7 +213,7 @@ pub fn save_rpl_with_conditions(replay: &MtmReplay, ring: bool, conditions: Opti
         path = folder.join(format!("{stem} ({n}).rpl"));
         n += 1;
     }
-    std::fs::write(&path, replay_text(&out, conditions)).map_err(|e| format!("{}: {e}", path.display()))?;
+    std::fs::write(&path, replay_bytes(&out, conditions)).map_err(|e| format!("{}: {e}", path.display()))?;
     Ok(path)
 }
 
@@ -1146,6 +1164,23 @@ mod tests {
         let (back, _) = load_rpl_file(&path).unwrap();
         assert_eq!(back.records.len(), replay.records.len());
         assert!(load_rpl_file(&dir.join("missing.rpl")).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_replay_file_keeps_non_ascii_names_in_windows_1252() {
+        let mut r = ReplayRecorder::new(RecorderConfig { level: "tpark.sit".into(), vehicles: vec![MtmReplayVehicle { truck: "BIGFOOT.TRK".into(), driver: "José 😀".into() }], ..Default::default() });
+        r.update(0.0, &[TruckSnap::default()], &[], &|_| 0, None, None);
+        let replay = r.build(None);
+        let bytes = replay_bytes(&replay, None);
+        assert!(bytes.windows(4).any(|w| w == b"Jos\xe9"), "the name is encoded as Windows-1252");
+        assert!(!bytes.windows(2).any(|w| w == [0xc3, 0xa9]), "not UTF-8");
+        let dir = std::env::temp_dir().join(format!("omc-replay-latin1-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("tpark.rpl");
+        std::fs::write(&path, &bytes).unwrap();
+        let (back, _) = load_rpl_file(&path).unwrap();
+        assert_eq!(back.vehicles[0].driver, "José ?");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

@@ -54,8 +54,22 @@ impl UserData {
         normalize_profiles(self.read("profiles").as_ref())
     }
 
-    pub fn hall(&self) -> Hall {
-        self.read("hall").map(|v| normalize_hall(Some(&v))).unwrap_or_else(empty_hall)
+    /// The player's Hall of Fame and whether `hall.json` was readable (an absent file is a healthy empty Hall).
+    pub fn hall_state(&self) -> (Hall, bool) {
+        let Some(path) = self.path("hall") else { return (empty_hall(), false) };
+        match std::fs::read_to_string(&path) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => (empty_hall(), true),
+            Ok(text) => match serde_json::from_str::<Value>(&text) {
+                Ok(value) => {
+                    let hall = normalize_hall(Some(&value));
+                    let raw = value.get("entries").and_then(Value::as_array);
+                    let healthy = raw.is_some_and(|entries| entries.len() == hall.entries.len());
+                    (hall, healthy)
+                }
+                Err(_) => (empty_hall(), false),
+            },
+            Err(_) => (empty_hall(), false),
+        }
     }
 
     /// The player's own tournaments (`listTournaments`' second half), tied to the catalogue.
@@ -110,14 +124,32 @@ impl UserData {
         ok.then(|| self.dir.join("hall-replays").join(format!("{id}.rpl")))
     }
 
+    /// Whether a Hall of Fame replay file already exists on disk for this key.
+    pub fn hall_replay_file_exists(&self, id: &str) -> bool {
+        self.replay_path(id).is_some_and(|p| p.exists())
+    }
+
+    /// A replay key that does not overwrite an existing file and is not used by another Hall entry (`referenced`).
+    pub fn free_hall_replay_id(&self, want: &str, referenced: &[String]) -> String {
+        let taken = |id: &str| self.hall_replay_file_exists(id) || referenced.iter().any(|r| r == id);
+        if !taken(want) {
+            return want.to_string();
+        }
+        let base = want.split_once('-').map_or(want, |(base, _)| base);
+        (2u32..).map(|n| format!("{base}-{n}")).find(|id| !taken(id)).expect("a free replay file key")
+    }
+
     /// Write a Hall of Fame entry's saved replay of the human-driven truck (`userdata/hall-replays/<key>.rpl`), with
     /// the race's conditions block (`OpenMTM2 conditions`) kept in the file when present.
     pub fn write_hall_replay_with_conditions(&self, id: &str, replay: &MtmReplay, conditions: Option<&RaceConditions>) -> Result<(), String> {
         let path = self.replay_path(id).ok_or_else(|| format!("Bad Hall of Fame replay key \"{id}\""))?;
+        if path.exists() {
+            return Err(format!("{}: replay already exists", path.display()));
+        }
         let dir = path.parent().expect("a replay file has a folder");
         std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
         let tmp = path.with_extension("tmp");
-        std::fs::write(&tmp, crate::replay::replay_text(replay, conditions)).map_err(|e| format!("{}: {e}", tmp.display()))?;
+        std::fs::write(&tmp, crate::replay::replay_bytes(replay, conditions)).map_err(|e| format!("{}: {e}", tmp.display()))?;
         std::fs::rename(&tmp, &path).map_err(|e| format!("{}: {e}", path.display()))
     }
 
@@ -174,10 +206,7 @@ impl UserData {
         file.seek(SeekFrom::Start(len - tail_len)).ok()?;
         file.read_exact(&mut tail).ok()?;
         let tail_text = openphotex::text::decode_latin1(&tail);
-        let condition = tail_text
-            .find(omc_rules::race_conditions::CONDITIONS_HEADING)
-            .filter(|&at| at == 0 || tail_text.as_bytes().get(at - 1) == Some(&b'\n'))
-            .and_then(|at| omc_rules::race_conditions::parse_conditions(&tail_text[at..]));
+        let condition = omc_rules::race_conditions::parse_conditions(&tail_text);
         Some(HallReplayInfo {
             weather,
             physics: condition.as_ref().and_then(|c| c.physics()),
@@ -247,6 +276,7 @@ mod tests {
         let replay = MtmReplay { level: "tpark.sit".into(), weather: 0.0, detail_level: 2.0, vehicles: vec![], objects: vec![], records: vec![], samples: None, crush: None, penalties: None, parts: None };
         u.write_hall_replay_with_conditions("abc-1", &replay, None).unwrap();
         assert_eq!(u.read_hall_replay_file("abc-1").unwrap().0.level, "tpark.sit");
+        assert!(u.write_hall_replay_with_conditions("abc-1", &replay, None).is_err(), "an existing replay file is never overwritten");
         let conditions = RaceConditions::from_settings(
             &omc_rules::settings::Settings {
                 heli_response: omc_rules::settings::HeliResponse::Classic,
@@ -267,6 +297,8 @@ mod tests {
         assert_eq!(u.hall_replay_infos().keys().cloned().collect::<Vec<_>>(), vec!["abc-1".to_string(), "abc-2".to_string()]);
         assert!(u.write_hall_replay_with_conditions("../bad", &replay, None).is_err());
         assert!(u.read_hall_replay_file("missing").is_err());
+        assert_eq!(u.free_hall_replay_id("fresh", &[]), "fresh");
+        assert_eq!(u.free_hall_replay_id("abc-2", &["abc-3".to_string()]), "abc-4", "skips files on disk and referenced keys");
         let note = dir.join("userdata").join("hall-replays").join("keep.txt");
         std::fs::write(&note, "x").unwrap();
         let mut hall = empty_hall();
@@ -280,6 +312,24 @@ mod tests {
         u.prune_hall_replays(&hall);
         assert!(!dir.join("userdata").join("hall-replays").join("abc-1.rpl").exists());
         assert!(note.exists(), "other files are left alone");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_damaged_hall_file_is_reported_as_unhealthy() {
+        let dir = scratch("hall-damaged");
+        let u = UserData::new(&dir);
+        assert!(u.hall_state().1, "a missing hall file is a healthy empty Hall");
+        std::fs::create_dir_all(dir.join("userdata")).unwrap();
+        let path = dir.join("userdata").join("hall.json");
+        for bad in ["{ not json", "[]", "{}", "{\"entries\": {}}", "{\"entries\": [{\"name\": \"A\"}]}"] {
+            std::fs::write(&path, bad).unwrap();
+            let (hall, ok) = u.hall_state();
+            assert!(!ok, "a damaged Hall is not prunable: {bad}");
+            assert!(hall.entries.is_empty(), "invalid entries are dropped: {bad}");
+        }
+        std::fs::write(&path, "{\"version\":1,\"entries\":[]}").unwrap();
+        assert!(u.hall_state().1, "a valid empty Hall is healthy");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

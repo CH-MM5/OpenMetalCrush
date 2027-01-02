@@ -151,15 +151,24 @@ pub fn append_conditions(text: &mut String, conditions: &RaceConditions) {
     text.push_str(&conditions_block(conditions));
 }
 
-/// Read the conditions block from a replay's text; `None` for a replay without one or a damaged/newer block.
+/// Read the conditions block from a replay's text, searching from the end for a valid trailing block; `None` for a
+/// replay without one or a damaged/newer block.
 pub fn parse_conditions(text: &str) -> Option<RaceConditions> {
     let lines: Vec<&str> = text.lines().map(|l| l.trim_end_matches('\r')).collect();
-    let at = lines.iter().position(|l| *l == CONDITIONS_HEADING)?;
-    let version = lines.get(at + 1).and_then(|v| v.parse::<u32>().ok())?;
-    if version != CONDITIONS_VERSION {
-        return None;
+    for at in (0..lines.len()).rev() {
+        if lines[at] != CONDITIONS_HEADING {
+            continue;
+        }
+        let Some(version) = lines.get(at + 1).and_then(|v| v.parse::<u32>().ok()) else { continue };
+        if version != CONDITIONS_VERSION {
+            continue;
+        }
+        let Some(json) = lines.get(at + 2) else { continue };
+        if let Ok(conditions) = serde_json::from_str(json) {
+            return Some(conditions);
+        }
     }
-    serde_json::from_str(lines.get(at + 2)?).ok()
+    None
 }
 
 #[cfg(test)]
@@ -229,6 +238,17 @@ mod tests {
         let mut pro_driver = Settings { difficulty: 2, ..Default::default() };
         rookie_cond.apply_to_ghost_settings(&mut pro_driver);
         assert_eq!(pro_driver.difficulty, 2, "a Professional racing a Rookie recording keeps Professional handling");
+    }
+
+    #[test]
+    fn a_heading_line_in_the_replay_header_does_not_hide_the_trailing_conditions() {
+        use openphotex::mtm::replay::MtmReplayVehicle;
+        let mut r = replay();
+        r.vehicles.push(MtmReplayVehicle { truck: "A.TRK".into(), driver: "OpenMTM2 conditions".into() });
+        let c = RaceConditions::from_settings(&Settings::default(), Physics::Omtm2, 1, None);
+        let mut text = write_mtm_replay(&r);
+        append_conditions(&mut text, &c);
+        assert_eq!(parse_conditions(&text), Some(c));
     }
 
     #[test]
