@@ -42,7 +42,8 @@ pub fn sit_game(bytes: &[u8], title: &str) -> Option<String> {
 }
 
 /// The game of an archive from what it holds (`detectArchiveGame`): its first track script, else its Terminal Velocity,
-/// Fury3 or Hellbender levels, else its vehicles.
+/// Fury3 or Hellbender levels, else its vehicles, else a 3D cockpit's layout (`DATA\*.CPT`, which only Community Patch 4
+/// has): an archive of a cockpit alone is MTM2's, so the mount order counts for it.
 pub fn detect_archive_game(archive: &PodArchive, read: &dyn Fn(&PodEntry) -> Option<Vec<u8>>) -> Option<String> {
     if let Some(e) = archive.entries.iter().find(|e| is_track_script(e)) {
         return sit_game(&read(e)?, &pod_path_title(&e.normalized_name));
@@ -74,7 +75,7 @@ pub fn detect_archive_game(archive: &PodArchive, read: &dyn Fn(&PodEntry) -> Opt
             _ => {}
         }
     }
-    None
+    archive.entries.iter().any(|e| in_folder(e, "DATA", ".CPT")).then(|| "MTM2".into())
 }
 
 /// The game of an archive on disk, `None` when it cannot be told or does not open.
@@ -449,6 +450,19 @@ mod tests {
             assert!(info.install);
         }
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A cockpit added in the POD manager (cockpit_hipol.pod) is looked up with MTM2's archives, in the mount order.
+    #[test]
+    fn a_cockpit_alone_is_mtm2s() {
+        use openphotex::pod::{parse_pod, write_pod1, Pod1Entry};
+        let archive_of = |names: &[&str]| {
+            let list: Vec<Pod1Entry> = names.iter().map(|n| Pod1Entry { name: n, data: &[1, 2, 3], palette_name: None }).collect();
+            parse_pod(&write_pod1("test", &list).unwrap()).unwrap()
+        };
+        let read = |_: &PodEntry| Some(Vec::new());
+        assert_eq!(detect_archive_game(&archive_of(&["DATA\\_DEFAULT_CP.CPT", "MODELS\\_DEFAULT_CP.BIN"]), &read).as_deref(), Some("MTM2"));
+        assert_eq!(detect_archive_game(&archive_of(&["ART\\X.RAW"]), &read), None);
     }
 
     #[test]

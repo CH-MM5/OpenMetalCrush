@@ -132,6 +132,9 @@
   with the headlights (where they are is from OpenMetalCrush PR #48 by och-dx); rubber and padding are dull and the metal
   shines, as the files' reversed shine masks mean it. The 3D cockpit's normal and occlusion maps are loaded.
   (`omc-assets` `cockpit_atlas.rs`)
+- **A 3D cockpit added in the POD manager follows the mount order.** An archive holding only a cockpit was not known as
+  MTM2's, so it was looked through last wherever it was; one listed in `POD.INI` was already right. (`omc-assets`
+  `addons.rs` `detect_archive_game`)
 - **Five ray tracing and anti-aliasing improvements by och-dx:**
   - **Global illumination has a new method, RTGI V2** (PR #49), in four presets from Low to Ultra (Display, Ray tracing).
     It removes the shimmer in bounced light. Your setting stays as it was: Off or Original.
