@@ -8,7 +8,8 @@
 //! position, helicopter timing and wheel repair time. The shared keys live in `host_rules` (room host rules except
 //! the AI-only ones, plus simulation and driving options), so a new shared rule is picked up automatically. Weather
 //! and detail level are already in the replay header. `difficulty` is saved for the record and shared event rules; a
-//! live ghost race keeps the driver's own skill level instead.
+//! live ghost race keeps the driver's own skill level instead. See `host_rules` for the classification every
+//! `Settings` key must have (`SharedRaceRule`, `AiHostRule` or `Local`); only shared race rules are saved here.
 
 use crate::host_rules::is_shared_race_rule;
 use crate::settings::{HeliResponse, Physics, Settings};
