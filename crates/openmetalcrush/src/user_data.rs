@@ -110,13 +110,8 @@ impl UserData {
         ok.then(|| self.dir.join("hall-replays").join(format!("{id}.rpl")))
     }
 
-    /// Write a Hall of Fame entry's saved replay of the human-driven truck (`userdata/hall-replays/<key>.rpl`).
-    #[allow(dead_code)] // convenience used by tests; the app writes the conditions block variant
-    pub fn write_hall_replay(&self, id: &str, replay: &MtmReplay) -> Result<(), String> {
-        self.write_hall_replay_with_conditions(id, replay, None)
-    }
-
-    /// `write_hall_replay`, with the race's conditions block (`OpenMTM2 conditions`) kept in the file.
+    /// Write a Hall of Fame entry's saved replay of the human-driven truck (`userdata/hall-replays/<key>.rpl`), with
+    /// the race's conditions block (`OpenMTM2 conditions`) kept in the file when present.
     pub fn write_hall_replay_with_conditions(&self, id: &str, replay: &MtmReplay, conditions: Option<&RaceConditions>) -> Result<(), String> {
         let path = self.replay_path(id).ok_or_else(|| format!("Bad Hall of Fame replay key \"{id}\""))?;
         let dir = path.parent().expect("a replay file has a folder");
@@ -131,12 +126,6 @@ impl UserData {
         let path = self.replay_path(id).ok_or_else(|| format!("Bad Hall of Fame replay key \"{id}\""))?;
         let bytes = std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
         crate::replay::read_replay(&bytes).map_err(|e| format!("{}: {e}", path.display()))
-    }
-
-    /// Read a Hall of Fame entry's saved replay, without its conditions block.
-    #[allow(dead_code)] // convenience used by tests; the app reads the conditions block variant
-    pub fn read_hall_replay(&self, id: &str) -> Result<MtmReplay, String> {
-        self.read_hall_replay_file(id).map(|(replay, _)| replay)
     }
 
     /// The keys of the Hall of Fame replay files currently present in the player's data.
@@ -256,8 +245,8 @@ mod tests {
         let dir = scratch("hall-replays");
         let u = UserData::new(&dir);
         let replay = MtmReplay { level: "tpark.sit".into(), weather: 0.0, detail_level: 2.0, vehicles: vec![], objects: vec![], records: vec![], samples: None, crush: None, penalties: None, parts: None };
-        u.write_hall_replay("abc-1", &replay).unwrap();
-        assert_eq!(u.read_hall_replay("abc-1").unwrap().level, "tpark.sit");
+        u.write_hall_replay_with_conditions("abc-1", &replay, None).unwrap();
+        assert_eq!(u.read_hall_replay_file("abc-1").unwrap().0.level, "tpark.sit");
         let conditions = RaceConditions::from_settings(
             &omc_rules::settings::Settings {
                 heli_response: omc_rules::settings::HeliResponse::Classic,
@@ -276,8 +265,8 @@ mod tests {
         assert_eq!(u.hall_replay_info("abc-1").map(|i| i.physics), Some(None), "an older replay has no conditions block");
         assert!(u.hall_replay_info("missing").is_none());
         assert_eq!(u.hall_replay_infos().keys().cloned().collect::<Vec<_>>(), vec!["abc-1".to_string(), "abc-2".to_string()]);
-        assert!(u.write_hall_replay("../bad", &replay).is_err());
-        assert!(u.read_hall_replay("missing").is_err());
+        assert!(u.write_hall_replay_with_conditions("../bad", &replay, None).is_err());
+        assert!(u.read_hall_replay_file("missing").is_err());
         let note = dir.join("userdata").join("hall-replays").join("keep.txt");
         std::fs::write(&note, "x").unwrap();
         let mut hall = empty_hall();

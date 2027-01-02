@@ -80,14 +80,9 @@ pub struct ReplayFile {
 }
 
 /// The recorder's set-up for a race (race.js `createReplayRecorder`): the SIT's file name in lower case, the weather,
-/// each entrant's truck and driver, and the track's box table. `detailLevel` defaults to 2 (High).
-#[allow(dead_code)] // kept for callers that only have the built-in detail level
-pub fn race_replay(sit: &str, weather: i32, vehicles: Vec<(String, String)>, table: &omc_assets::track::ReplayTable, checkpoints: &[openphotex_sim::mtm2::Mtm2Checkpoint]) -> RaceReplay {
-    race_replay_with_detail(sit, weather, 2.0, vehicles, table, checkpoints)
-}
-
-/// `race_replay` with the race's scenery detail level (Options' Detail, or an extension's locked level), as the game's
-/// recorder keeps it (`extension?.detailLevel ?? settings.detailLevel ?? 2`): the replay is drawn and built with it.
+/// each entrant's truck and driver, and the track's box table. `detail_level` is the race's scenery detail level
+/// (Options' Detail, or an extension's locked level), as the game's recorder keeps it
+/// (`extension?.detailLevel ?? settings.detailLevel ?? 2`): the replay is drawn and built with it.
 pub fn race_replay_with_detail(
     sit: &str, weather: i32, detail_level: f64, vehicles: Vec<(String, String)>, table: &omc_assets::track::ReplayTable, checkpoints: &[openphotex_sim::mtm2::Mtm2Checkpoint],
 ) -> RaceReplay {
@@ -177,12 +172,6 @@ pub fn load_rpl_file(path: &Path) -> Result<(MtmReplay, Option<RaceConditions>),
     read_replay(&bytes).map_err(|e| format!("{}: {e}", path.display()))
 }
 
-/// A `.rpl` file read (replay.js `openReplay`), without its conditions block.
-#[allow(dead_code)] // kept for callers that only need the replay data
-pub fn load_rpl(path: &Path) -> Result<MtmReplay, String> {
-    load_rpl_file(path).map(|(replay, _)| replay)
-}
-
 /// Where a saved replay goes: the Downloads folder, as a browser's download, else the working folder.
 fn save_folder() -> PathBuf {
     let home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")).map(PathBuf::from);
@@ -208,12 +197,6 @@ pub fn save_rpl_with_conditions(replay: &MtmReplay, ring: bool, conditions: Opti
     }
     std::fs::write(&path, replay_text(&out, conditions)).map_err(|e| format!("{}: {e}", path.display()))?;
     Ok(path)
-}
-
-/// `save_rpl_with_conditions` without a conditions block.
-#[allow(dead_code)]
-pub fn save_rpl(replay: &MtmReplay, ring: bool) -> Result<PathBuf, String> {
-    save_rpl_with_conditions(replay, ring, None)
 }
 
 /// What a key or a control did in the replay, for the app to finish.
@@ -1160,9 +1143,9 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("tpark.rpl");
         std::fs::write(&path, write_mtm_replay(&replay)).unwrap();
-        let back = load_rpl(&path).unwrap();
+        let (back, _) = load_rpl_file(&path).unwrap();
         assert_eq!(back.records.len(), replay.records.len());
-        assert!(load_rpl(&dir.join("missing.rpl")).is_err());
+        assert!(load_rpl_file(&dir.join("missing.rpl")).is_err());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

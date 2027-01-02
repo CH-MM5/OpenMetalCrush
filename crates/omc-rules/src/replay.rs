@@ -636,7 +636,6 @@ fn matrix_of(angles: [f64; 3]) -> [f64; 9] {
 
 impl Playback {
     /// The session time (seconds) of the recording's first frame: where playback's `t = 0` lies on the race's clock.
-    #[allow(dead_code)] // used by live ghost races in the app
     pub fn start_time(&self) -> f64 {
         self.first_ticks / TPS
     }
