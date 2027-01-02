@@ -36,6 +36,7 @@ pub struct HitInfo {
 /// What the world's sound starts from.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct WorldAudioOptions {
+    pub evo_bank: bool,
     pub ambient: Option<MtmAmbientSounds>,
     /// The level script's checkpoint and lap sounds (`cues`, which a replay passes without the ambience); None: the
     /// ambient script's.
@@ -64,6 +65,7 @@ struct Live {
 
 /// The world's sound (`createWorldAudio`).
 pub struct WorldAudio {
+    evo_bank: bool,
     ambient: Option<MtmAmbientSounds>,
     checkpoint: String,
     lap: String,
@@ -117,9 +119,12 @@ impl WorldAudio {
             lap = STOCK_LAP.into();
         }
         let mut pre: Vec<&str> = vec![&checkpoint, &lap, STOCK_CHECKPOINT, STOCK_LAP, "CRASH1"];
-        pre.extend(o.hit_info.values().filter_map(|h| h.hit_sound.as_deref()));
+        if !o.evo_bank {
+            pre.extend(o.hit_info.values().filter_map(|h| h.hit_sound.as_deref()));
+        }
         m.preload(&pre);
         let mut w = WorldAudio {
+            evo_bank: o.evo_bank,
             ambient: o.ambient,
             checkpoint,
             lap,
@@ -177,7 +182,8 @@ impl WorldAudio {
     fn start_rain(&mut self, m: &mut dyn Mixer) {
         stop(m, &mut self.rain_voice);
         if omc_rules::weather::plain_weather(self.weather) == 4 {
-            self.rain_voice = m.play("RAIN4", &PlayOptions::looped(RAIN_LOOP_GAIN).tag(self.tag));
+            let rain = if self.evo_bank && m.has_sample("EV2_RAIN4") { "EV2_RAIN4" } else { "RAIN4" };
+            self.rain_voice = m.play(rain, &PlayOptions::looped(RAIN_LOOP_GAIN).tag(self.tag));
         }
     }
 
@@ -264,7 +270,16 @@ impl WorldAudio {
                 let o = match e.e.fall {
                     // A waterfall: at its volume, heard further by its hearing.
                     Some((volume, hearing)) => PlayOptions { random_start: true, hearing, ..PlayOptions::looped(volume) },
-                    None => PlayOptions { random_start: true, ..PlayOptions::looped(if bell { 0.8 } else { 0.9 }) },
+                    None => PlayOptions {
+                        random_start: true,
+                        ..PlayOptions::looped(if e.e.sound.starts_with("EV2_") {
+                            0.30
+                        } else if bell {
+                            0.8
+                        } else {
+                            0.9
+                        })
+                    },
                 }
                 .at(Some(e.pos))
                 .tag(self.tag);
@@ -316,7 +331,8 @@ impl WorldAudio {
         });
         for _ in 0..thunder {
             let k = ((self.random() * THUNDER.len() as f64).floor() as usize).min(THUNDER.len() - 1);
-            m.play(THUNDER[k], &PlayOptions::gain(0.9).tag(self.tag));
+            let thunder = if self.evo_bank && m.has_sample("EV2_THUNDR9B") { "EV2_THUNDR9B" } else { THUNDER[k] };
+            m.play(thunder, &PlayOptions::gain(0.9).tag(self.tag));
         }
         self.sounding.retain(|_, v| m.playing(*v));
         std::mem::take(&mut self.events)
@@ -345,9 +361,24 @@ impl WorldAudio {
         self.pending.push(delay);
     }
 
+    pub fn rigid_hit(&self, index: i64) -> bool {
+        self.hit_info.get(&index).is_some_and(|info| {
+            if info.kind == 4 {
+                return false;
+            }
+            object_hit_sound(info.hit_sound.as_deref(), info.kind).is_some_and(|sound| {
+                let name = sound.name.to_ascii_lowercase();
+                name.starts_with("hitpost") || name.starts_with("crash")
+            })
+        })
+    }
+
     /// A truck touched an object: the object's own sound, from where it is, not again while its last one plays (the
     /// game asks whether the object's last sound still plays, 0x428bc0); `speed` how fast the truck closed on it.
     pub fn hit(&mut self, m: &mut dyn Mixer, sit_index: i64, speed: f64, position: [f64; 3], source_under: bool, echo: &[EchoTap]) {
+        self.hit_scaled(m, sit_index, speed, position, source_under, echo, 1.);
+    }
+    pub fn hit_scaled(&mut self, m: &mut dyn Mixer, sit_index: i64, speed: f64, position: [f64; 3], source_under: bool, echo: &[EchoTap], level: f64) {
         let Some(info) = self.hit_info.get(&sit_index) else { return };
         if speed.is_nan() || speed < HIT_MIN_SPEED || self.sounding.get(&sit_index).is_some_and(|v| m.playing(*v)) {
             return;
@@ -357,8 +388,10 @@ impl WorldAudio {
             self.events.push(WorldEvent::Cow);
         }
         let mix = underwater_mix(source_under, self.underwater);
-        let o = PlayOptions::gain(sound.gain.min(2.5) * mix.gain).rate(mix.rate).at(Some(position)).echo(echo).tag(self.tag);
-        if let Some(v) = m.play(&sound.name, &o) {
+        let bus = if self.rigid_hit(sit_index) { Bus::Crash } else { Bus::Effects };
+        let o = PlayOptions::gain(sound.gain.min(2.5) * mix.gain * level).bus(bus).rate(mix.rate).at(Some(position)).echo(echo).tag(self.tag);
+        let evo = self.evo_bank.then(|| format!("EV2_{}", sound.name)).filter(|n| m.has_sample(n));
+        if let Some(v) = m.play(evo.as_deref().unwrap_or(&sound.name), &o) {
             self.sounding.insert(sit_index, v);
         }
     }
@@ -366,10 +399,16 @@ impl WorldAudio {
     /// Two trucks met (0x429cb0): `crash1` from `position` (None: the player's own truck, heard in the cab), at the
     /// world one-shots' under-water mix.
     pub fn crash(&mut self, m: &mut dyn Mixer, position: Option<[f64; 3]>, source_under: bool, echo: &[EchoTap]) {
+        self.crash_bank(m, position, source_under, echo, false);
+    }
+
+    pub fn crash_bank(&mut self, m: &mut dyn Mixer, position: Option<[f64; 3]>, source_under: bool, echo: &[EchoTap], evo: bool) {
         let sound = truck_crash_sound(&mut || self.rng.draw());
         let mix = underwater_mix(source_under, self.underwater);
         let rate = sound.rate * if self.underwater { UNDERWATER_PITCH } else { 1.0 };
-        m.play(sound.name, &PlayOptions::gain(sound.gain * mix.gain).rate(rate).at(position).echo(echo).tag(self.tag));
+        let clip = if sound.rate < 1.0 { "EV2_HIT-METAL1" } else { "EV2_HIT-METAL2" };
+        let name = if evo && m.has_sample(clip) { clip } else { sound.name };
+        m.play(name, &PlayOptions::gain(sound.gain * mix.gain).bus(Bus::Crash).rate(rate).at(position).echo(echo).tag(self.tag));
     }
 
     /// The jukebox started or stopped: the track's music stops for it, or comes back after it.

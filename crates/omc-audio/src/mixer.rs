@@ -9,11 +9,15 @@
 use omc_rules::sound_model::{EchoTap, KlpLoop};
 use std::sync::Arc;
 
-/// The mixer's channels: the effects (compressed, ducked under the announcer), the music and the announcer's voice.
+/// Motor, crash, suspension and tires share the effects volume but compress independently.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Hash)]
 pub enum Bus {
     #[default]
     Effects,
+    Motor,
+    Crash,
+    Suspension,
+    Tires,
     Music,
     Commentary,
 }

@@ -1080,6 +1080,39 @@ pub(crate) fn build_evo_track(
         if ordinary.is_empty() { vec![DIRT] } else { ordinary.iter().map(|r| if r.surface_value.is_finite() { r.surface_value as i64 as i32 } else { 0 }).collect() };
     let mut problems: Vec<String> = missing.into_iter().collect();
     problems.sort();
+    // EVO2 stores the object sounds on the instance. Only
+    // activate names that actually exist in the optional effects bank.
+    let mut sounds = crate::sounds::TrackSounds::default();
+    if crate::sounds::has_evo2_bank(vfs) {
+        let clip = |i: usize, field: &str| -> Option<String> {
+            let raw = sit.boxes.get(i)?.source_fields.as_ref()?.get(field)?;
+            let stem = crate::sounds::sound_stem(raw.trim().trim_matches('"'));
+            if stem.is_empty() || stem == "NULL" {
+                return None;
+            }
+            vfs.find(&format!("SOUND/EV2_{stem}.WAV"))?;
+            Some(stem)
+        };
+        for b in &mut movers {
+            b.hit_sound = clip(b.sit_index, "soundEffectWavName");
+        }
+        for (i, b) in sit.boxes.iter().enumerate() {
+            if b.position.len() < 3 {
+                continue;
+            }
+            if let Some(stem) = clip(i, "continuousWavName") {
+                sounds.objects.push(crate::sounds::SoundObject {
+                    sit_index: i as i64,
+                    position_ft: pos3(&b.position),
+                    sound: format!("EV2_{stem}"),
+                    moving: moved_by.contains_key(&i) || is_mover(b),
+                    train: false,
+                    model: b.model_name.clone(),
+                    fall: None,
+                });
+            }
+        }
+    }
     let sim = TrackSim {
         heights_ft: Some(heights_ft),
         fine_ft,
@@ -1103,7 +1136,7 @@ pub(crate) fn build_evo_track(
         truck_models,
         ..Default::default()
     };
-    Ok(TrackBuild { sim, render, problems, notices: Vec::new(), timings: clock.stages, sounds: Default::default(), replay: Default::default() })
+    Ok(TrackBuild { sim, render, problems, notices: Vec::new(), timings: clock.stages, sounds, replay: Default::default() })
 }
 
 /// A tree's trunk box: its middle across (game axes, from the model's origin) and its size.

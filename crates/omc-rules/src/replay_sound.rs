@@ -84,6 +84,8 @@ impl ReplaySound {
                     forward: p.forward,
                     speed: p.speed,
                     impact: x.impact,
+                    suspension_cue: [0.; 2],
+                    wall_work: None,
                     crash: 0.0,
                     hit: None,
                     clearance: x.clearance,

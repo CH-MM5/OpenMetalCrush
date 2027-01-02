@@ -3,6 +3,7 @@
 //! Engines, skids, impacts, world and weather sounds, commentary and music, on kira. The players (`truck`, `world`,
 //! `commentary`, `jukebox`, `menu`) run against the `mixer::Mixer` trait; `engine::Audio` is the real mixer.
 
+mod balance;
 pub mod commentary;
 pub mod engine;
 pub mod extension;

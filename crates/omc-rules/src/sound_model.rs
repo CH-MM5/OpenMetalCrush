@@ -49,6 +49,10 @@ pub struct TruckSound {
     pub speed: f64,
     /// The hull's hardest impact since the last frame (0 for none).
     pub impact: f64,
+    /// Peak compression and extension cues since the last update.
+    pub suspension_cue: [f64; 2],
+    /// Estimated energy of a closing contact. Legacy replays have no contact telemetry.
+    pub wall_work: Option<f64>,
     /// Two trucks met since the last frame: the closing speed (0 for none).
     pub crash: f64,
     pub hit: Option<ObjectHit>,

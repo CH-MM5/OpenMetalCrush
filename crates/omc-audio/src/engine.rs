@@ -1,7 +1,7 @@
 //! The game's mixer on kira, ported from OpenMTM2 `src/audio/audio-engine.js`: master, effects, music and announcer
 //! channels with the settings' volumes, a sample cache read from the install (`SOUND\*.WAV`, or an `.OGG` or `.MP3`
 //! that replaces one, with their `.KLP` loop points), looping and one-shot voices, and positioned voices whose level
-//! falls with distance over the audible range (game/sound-model.js `attenuation`), of which only the loudest 16 effects
+//! falls with distance over the audible range (game/sound-model.js `attenuation`), of which up to 16 prioritized effects
 //! sound (`cull_voices`). Panning is from the listener's facing, as the browser's equal-power panner gives it.
 //!
 //! Departures, each the platform's:
@@ -13,6 +13,7 @@
 //!   unpositioned, so it is centred.
 //! - The DANCE code's oscilloscope tap and the debug play log are not ported (no cheat display yet).
 
+use crate::balance::{Ceiling, Levels};
 use crate::mixer::{Bus, Mixer, Pcm, PlayOptions, SampleSource, Tag, VoiceId};
 use crate::settings::Volumes;
 use kira::backend::mock::{MockBackend, MockBackendSettings};
@@ -71,6 +72,7 @@ impl Manager {
 
 /// A decoded sample and its loop region in seconds.
 struct Sample {
+    levels: std::sync::OnceLock<Levels>,
     data: StaticSoundData,
     loop_s: Option<(f64, f64)>,
 }
@@ -89,6 +91,7 @@ struct Voice {
     data: StaticSoundData,
     region: Option<LoopFrames>,
     start_at: f64,
+    calibration: f64,
     base: f64,
     rate: f64,
     position: Option<[f64; 3]>,
@@ -102,7 +105,7 @@ struct Voice {
 
 impl Voice {
     fn mixed(&self) -> bool {
-        self.bus == Bus::Effects
+        !matches!(self.bus, Bus::Music | Bus::Commentary)
     }
 }
 
@@ -124,6 +127,7 @@ impl Default for Listener {
 pub struct Audio {
     manager: Option<Manager>,
     effects: Option<TrackHandle>,
+    groups: HashMap<Bus, TrackHandle>,
     music: Option<TrackHandle>,
     commentary: Option<TrackHandle>,
     source: Box<dyn SampleSource>,
@@ -183,7 +187,7 @@ impl Audio {
         // The last stage only catches the sum's peaks.
         MainTrackBuilder::new().with_effect(
             CompressorBuilder::new().threshold(-2.0).ratio(20.0).attack_duration(Duration::from_millis(2)).release_duration(Duration::from_millis(100)),
-        )
+        ).with_built_effect(Box::new(Ceiling(1.)))
     }
 
     fn settings() -> AudioManagerSettings<DefaultBackend> {
@@ -191,17 +195,32 @@ impl Audio {
     }
 
     fn with(mut manager: Option<Manager>, source: Box<dyn SampleSource>, volumes: Volumes) -> Audio {
+        let mut groups = HashMap::new();
         let (mut effects, mut music, mut commentary) = (None, None, None);
         if let Some(m) = manager.as_mut() {
             // The effects' compressor keeps many loud voices from clipping, and squeezes only them.
             effects = m.add_sub_track(TrackBuilder::new().with_effect(
                 CompressorBuilder::new().threshold(-12.0).ratio(6.0).attack_duration(Duration::from_millis(3)).release_duration(Duration::from_millis(250)),
             ));
+            // Independent detectors keep a sustained engine from pushing down a transient.
+            for (bus, threshold, ratio, attack, release) in
+                [(Bus::Motor, -9., 3., 6, 120), (Bus::Crash, -6., 2., 8, 95), (Bus::Suspension, -6., 2., 8, 95), (Bus::Tires, -13., 5., 3, 170)]
+            {
+                let compressor = CompressorBuilder::new()
+                    .threshold(threshold)
+                    .ratio(ratio)
+                    .attack_duration(Duration::from_millis(attack))
+                    .release_duration(Duration::from_millis(release));
+                if let Some(track) = m.add_sub_track(TrackBuilder::new().with_effect(compressor)) {
+                    groups.insert(bus, track);
+                }
+            }
             music = m.add_sub_track(TrackBuilder::new());
             commentary = m.add_sub_track(TrackBuilder::new());
         }
         let mut a = Audio {
             manager,
+            groups,
             effects,
             music,
             commentary,
@@ -252,6 +271,9 @@ impl Audio {
         let commentary = if self.effects_paused { 0.0 } else { level(v.effects) };
         if let Some(m) = self.manager.as_mut() {
             m.set_main_volume(decibels(master));
+        }
+        for track in self.groups.values_mut() {
+            track.set_volume(decibels(effects), Tween::default());
         }
         for (track, gain) in [(&mut self.effects, effects), (&mut self.music, music), (&mut self.commentary, commentary)] {
             if let Some(t) = track.as_mut() {
@@ -315,7 +337,7 @@ impl Audio {
             }
             let duration = data.duration().as_secs_f64();
             let loop_s = loop_seconds(file.klp, duration, file.source_rate.map(f64::from), data.sample_rate as f64).map(|r| (r.start, r.end));
-            Some(Arc::new(Sample { data, loop_s }))
+            Some(Arc::new(Sample { data, loop_s, levels: Default::default() }))
         };
         let file = self.source.sound(name, false)?;
         let was_wav = file.format == "wav";
@@ -324,14 +346,15 @@ impl Audio {
     }
 
     fn level_of(&self, v: &Voice) -> f64 {
-        let Some(p) = v.position else { return v.base };
+        let base = v.base * v.calibration;
+        let Some(p) = v.position else { return base };
         let l = self.listener.position;
         let d = ((p[0] - l[0]).powi(2) + (p[1] - l[1]).powi(2) + (p[2] - l[2]).powi(2)).sqrt();
         // A voice's hearing stretches the fade, and the sound still ends at the range.
         if d >= self.range {
             0.0
         } else {
-            v.base * attenuation(d, self.range * v.hearing * v.hearing)
+            base * attenuation(d, self.range * v.hearing * v.hearing)
         }
     }
 
@@ -354,12 +377,20 @@ impl Audio {
     fn track(&mut self, bus: Bus) -> Option<&mut TrackHandle> {
         match bus {
             Bus::Effects => self.effects.as_mut(),
+            group @ (Bus::Motor | Bus::Crash | Bus::Suspension | Bus::Tires) => self.groups.get_mut(&group).or(self.effects.as_mut()),
             Bus::Music => self.music.as_mut(),
             Bus::Commentary => self.commentary.as_mut(),
         }
     }
 
-    fn start(&mut self, name: &str, data: StaticSoundData, loop_s: Option<(f64, f64)>, o: &PlayOptions) -> Option<VoiceId> {
+    fn start(
+        &mut self,
+        name: &str,
+        data: StaticSoundData,
+        loop_s: Option<(f64, f64)>,
+        o: &PlayOptions,
+        levels: &std::sync::OnceLock<Levels>,
+    ) -> Option<VoiceId> {
         let mut settings = StaticSoundSettings::new().playback_rate(o.rate.max(1e-3));
         let mut start_at = o.offset_s.max(0.0);
         let frames = data.frames.len();
@@ -375,7 +406,23 @@ impl Audio {
                 start_at = (from as f64 + self.rand() * (to - from) as f64) / data.sample_rate.max(1) as f64;
             }
         }
+        let calibration = if matches!(o.bus, Bus::Motor | Bus::Crash | Bus::Suspension) {
+            levels
+                .get_or_init(|| Levels::measure(&data.frames, data.sample_rate, loop_frames(loop_s, data.sample_rate, frames).frames()))
+                .correction(o.bus)
+        } else {
+            1.
+        };
         settings = settings.start_position(start_at);
+        // The device can render before the first set_volume command arrives.
+        // Start suspension voices at their intended gain and soften the attack
+        // of light contacts. Keep the transient of a full landing.
+        if o.bus == Bus::Suspension {
+            settings = settings.volume(decibels(o.gain * calibration));
+            if o.gain < 0.85 {
+                settings = settings.fade_in_tween(Tween { duration: Duration::from_millis(6), ..Default::default() });
+            }
+        }
         let mut v = Voice {
             handle: self.track_play(o.bus, data.with_settings(settings))?,
             name: name.into(),
@@ -383,6 +430,7 @@ impl Audio {
             data,
             region,
             start_at,
+            calibration,
             base: o.gain,
             rate: o.rate,
             position: o.position,
@@ -423,7 +471,27 @@ impl Audio {
         let ids: Vec<VoiceId> = self.voices.iter().filter(|(_, v)| v.mixed() && !v.stopped).map(|(id, _)| *id).collect();
         let levels: Vec<f64> = ids.iter().map(|id| self.level_of(&self.voices[id])).collect();
         let held: Vec<bool> = ids.iter().map(|id| self.voices[id].kept).collect();
-        let keep = cull_voices(&levels, MAX_VOICES, &held);
+        // Score audible player events separately from playback gain. Keep
+        // distance fades intact and avoid giving quiet source files a bonus.
+        let scores: Vec<f64> = ids
+            .iter()
+            .zip(&levels)
+            .map(|(id, &level)| {
+                let v = &self.voices[id];
+                let raw = level / v.calibration;
+                if v.position.is_none() && raw >= omc_rules::sound_model::INAUDIBLE_GAIN {
+                    match v.bus {
+                        Bus::Crash | Bus::Suspension => raw + 8.,
+                        Bus::Motor => raw + 4.,
+                        Bus::Tires => raw + 2.,
+                        _ => raw,
+                    }
+                } else {
+                    raw
+                }
+            })
+            .collect();
+        let keep = cull_voices(&scores, MAX_VOICES, &held);
         let pans: Vec<f64> = ids.iter().map(|id| self.pan_of(self.voices[id].position)).collect();
         for (k, id) in ids.iter().enumerate() {
             let v = self.voices.get_mut(id).expect("listed");
@@ -584,8 +652,12 @@ impl Mixer for Audio {
     fn play(&mut self, name: &str, o: &PlayOptions) -> Option<VoiceId> {
         self.manager.as_ref()?;
         // A one-shot is not started again at once, nor more than three at a time (the mixer's own limit is 16 in all).
-        let key = name.to_ascii_uppercase();
-        let guarded = !o.looped && o.bus == Bus::Effects;
+        // A distant opponent cannot consume the player's repeat guard.
+        let mut key = name.to_ascii_uppercase();
+        if o.position.is_none() && matches!(o.bus, Bus::Crash | Bus::Suspension) {
+            key.insert_str(0, "local:");
+        }
+        let guarded = !o.looped && !matches!(o.bus, Bus::Music | Bus::Commentary);
         let now = self.now();
         if guarded {
             let mine = self.shots.entry(key.clone()).or_default();
@@ -595,7 +667,7 @@ impl Mixer for Audio {
             }
         }
         let sample = self.sample(name)?;
-        let id = self.start(name, sample.data.clone(), sample.loop_s, o)?;
+        let id = self.start(name, sample.data.clone(), sample.loop_s, o, &sample.levels)?;
         if guarded {
             let end = now + sample.data.duration().as_secs_f64() / o.rate.max(1e-3);
             self.shots.entry(key).or_default().push((now, end));
@@ -607,7 +679,7 @@ impl Mixer for Audio {
         self.manager.as_ref()?;
         let data = pcm_data(&pcm);
         let loop_s = pcm.loop_from_frame.map(|f| (f as f64 / pcm.rate.max(1) as f64, pcm.duration()));
-        self.start("(pcm)", data, loop_s, o)
+        self.start("(pcm)", data, loop_s, o, &Default::default())
     }
 
     fn play_mod(&mut self, name: &str, o: &PlayOptions) -> Option<VoiceId> {
@@ -810,6 +882,27 @@ mod tests {
         assert!(a.play("SHENANDO.WAV", &PlayOptions::default()).is_none());
         let pcm = Pcm { rate: 22050, channels: 1, samples: Vec::new(), loop_from_frame: None };
         assert!(a.play_pcm(Arc::new(pcm), &PlayOptions::looped(1.0)).is_none());
+    }
+
+    #[test]
+    fn local_crash_survives_traffic_and_duplicate_guard() {
+        let mut a = Audio::mock(Box::new(Fake), Volumes::default());
+        assert_eq!(a.groups.len(), 4);
+        let other = PlayOptions::gain(1.).bus(Bus::Crash).at(Some([8., 0., 0.]));
+        let own = PlayOptions::gain(0.3).bus(Bus::Crash);
+        a.play("CRASH1", &other).unwrap();
+        for i in 0..20 {
+            a.play(&format!("AI{i}"), &PlayOptions::looped(1.).bus(Bus::Motor).at(Some([4., 0., 0.]))).unwrap();
+        }
+        let id = a.play("CRASH1", &own).unwrap();
+        assert!(a.play("CRASH1", &own).is_none());
+        a.set_listener(Listener::default());
+        assert!(a.voices[&id].kept);
+        assert_eq!(a.voices.values().filter(|v| v.kept).count(), MAX_VOICES);
+        a.set_effects_paused(true);
+        a.process_mock(2);
+        a.set_effects_paused(false);
+        a.process_mock(2);
     }
 
     #[test]

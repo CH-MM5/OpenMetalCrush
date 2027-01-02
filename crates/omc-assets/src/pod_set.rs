@@ -96,7 +96,17 @@ impl PodSet {
     pub fn new(mounts: Vec<Mount>) -> Self {
         let tables = mounts
             .into_iter()
-            .map(|mount| {
+            .map(|mut mount| {
+                // Namespace in the in-memory directory only. Same key
+                // is used by the mixer so duplicate names can never share samples.
+                if crate::sounds::evo2_bank(&mount.archive) {
+                    eprintln!("OpenMetalCrush: EVO2 sound bank mounted from {}", mount.name);
+                    for e in &mut mount.archive.entries {
+                        if let Some(stem) = e.normalized_name.strip_prefix("SOUND/") {
+                            e.normalized_name = format!("SOUND/EV2_{stem}");
+                        }
+                    }
+                }
                 let (mut by_path, mut in_order) = (HashMap::new(), Vec::new());
                 for (i, entry) in mount.archive.entries.iter().enumerate() {
                     if !by_path.contains_key(&entry.normalized_name) {

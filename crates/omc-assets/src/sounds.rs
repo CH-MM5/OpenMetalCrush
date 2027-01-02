@@ -109,6 +109,9 @@ pub fn sound(vfs: &PodSet, name: &str, only_wav: bool) -> Option<(FoundSound, Op
     if stem.is_empty() || !stem.chars().all(|c| c.is_ascii_alphanumeric() || "_.-".contains(c)) {
         return None;
     }
+    if stem.starts_with("EV2_") {
+        return Some((find_sound(vfs, &stem, Some("WAV"), None)?, None));
+    }
     let only = only_wav.then_some("WAV");
     if let Some(found) = find_sound(vfs, &stem, only, named_extension(name)) {
         return Some((found, klp_loop(vfs, &stem)));
@@ -189,6 +192,25 @@ mod tests {
         let bytes = write_pod1("SOUNDS", &list).unwrap();
         PodSet::new(vec![Mount { name: "SOUNDS".into(), archive: parse_pod(&bytes).unwrap(), family: None, game: None, source: Box::new(BytesSource(bytes)) }])
     }
+    #[test]
+    fn effect_archive_identified_by_content_only() {
+        let files = [
+            ("SOUND\\I4_1000.WAV", wav()),
+            ("SOUND\\V6_5000.WAV", wav()),
+            ("SOUND\\V8_1000.WAV", wav()),
+            ("SOUND\\SKID_01.WAV", wav()),
+            ("SOUND\\VORTEC_IDLE_LOOP02.WAV", wav()),
+            ("SOUND\\2NDGEAR.WAV", wav()),
+        ];
+        let bank = vfs(&files);
+        assert!(has_evo2_bank(&bank));
+        assert!(bank.find("SOUND/EV2_2NDGEAR.WAV").is_some());
+        assert!(bank.find("SOUND/2NDGEAR.WAV").is_none());
+        let partial = vfs(&files[1..]);
+        assert!(!has_evo2_bank(&partial));
+        assert!(partial.find("SOUND/2NDGEAR.WAV").is_some());
+    }
+
     fn le32(n: u32) -> [u8; 4] {
         n.to_le_bytes()
     }
@@ -296,4 +318,16 @@ mod tests {
         let own = vfs(&[("SOUND\\FARM.WAV", wav()), ("SOUND\\OMFARM.OGG", ogg())]);
         assert_eq!(sound(&own, "farm.wav", false).map(|(f, _)| f.format), Some("wav"));
     }
+}
+
+// Distinguish the retail EVO2 effects archive from MTM and EVO1.
+// The POD1 comment is a tool signature and conveys no game identity.
+pub(crate) fn evo2_bank(a: &openphotex::pod::PodArchive) -> bool {
+    ["SOUND/I4_1000.WAV", "SOUND/V6_5000.WAV", "SOUND/V8_1000.WAV", "SOUND/SKID_01.WAV", "SOUND/VORTEC_IDLE_LOOP02.WAV"]
+        .iter()
+        .all(|name| a.entries.iter().any(|e| &e.normalized_name == name))
+}
+
+pub fn has_evo2_bank(vfs: &PodSet) -> bool {
+    vfs.find("SOUND/EV2_I4_1000.WAV").is_some()
 }

@@ -6,7 +6,7 @@
 //! The JavaScript's voice promises are voice ids here (the mixer answers at once); "still playing" is asked of the
 //! mixer each frame.
 
-use crate::mixer::{Mixer, PlayOptions, Tag, VoiceId};
+use crate::mixer::{Bus, Mixer, PlayOptions, Tag, VoiceId};
 use omc_rules::air_calls::{air_call, AirCall, AirCallSwitches};
 use omc_rules::sound_model::{
     bridge_voice, corner_sample, engine_voices, gear_sound, horn_sample, impact_sound, mtm1_corner_sample, mtm1_skid_sample, mtm1_spin_sample, mtm1_variant,
@@ -52,7 +52,7 @@ pub enum TruckEvent {
     /// A truck touched an object: its sound comes from the object, `pos`.
     Hit { sit_index: i64, force: f64, pos: [f64; 3], truck: usize },
     /// Two trucks met: their crash, from this truck (`own`: the player's, heard in the cab).
-    Crash { pos: [f64; 3], own: bool, speed: f64 },
+    Crash { pos: [f64; 3], own: bool, speed: f64, evo: bool },
 }
 
 #[derive(Debug, Clone, Default)]
@@ -69,13 +69,79 @@ struct Rear {
     spin: Skid,
 }
 
+// ft-lbf of closing work. A light touch must not duck the engine.
+fn wall_level(work: f64) -> f64 {
+    ((work - 2.).max(0.) / 16000.).sqrt().min(1.)
+}
+// Live races. Preserve the quiet end and give high closing energies
+// headroom above the former 16,000 ft-lbf ceiling.
+fn crash_gain(work: f64, closing: f64) -> f64 {
+    let x = ((work - 2.).max(0.) / 16000.).sqrt().max(closing / 28.);
+    1.55 * x.min(1.) + 1.15 * ((x - 0.4) / 2.6).clamp(0., 1.)
+}
+fn travel_gain(a: usize, level: f64) -> f64 {
+    let scale = if a == 0 { 2.15 } else { 1.55 };
+    let range = if a == 0 { 1. } else { 0.38 };
+    scale * (level / range).clamp(0., 1.).sqrt()
+}
+#[test]
+fn progressive_wall_levels() {
+    assert_eq!(wall_level(0.), 0.);
+    assert!(wall_level(100.) < 0.1 && wall_level(2000.) > 0.3);
+    assert_eq!(wall_level(20000.), 1.);
+}
+#[test]
+fn evo_fades() {
+    for name in ["EV2_I4_1000", "EV2_V6_1000", "EV2_V8_1000"] {
+        for load in [0., 0.5, 1.] {
+            let mut prev = evo_levels(name, 500., load).1;
+            for r in 501..=6500 {
+                let next = evo_levels(name, r as f64, load).1;
+                assert!((0..3).all(|k| (prev[k] - next[k]).abs() < 0.005));
+                assert!(next.iter().any(|g| *g > 0.));
+                prev = next;
+            }
+        }
+    }
+}
+// EVO2 only has steady low/high recordings for the small engines.
+// Use equal-power fades. The mixer measures each source loop independently.
+fn evo_levels(idle: &str, rpm: f64, throttle: f64) -> ([f64; 3], [f64; 3]) {
+    let r = rpm.clamp(450., 9500.);
+    let load = throttle.clamp(0., 1.);
+    // Extend the V8 overlap on both sides of the original transition.
+    // Keep the pitch anchors independent of recording loudness.
+    let (bases, low, mid, hi) = match idle {
+        "EV2_I4_1000" => ([1000., 5000., 5000.], 900., 5000., 5000.),
+        "EV2_V6_1000" => ([1000., 5000., 5000.], 900., 5000., 5000.),
+        _ => ([1000., 2000., 4000.], 800., 2300., 4000.),
+    };
+    let j = usize::from(r > mid && hi > mid);
+    let (a, b) = if j == 0 { (low, mid) } else { (mid, hi) };
+    let t = ((r - a) / (b - a)).clamp(0., 1.);
+    let t = t + (load - 0.45) * 0.55 * t * (1. - t);
+    let angle = t * t * (3. - 2. * t) * std::f64::consts::FRAC_PI_2;
+    let mut g = [0.; 3];
+    g[j] = angle.cos() * (if j == 0 { 0.72 + 0.14 * load } else { 0.72 + 0.28 * load });
+    g[j + 1] = angle.sin() * (0.72 + 0.28 * load);
+    (bases.map(|b| (r / b).clamp(0.35, 3.0)), g)
+}
+
 #[derive(Debug, Clone)]
 struct Truck {
+    crash_hold: f64,
+    motor_state: Option<(f64, f64)>,
     engine: Option<[Option<VoiceId>; 3]>,
     heli: Option<VoiceId>,
     gear: Option<i32>,
     gear_voice: Option<VoiceId>,
     gear_cooldown: f64,
+    compression_quiet: f64,
+    suspension_gap: [f64; 2],
+    suspension_voice: [Option<VoiceId>; 2],
+    suspension_peak: [f64; 2],
+    sim_crash: Option<VoiceId>,
+    travel_hold: f64,
     impact_voice: Option<VoiceId>,
     impact_gap: f64,
     impact_ref: f64,
@@ -85,6 +151,8 @@ struct Truck {
     brake: f64,
     in_water: bool,
     dry_for: f64,
+    wind: Option<VoiceId>,
+    rolling: Option<VoiceId>,
     wade: Option<VoiceId>,
     bridges: [Option<VoiceId>; 2],
     pitch: f64,
@@ -95,11 +163,19 @@ struct Truck {
 impl Truck {
     fn new() -> Truck {
         Truck {
+            crash_hold: 0.,
+            motor_state: None,
             engine: None,
             heli: None,
             gear: None,
             gear_voice: None,
             gear_cooldown: 0.0,
+            compression_quiet: 1.,
+            suspension_gap: [0.; 2],
+            suspension_voice: [None; 2],
+            suspension_peak: [0.; 2],
+            sim_crash: None,
+            travel_hold: 0.,
             impact_voice: None,
             impact_gap: 0.0,
             impact_ref: 0.0,
@@ -109,6 +185,8 @@ impl Truck {
             brake: 0.0,
             in_water: false,
             dry_for: f64::INFINITY,
+            wind: None,
+            rolling: None,
             wade: None,
             bridges: [None, None],
             pitch: 1.0,
@@ -209,6 +287,11 @@ impl TruckAudio {
         }
     }
 
+    // The engine preference controls the motor, not tire effects.
+    fn evo(&self, i: usize) -> bool {
+        self.own.get(i).and_then(Option::as_ref).and_then(|b| b.idle.as_deref()).is_some_and(|n| n.starts_with("EV2_"))
+    }
+
     fn random(&mut self) -> f64 {
         self.rng.draw()
     }
@@ -231,7 +314,8 @@ impl TruckAudio {
         let h = horn_sample(self.opts.kooky_horn, self.last_horn, &mut || rng.draw());
         self.last_horn = h.index;
         let o = self.opt(h.gain, i, pos);
-        m.play(h.name, &o);
+        let name = if self.evo(i) && !self.opts.kooky_horn && m.has_sample("EV2_TRUCK-HORN") { "EV2_TRUCK-HORN" } else { h.name };
+        m.play(name, &o);
     }
 
     /// YeeHaw (0x429350) of a truck, from where it is.
@@ -254,6 +338,8 @@ impl TruckAudio {
                 stop(m, &mut r.corner.voice);
                 stop(m, &mut r.spin.voice);
             }
+            stop(m, &mut t.wind);
+            stop(m, &mut t.rolling);
             stop(m, &mut t.wade);
             for b in &mut t.bridges {
                 stop(m, b);
@@ -270,11 +356,12 @@ impl TruckAudio {
             return;
         }
         // With "MTM1 sounds" MTM1's samples, and only from the RL tire: MTM1 has one of each a truck.
-        if self.opts.mtm1_sounds && r.tire != 3 {
+        let evo = self.evo(i);
+        if !evo && self.opts.mtm1_sounds && r.tire != 3 {
             return;
         }
         let code = r.code;
-        let sample = if self.opts.mtm1_sounds {
+        let sample = if !evo && self.opts.mtm1_sounds {
             if corner {
                 mtm1_corner_sample(code)
             } else {
@@ -295,8 +382,16 @@ impl TruckAudio {
         let pitch = self.trucks[i].pitch;
         let voice = sample.and_then(|s| {
             let gain = s.gain * if i == self.player { 1.0 } else { 0.9 };
-            let o = PlayOptions::looped(gain).rate(rate * pitch).at(self.at(i, pos)).echo(&self.trucks[i].echo).tag(self.opts.tag);
-            m.play(&s.name, &o)
+            let o = PlayOptions::looped(gain).bus(Bus::Tires).rate(rate * pitch).at(self.at(i, pos)).echo(&self.trucks[i].echo).tag(self.opts.tag);
+            let name = match s.name.as_str() {
+                "SKID-C2" if corner => "EV2_SKID-C1",
+                "SKID-C2" => "EV2_SKID_01",
+                "SPINICE" => "EV2_GROUND_SNOW2",
+                n if n.starts_with("SNWSKID") => "EV2_GROUND_SNOW2",
+                _ => "EV2_SPINDIR2",
+            };
+            let clip = if evo && m.has_sample(name) { name } else { &s.name };
+            m.play(clip, &o)
         });
         let r = &mut self.trucks[i].rear[j];
         let skid = if corner { &mut r.corner } else { &mut r.spin };
@@ -315,7 +410,32 @@ impl TruckAudio {
         if !self.preloaded {
             self.preloaded = true;
             m.preload(&PRELOAD);
+            if (0..self.own.len()).any(|i| self.evo(i)) {
+                m.preload(&[
+                    "EV2_SKID-C1",
+                    "EV2_SKID_01",
+                    "EV2_SPINDIR2",
+                    "EV2_GROUND_SNOW2",
+                    "EV2_GROUND_LOW",
+                    "EV2_WIND",
+                    "EV2_SUSPENSION_03",
+                    "EV2_SUSPENSION_03_1",
+                    "EV2_HIT-METAL1",
+                    "EV2_HIT-METAL2",
+                    "EV2_WATER_SPLASH_01",
+                    "EV2_WATER-WADING_01",
+                    "EV2_DRIVE-BRIDGE",
+                ]);
+            }
             // One the install cannot play leaves the game's.
+            for bank in &mut self.own {
+                let Some(b) = bank else { continue };
+                if b.idle.as_deref().is_some_and(|n| n.starts_with("EV2_"))
+                    && [&b.idle, &b.run, &b.throttle].iter().any(|n| !n.as_deref().is_some_and(|s| m.has_sample(s)))
+                {
+                    *bank = None;
+                }
+            }
             for (_, name) in self.own.iter_mut().flatten().flat_map(|o| o.all()) {
                 if name.as_deref().is_some_and(|n| n != NO_SOUND && !m.has_sample(n)) {
                     *name = None;
@@ -338,6 +458,8 @@ impl TruckAudio {
     #[allow(clippy::too_many_arguments)]
     fn truck_frame(&mut self, m: &mut dyn Mixer, dt: f64, i: usize, f: &TruckFrame, s: &TruckSound, listener: [f64; 3], clock: Option<f64>, listener_under: bool, events: &mut Vec<TruckEvent>) {
         let player = i == self.player;
+        let evo = self.evo(i);
+        let evo_motor = evo && self.own_on;
         let pos = f.pos;
         // A truck in water heard from under water: its loops and gear sounds lower (0x41bbd0).
         let pitch = if listener_under && s.in_water { UNDERWATER_PITCH } else { 1.0 };
@@ -376,24 +498,19 @@ impl TruckAudio {
         if self.trucks[i].engine.is_none() && near {
             let mut voices = [None; 3];
             for (k, stock) in ENGINE_LOOPS.into_iter().enumerate() {
-                let Some(name) = self.engine_sample(i, stock) else { continue };
-                let o = PlayOptions { random_start: true, ..PlayOptions::looped(0.0) }.at(self.at(i, pos)).echo(&self.trucks[i].echo).tag(self.opts.tag);
-                voices[k] = m.play(name, &o);
+                if k == 2 && evo_motor && self.engine_sample(i, "M1-2-M2") == self.engine_sample(i, "ACCEL3B") {
+                    continue;
+                }
+                let o = PlayOptions { random_start: true, ..PlayOptions::looped(0.0) }
+                    .bus(Bus::Motor)
+                    .at(self.at(i, pos))
+                    .echo(&self.trucks[i].echo)
+                    .tag(self.opts.tag);
+                voices[k] = self.engine_sample(i, stock).and_then(|name| m.play(name, &o));
             }
             self.trucks[i].engine = Some(voices);
         }
-        if let Some(voices) = self.trucks[i].engine {
-            let draw = self.random();
-            let v = engine_voices(&EngineInput { rpm: s.rpm, throttle: s.throttle, airborne: s.airborne as f64, race_clock: clock, player, random: draw, ..Default::default() });
-            for (k, lv) in [v.idle, v.mid, v.accel].into_iter().enumerate() {
-                let Some(id) = voices[k] else { continue };
-                m.set_gain(id, if near { lv.gain * self.engines.get(i).copied().unwrap_or(1.0) } else { 0.0 });
-                m.set_rate(id, lv.rate * pitch);
-                if !player {
-                    m.set_position(id, pos);
-                }
-            }
-        }
+        let engine_draw = self.trucks[i].engine.map(|_| self.random());
 
         // Skids (0x41bbd0, 0x47c480, 0x477520): no braking skid, a corner loop and a spin loop per rear tire.
         if !near {
@@ -419,16 +536,15 @@ impl TruckAudio {
                     }
                 }
             }
-            let slid = self.trucks[i].sliding.iter().any(|b| *b);
             let was = self.trucks[i].sliding;
             self.trucks[i].sliding = std::array::from_fn(|k| tire_sliding(was[k], s.tires[k].on_ground, s.tires[k].lateral, s.speed));
             let slides = self.trucks[i].sliding.iter().any(|b| *b);
-            if !slid && slides {
+            if slides {
                 for j in 0..2 {
                     self.start_skid(m, i, j, true, pos);
                 }
             }
-            if slid && !slides {
+            if !slides {
                 for r in &mut self.trucks[i].rear {
                     stop(m, &mut r.corner.voice);
                 }
@@ -442,7 +558,6 @@ impl TruckAudio {
                 }
                 Some(SpinAction::Stop) => {
                     for r in &mut self.trucks[i].rear {
-                        stop(m, &mut r.corner.voice);
                         stop(m, &mut r.spin.voice);
                     }
                 }
@@ -458,12 +573,12 @@ impl TruckAudio {
         }
         self.trucks[i].throttle = s.throttle;
         // MTM1's brake skid (0x43d050): the brake going on from fully off, fast enough: each rear tire's, once.
-        if self.opts.mtm1_sounds && near && s.brake > 0.0 && self.trucks[i].brake <= 0.0 && s.speed > MTM1_SKID_SPEED {
+        if !evo && self.opts.mtm1_sounds && near && s.brake > 0.0 && self.trucks[i].brake <= 0.0 && s.speed > MTM1_SKID_SPEED {
             for j in 0..2 {
                 let code = self.trucks[i].rear[j].code;
                 let v = mtm1_variant(&mut || self.random());
                 if let Some(sample) = mtm1_skid_sample(code, v) {
-                    let o = self.opt(sample.gain * if player { 1.0 } else { 0.9 }, i, pos).echo(&self.trucks[i].echo);
+                    let o = self.opt(sample.gain * if player { 1.0 } else { 0.9 }, i, pos).bus(Bus::Tires).echo(&self.trucks[i].echo);
                     m.play(&sample.name, &o);
                 }
             }
@@ -475,7 +590,8 @@ impl TruckAudio {
         if near && s.in_water && !self.trucks[i].in_water && self.trucks[i].dry_for > 0.5 {
             if let Some(gain) = splash_gain(s.vy) {
                 let o = self.opt(gain, i, pos).echo(&self.trucks[i].echo);
-                m.play("SPLASH1", &o);
+                let clip = if evo && m.has_sample("EV2_WATER_SPLASH_01") { "EV2_WATER_SPLASH_01" } else { "SPLASH1" };
+                m.play(clip, &o);
             }
         }
         self.trucks[i].dry_for = if s.in_water { 0.0 } else { self.trucks[i].dry_for + dt };
@@ -483,7 +599,8 @@ impl TruckAudio {
         if near && s.in_water {
             // Heard from under water the wading loop is not started (0x41bbd0).
             if !playing(m, self.trucks[i].wade) && !listener_under {
-                self.trucks[i].wade = self.loop_voice(m, "WTR-ABV1", wade_gain(s.speed), 1.0, i, pos);
+                let clip = if evo && m.has_sample("EV2_WATER-WADING_01") { "EV2_WATER-WADING_01" } else { "WTR-ABV1" };
+                self.trucks[i].wade = self.loop_voice(m, clip, wade_gain(s.speed), 1.0, i, pos);
             }
             if let Some(v) = self.trucks[i].wade {
                 m.set_gain(v, wade_gain(s.speed));
@@ -495,6 +612,30 @@ impl TruckAudio {
             stop(m, &mut self.trucks[i].wade);
         }
 
+        // Player-local speed noise. No extra persistent voices per opponent.
+        if player && evo {
+            let speed = s.speed.abs();
+            let grounded = !s.in_water && s.tires.iter().any(|t| t.on_ground);
+            for (air, name, gain, rate) in [
+                (true, "EV2_WIND", ((speed - 32.) / 115.).clamp(0., 1.).powi(2) * 0.21, 0.85 + speed.min(170.) / 440.),
+                (false, "EV2_GROUND_LOW", if grounded { ((speed - 5.) / 74.).clamp(0., 1.) * 0.12 } else { 0. }, 0.72 + speed.min(140.) / 160.),
+            ] {
+                let t = &mut self.trucks[i];
+                let voice = if air { &mut t.wind } else { &mut t.rolling };
+                if gain <= 0.001 || listener_under {
+                    stop(m, voice);
+                } else {
+                    if !playing(m, *voice) {
+                        *voice = m.play(name, &PlayOptions::looped(gain).rate(rate).tag(self.opts.tag));
+                    }
+                    if let Some(v) = *voice {
+                        m.set_gain(v, gain);
+                        m.set_rate(v, rate);
+                    }
+                }
+            }
+        }
+
         // Bridges (0x41ec90): BRIDGE1 while a tire on the ground stands on wood (1100) or 1400 and the truck moves.
         for (b, code) in BRIDGE_SURFACES.iter().enumerate() {
             let on = near && s.tires.iter().any(|t| t.on_ground && t.surface.div_euclid(100) * 100 == *code);
@@ -504,7 +645,8 @@ impl TruckAudio {
             };
             let gain = v.gain * if player { 1.0 } else { 0.9 };
             if !playing(m, self.trucks[i].bridges[b]) {
-                self.trucks[i].bridges[b] = self.loop_voice(m, "BRIDGE1", gain, v.rate, i, pos);
+                let clip = if evo && m.has_sample("EV2_DRIVE-BRIDGE") { "EV2_DRIVE-BRIDGE" } else { "BRIDGE1" };
+                self.trucks[i].bridges[b] = self.loop_voice(m, clip, gain, v.rate, i, pos);
             }
             if let Some(id) = self.trucks[i].bridges[b] {
                 m.set_gain(id, gain);
@@ -549,6 +691,8 @@ impl TruckAudio {
         }
 
         // Gear changes and hull impacts.
+        let mut new_impact = false;
+        let mut new_travel = false;
         if near {
             let gear = self.trucks[i].gear.and_then(|from| gear_sound(from, s.gear));
             // One gear sound at a time per truck, and not within a second of the last.
@@ -568,25 +712,152 @@ impl TruckAudio {
                 events.push(TruckEvent::Hit { sit_index: h.sit_index, force: h.force, pos: at, truck: i });
             }
             // Two trucks met: their crash, from that truck.
-            if s.crash > 0.0 {
-                events.push(TruckEvent::Crash { pos, own: player, speed: s.crash });
+            if s.wall_work.is_none() && s.crash > 0.0 {
+                events.push(TruckEvent::Crash { pos, own: player, speed: s.crash, evo });
             }
-            // A new knock, not a truck lying on its hull: an impact must stand well above the level the truck has been
-            // in contact at lately, and be 1.2 s after the truck's last.
-            let t = &mut self.trucks[i];
-            t.impact_gap = (t.impact_gap - dt).max(0.0);
-            let knock = s.impact >= 900.0 && s.impact > t.impact_ref * 1.6 + 500.0;
-            t.impact_ref = s.impact.max(t.impact_ref * (-dt / IMPACT_FADE_S).exp());
-            if knock && !playing(m, self.trucks[i].impact_voice) && self.trucks[i].impact_gap == 0.0 {
-                let draw = self.random();
-                let impact = impact_sound(s.impact, f.damaged, &mut |n| 1 + (draw * n as f64).floor() as u32);
-                if let Some(imp) = impact {
-                    self.trucks[i].impact_gap = 1.2;
-                    let o = self.opt(imp.gain, i, pos);
-                    self.trucks[i].impact_voice = m.play(&imp.name, &o);
+            if let Some(work) = s.wall_work {
+                let t = &mut self.trucks[i];
+                t.impact_gap = (t.impact_gap - dt).max(0.);
+                let strength = wall_level(work).max((s.crash / 28.).clamp(0., 1.));
+                let gain = crash_gain(work, s.crash);
+                // A later, stronger impulse can raise the same sound during
+                // the mixer repeat guard, without layering a second crash.
+                if strength > 0.01 && t.impact_gap > 0. && playing(m, t.sim_crash) {
+                    if gain > t.impact_ref {
+                        let id = t.sim_crash.unwrap();
+                        m.set_gain(id, gain);
+                        m.set_rate(id, (0.76 + 0.24 * strength) * pitch);
+                        new_impact = strength > 0.35 && t.impact_ref < 0.55;
+                        t.impact_ref = gain;
+                    }
+                } else if strength > 0.01 && (t.impact_gap == 0. || gain > t.impact_ref * 1.6) {
+                    let clip = if self.random() < 0.5 { "EV2_HIT-METAL1" } else { "EV2_HIT-METAL2" };
+                    let name = if evo && m.has_sample(clip) { clip } else { "CRASH1" };
+                    let o = self.opt(gain, i, pos).bus(Bus::Crash).rate((0.76 + 0.24 * strength) * pitch).echo(&self.trucks[i].echo);
+                    if let Some(id) = m.play(name, &o) {
+                        let t = &mut self.trucks[i];
+                        t.sim_crash = Some(id);
+                        t.impact_gap = 0.18 + strength * 0.16;
+                        t.impact_ref = gain;
+                        new_impact = strength > 0.35;
+                    }
+                }
+                for a in 0..2 {
+                    let t = &mut self.trucks[i];
+                    t.suspension_gap[a] = (t.suspension_gap[a] - dt).max(0.);
+                    let level = s.suspension_cue[a];
+                    let compression = a == 0;
+                    // One compression stroke can span many audio frames. A
+                    // sustained signal cannot retrigger just because time passed.
+                    let mut held = false;
+                    if compression {
+                        if level < 0.012 {
+                            t.compression_quiet = (t.compression_quiet + dt).min(1.);
+                        }
+                        held = t.compression_quiet < 0.10;
+                    }
+                    if level < 0.025 {
+                        continue;
+                    }
+                    if compression {
+                        t.compression_quiet = 0.;
+                    }
+                    let mut gain = travel_gain(a, level);
+                    if compression {
+                        // Avoid amplifying small suspension motions with the
+                        // square-root loudness curve. Full gain for landings.
+                        let fraction = (level / 0.20).min(1.);
+                        gain *= fraction * fraction;
+                    }
+                    let stronger = compression && level >= 0.20 && gain > t.suspension_peak[a] && !playing(m, t.suspension_voice[a]);
+                    if (held || t.suspension_gap[a] > 0.) && !stronger {
+                        if gain > t.suspension_peak[a] && playing(m, t.suspension_voice[a]) {
+                            m.set_gain(t.suspension_voice[a].unwrap(), gain);
+                            new_travel |= gain >= 0.85 && t.suspension_peak[a] < 0.85;
+                            t.suspension_peak[a] = gain;
+                        }
+                        continue;
+                    }
+                    let clip = ["EV2_SUSPENSION_03", "EV2_SUSPENSION_03_1"][a];
+                    let name = if evo && m.has_sample(clip) { clip } else { ["SUSPEN5", "SUSPEN6"][a] };
+                    let o = self.opt(gain, i, pos).bus(Bus::Suspension).rate([1., 1.14][a] * pitch).echo(&self.trucks[i].echo);
+                    if let Some(id) = m.play(name, &o) {
+                        let t = &mut self.trucks[i];
+                        t.suspension_gap[a] = 0.28;
+                        t.suspension_voice[a] = Some(id);
+                        t.suspension_peak[a] = gain;
+                        new_travel |= gain >= 0.85;
+                    }
+                }
+            } else {
+                // A new knock, not a truck lying on its hull: an impact must stand well above the level the truck has been
+                // in contact at lately, and be 1.2 s after the truck's last.
+                let t = &mut self.trucks[i];
+                t.impact_gap = (t.impact_gap - dt).max(0.0);
+
+                let knock = s.impact >= 900. && s.impact > t.impact_ref * 1.6 + 500.;
+                t.impact_ref = s.impact.max(t.impact_ref * (-dt / IMPACT_FADE_S).exp());
+                if knock && !playing(m, self.trucks[i].impact_voice) && self.trucks[i].impact_gap == 0.0 {
+                    let draw = self.random();
+                    let impact = impact_sound(s.impact, f.damaged, &mut |n| 1 + (draw * n as f64).floor() as u32);
+                    if let Some(imp) = impact {
+                        self.trucks[i].impact_gap = 1.2;
+                        let o = self.opt(imp.gain, i, pos).bus(Bus::Suspension);
+                        let clip = if draw < 0.5 { "EV2_SUSPENSION_03" } else { "EV2_SUSPENSION_03_1" };
+                        let name = if evo && m.has_sample(clip) { clip } else { &imp.name };
+                        self.trucks[i].impact_voice = m.play(name, &o);
+                        new_impact = self.trucks[i].impact_voice.is_some();
+                    }
                 }
             }
         }
+        // One envelope per event family for every player motor. A new
+        // suspension sound cannot release a simultaneous crash early.
+        let mut motor_mix = 1.0;
+        if player {
+            let t = &mut self.trucks[i];
+            t.crash_hold = if new_impact { 0.20 } else { (t.crash_hold - dt).max(0.) };
+            t.travel_hold = if new_travel { 0.20 } else { (t.travel_hold - dt).max(0.) };
+            let crash = 0.44 * (t.crash_hold / 0.14).min(1.);
+            let travel = 0.30 * (t.travel_hold / 0.14).min(1.);
+            motor_mix = 1. - crash.max(travel);
+        }
+        if let Some(voices) = self.trucks[i].engine {
+            let draw = engine_draw.unwrap();
+            let v = engine_voices(&EngineInput {
+                rpm: s.rpm,
+                throttle: s.throttle,
+                airborne: s.airborne as f64,
+                race_clock: clock,
+                player,
+                random: draw,
+                ..Default::default()
+            });
+            let gain = self.engines.get(i).copied().unwrap_or(1.);
+            let mut levels = [v.idle, v.mid, v.accel];
+            if evo_motor {
+                let state = self.trucks[i].motor_state.get_or_insert((s.rpm, s.throttle));
+                state.0 += (s.rpm - state.0) * (1. - (-dt / 0.045).exp());
+                state.1 += (s.throttle - state.1) * (1. - (-dt / 0.08).exp());
+                let state = *state;
+                let (rates, gains) = evo_levels(self.engine_sample(i, "STARTIDL").unwrap_or_default(), state.0, state.1);
+                for k in 0..3 {
+                    levels[k].rate = rates[k];
+                    levels[k].gain = gains[k] * if player { 1.0 } else { 0.85 };
+                }
+            }
+            for (k, lv) in levels.into_iter().enumerate() {
+                let Some(id) = voices[k] else { continue };
+                // Shape idle, running and acceleration after source calibration.
+                let role = if evo_motor { 1. } else { [0.725, 1., 1.075][k] };
+                m.set_gain(id, if near { lv.gain * gain * motor_mix * role } else { 0.0 });
+                m.set_rate(id, lv.rate * pitch);
+                if !player {
+                    m.set_position(id, pos);
+                }
+            }
+        }
+
         self.trucks[i].gear = Some(s.gear);
     }
 
@@ -600,6 +871,8 @@ impl TruckAudio {
                 stop(m, &mut r.corner.voice);
                 stop(m, &mut r.spin.voice);
             }
+            stop(m, &mut t.wind);
+            stop(m, &mut t.rolling);
             stop(m, &mut t.wade);
             for b in &mut t.bridges {
                 stop(m, b);
@@ -629,6 +902,100 @@ mod tests {
     }
     const DT: f64 = 1.0 / 60.0;
 
+    #[test]
+    fn road_compression_is_soft_but_hard_landings_keep_their_peak() {
+        for (level, expected) in [(0.08, 0.16), (0.20, 1.), (1., 1.)] {
+            let mut t = trucks();
+            let mut m = RecordingMixer::new();
+            let s = TruckSound { wall_work: Some(0.), suspension_cue: [level, 0.], ..sound() };
+            t.update(&mut m, DT, &frame(s), [0.; 3], Some(10.), false);
+            assert!((t.trucks[0].suspension_peak[0] - travel_gain(0, level) * expected).abs() < 1e-8);
+        }
+    }
+    #[test]
+    fn compression_needs_release_before_replay() {
+        let mut t = trucks();
+        let mut m = RecordingMixer::new();
+        for (level, frames, count) in [(0.04, 60, 1), (0., 10, 1), (0.8, 20, 2)] {
+            for _ in 0..frames {
+                let s = TruckSound { wall_work: Some(0.), suspension_cue: [level, 0.], ..sound() };
+                t.update(&mut m, DT, &frame(s), [0.; 3], Some(10.), false);
+            }
+            assert_eq!(m.plays.iter().filter(|p| p.name == "SUSPEN5").count(), count);
+            if level == 0.04 {
+                assert!(t.trucks[0].suspension_peak[0] < 0.1);
+            }
+        }
+    }
+    #[test]
+    fn suspension_and_crash_use_different_player_envelopes() {
+        let measure = |work: f64, level: f64| {
+            let mut t = trucks();
+            let mut m = RecordingMixer::new();
+            let s = TruckSound { rpm: 4500., throttle: 1., wall_work: Some(work), suspension_cue: [level, 0.], ..sound() };
+            t.update(&mut m, DT, &frame(s), [0.; 3], Some(10.), false);
+            m.gains[&t.trucks[0].engine.unwrap()[1].unwrap()]
+        };
+        let reference = measure(0., 0.);
+        assert!(reference > 0.);
+        assert_eq!(measure(0., 0.03), reference);
+        assert!((measure(0., 0.8) / reference - 0.70).abs() < 1e-6);
+        assert!((measure(150000., 0.8) / reference - 0.56).abs() < 1e-6);
+    }
+    #[test]
+    fn rising_landing_and_wall_raise_live_voices_once() {
+        for evo in [false, true] {
+            let mut m = RecordingMixer::new();
+            let mut t = trucks();
+            if evo {
+                t = t.with_engine_sounds(vec![Some(EngineSounds {
+                    idle: Some("EV2_V6_1000".into()),
+                    run: Some("EV2_V6_5000".into()),
+                    throttle: Some("EV2_V6_5000".into()),
+                    second_gear: None,
+                    third_gear: None,
+                })]);
+            }
+            for (work, level) in [(100., 0.03), (150000., 0.75), (50., 0.04)] {
+                let s = TruckSound { wall_work: Some(work), suspension_cue: [level, 0.], ..sound() };
+                t.update(&mut m, DT, &frame(s), [0.; 3], Some(10.), false);
+            }
+            let tr = &t.trucks[0];
+            assert_eq!(m.gains[&tr.suspension_voice[0].unwrap()], travel_gain(0, 0.75));
+            assert_eq!(m.gains[&tr.sim_crash.unwrap()], crash_gain(150000., 0.));
+            assert!(tr.travel_hold > 0. && tr.crash_hold > 0.);
+            for p in &m.plays {
+                if p.id == tr.suspension_voice[0].unwrap() {
+                    assert_eq!(p.options.bus, Bus::Suspension);
+                }
+                if p.id == tr.sim_crash.unwrap() {
+                    assert_eq!(p.options.bus, Bus::Crash);
+                }
+                if tr.engine.unwrap().contains(&Some(p.id)) {
+                    assert_eq!(p.options.bus, Bus::Motor);
+                }
+            }
+            assert_eq!(m.plays.iter().filter(|p| p.name.contains("SUSPEN")).count(), 1);
+        }
+    }
+    #[test]
+    fn simulation_sound_sources_are_independent() {
+        for (work, travel, crash, expected) in [
+            (0., [0., 0.], 0., None),
+            (100., [0., 0.], 0., Some("CRASH1")),
+            (0., [0.5, 0.], 0., Some("SUSPEN5")),
+            (0., [0., 0.2], 0., Some("SUSPEN6")),
+            (0., [0., 0.], 25., Some("CRASH1")),
+        ] {
+            let mut m = RecordingMixer::new();
+            let mut t = trucks();
+            let s = TruckSound { wall_work: Some(work), impact: 20000., suspension_cue: travel, crash, ..sound() };
+            t.update(&mut m, DT, &frame(s), [0.; 3], Some(10.), false);
+            let names = m.names();
+            let fx: Vec<_> = names.iter().map(String::as_str).filter(|n| n.starts_with("SUSPEN") || *n == "CRASH1").collect();
+            assert_eq!(fx, expected.into_iter().collect::<Vec<_>>());
+        }
+    }
     #[test]
     fn going_into_water_splashes_with_splash1() {
         let mut m = RecordingMixer::new();
@@ -696,7 +1063,32 @@ mod tests {
             TruckFrame { pos: [5.0, 0.0, 0.0], sound: Some(s), ..Default::default() },
         ];
         let events = t.update(&mut m, DT, &frames, [0.0; 3], Some(10.0), false);
-        assert_eq!(events, vec![TruckEvent::Crash { pos: [0.0; 3], own: true, speed: 25.0 }]);
+        assert_eq!(events, vec![TruckEvent::Crash { pos: [0.0; 3], own: true, speed: 25.0, evo: false }]);
+    }
+
+    #[test]
+    fn lift_preserves_corner_squeal_and_impact_envelope_recovers() {
+        let mut m = RecordingMixer::new();
+        let mut t = trucks();
+        let mut s = TruckSound { throttle: 1., speed: 40., forward: 40., ..sound() };
+        s.tires[0].lateral = 0.99;
+        t.update(&mut m, DT, &frame(s), [0.; 3], Some(10.), false);
+        let corner = t.trucks[0].rear[0].corner.voice.unwrap();
+        s.throttle = 0.;
+        t.update(&mut m, DT, &frame(s), [0.; 3], Some(10.), false);
+        assert!(m.playing(corner));
+        assert_eq!(t.trucks[0].crash_hold, 0.);
+        s.tires[0].lateral = 0.;
+        s.impact = 5000.;
+        t.update(&mut m, DT, &frame(s), [0.; 3], Some(10.), false);
+        assert!(!m.playing(corner));
+        assert!(playing(&m, t.trucks[0].impact_voice));
+        assert!(t.trucks[0].crash_hold > 0.);
+        s.impact = 0.;
+        for _ in 0..90 {
+            t.update(&mut m, DT, &frame(s), [0.; 3], Some(10.), false);
+        }
+        assert_eq!(t.trucks[0].crash_hold, 0.);
     }
 
     #[test]
@@ -755,5 +1147,50 @@ mod tests {
         let before = m.plays.len();
         t.update(&mut m, DT, &frame(sound()), [0.0; 3], Some(10.0), false);
         assert_eq!(m.plays.len(), before);
+    }
+
+    #[test]
+    fn extension_can_mute_engine_without_muting_impacts() {
+        let mut m = RecordingMixer::new();
+        let mut t = trucks();
+        t.engines = vec![0.];
+        let s = TruckSound { wall_work: Some(150000.), ..sound() };
+        t.update(&mut m, DT, &frame(s), [0.; 3], Some(10.), false);
+        for id in t.trucks[0].engine.unwrap().into_iter().flatten() {
+            assert_eq!(m.gains[&id], 0.);
+        }
+        assert!(t.trucks[0].sim_crash.is_some());
+    }
+
+    #[test]
+    fn mixed_vehicles_keep_separate_banks() {
+        let mut m = RecordingMixer::new();
+        let own = EngineSounds {
+            idle: Some("EV2_V6_1000".into()),
+            run: Some("EV2_V6_5000".into()),
+            throttle: Some("EV2_V6_5000".into()),
+            second_gear: Some("EV2_2NDGEAR".into()),
+            third_gear: Some("EV2_3RDGEAR".into()),
+        };
+        let mut t = TruckAudio::new(2, 0, TruckAudioOptions::default(), 7).with_engine_sounds(vec![Some(own), None]);
+        let mut s = TruckSound { speed: 88., forward: 88., ..sound() };
+        s.tires[0].lateral = 0.99;
+        let pair = |s| vec![frame(s)[0].clone(), frame(s)[0].clone()];
+        t.update(&mut m, DT, &pair(s), [0.; 3], Some(10.), false);
+        s.gear = 5;
+        s.crash = 20.;
+        let events = t.update(&mut m, DT, &pair(s), [0.; 3], Some(10.), false);
+        assert!(matches!(events[0], TruckEvent::Crash { evo: true, .. }));
+        assert!(matches!(events[1], TruckEvent::Crash { evo: false, .. }));
+        let names = m.names();
+        for key in ["EV2_V6_1000", "EV2_V6_5000", "STARTIDL", "EV2_SPINDIR2", "EV2_2NDGEAR", "2NDGEAR", "EV2_WIND", "EV2_GROUND_LOW"] {
+            assert!(names.iter().any(|n| n == key), "{key}: {names:?}");
+        }
+        assert_eq!(names.iter().filter(|n| n.as_str() == "EV2_V6_5000").count(), 1);
+        assert!(names.iter().any(|n| n.starts_with("SKID-D")));
+        t.set_muted(&mut m, true);
+        for v in m.plays.iter().filter(|p| p.name == "EV2_WIND" || p.name == "EV2_GROUND_LOW") {
+            assert!(!m.playing(v.id));
+        }
     }
 }

@@ -34,6 +34,10 @@ use std::time::Instant;
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct Knocks {
     pub impact: (u64, f64),
+    // Keep the last four simulation updates so a fading tail cannot
+    // replace an unread peak between two displayed frames.
+    recent: [(u64, [f64; 2], f64, f64); 4],
+    pub wall_work: Option<f64>,
     pub crash: (u64, f64),
     pub hit: Option<(u64, omc_sim::session::ObjectHit)>,
 }
@@ -45,8 +49,12 @@ pub fn mark_knocks<'a>(knocks: &mut Vec<Knocks>, seq: u64, sounds: impl Iterator
             knocks.push(Knocks::default());
         }
         let k = &mut knocks[i];
-        if s.impact > 0.0 {
+        if let Some(work) = s.wall_work {
+            k.recent[seq as usize % 4] = (seq, s.suspension_cue, work, s.crash);
+        }
+        if s.impact > 0.0 && s.wall_work.is_none_or(|w| w > 2.) {
             k.impact = (seq, s.impact);
+            k.wall_work = s.wall_work;
         }
         if s.crash > 0.0 {
             k.crash = (seq, s.crash);
@@ -77,6 +85,7 @@ impl SampleSource for PodSounds {
 /// What a race's sound needs of its build, made as the race loads.
 #[derive(Default)]
 pub struct RaceSound {
+    pub evo_bank: bool,
     pub vfs: Option<PodSet>,
     pub ambient: Option<MtmAmbientSounds>,
     pub music: Option<String>,
@@ -146,6 +155,7 @@ pub fn prepare(vfs: &PodSet, build: &TrackBuild, sit: &str, weather: i32, entran
     let engine_sounds = entrants.iter().map(|(file, _)| build.render.trucks.iter().find(|t| t.file.eq_ignore_ascii_case(file)).and_then(|t| t.engine_sounds.clone())).collect();
     let (ra0, ra1) = (build.sim.ra0.as_deref(), build.sim.ra1.as_deref());
     RaceSound {
+        evo_bank: build.render.game.starts_with("EVO") && omc_assets::sounds::has_evo2_bank(vfs),
         vfs: Some(vfs.clone()),
         ambient: omc_assets::sounds::ambience(vfs, build.sounds.ambient.unwrap_or(0)),
         music: build.render.music_name.clone(),
@@ -572,7 +582,17 @@ impl RaceAudio {
         let cues = s.ambient.as_ref().map(|a| (a.checkpoint_wav.clone(), a.finish_lap_wav.clone()));
         let world = WorldAudio::new(
             m,
-            WorldAudioOptions { ambient: s.ambient, cues: None, weather: s.weather, music: s.music, objects: s.objects, hit_info: s.hit_info, music_off, tag: TAG_RACE },
+            WorldAudioOptions {
+                evo_bank: s.evo_bank,
+                ambient: s.ambient,
+                cues: None,
+                weather: s.weather,
+                music: s.music,
+                objects: s.objects,
+                hit_info: s.hit_info,
+                music_off,
+                tag: TAG_RACE,
+            },
             0x0077_0a1d,
         );
         let commentary_setup = (settings.commentary || settings.text_commentary).then(|| RaceCommentaryOptions {
@@ -628,10 +648,13 @@ impl RaceAudio {
             self.seen.push(Knocks::default());
         }
         let seen = &mut self.seen[i];
+        let mut suspension_cue = [0.; 2];
+        let mut work = s.wall_work.map(|_| 0.);
         let (mut impact, mut crash, mut hit) = (0.0, 0.0, None);
         if let Some(k) = knocks {
             if k.impact.0 > seen.impact.0 {
                 impact = k.impact.1;
+                work = k.wall_work.or(work);
             }
             if k.crash.0 > seen.crash.0 {
                 crash = k.crash.1;
@@ -639,6 +662,18 @@ impl RaceAudio {
             if let Some((seq, h)) = k.hit {
                 if seen.hit.is_none_or(|(s, _)| seq > s) {
                     hit = Some(ObjectHit { sit_index: h.sit_index, force: h.force, offset: h.offset });
+                }
+            }
+            if let Some(energy) = work.as_mut() {
+                for (old, &(seq, cues, w, closing)) in seen.recent.iter().zip(k.recent.iter()) {
+                    if seq <= old.0 {
+                        continue;
+                    }
+                    for a in 0..2 {
+                        suspension_cue[a] = f64::max(suspension_cue[a], cues[a]);
+                    }
+                    *energy = f64::max(*energy, w);
+                    crash = f64::max(crash, closing);
                 }
             }
             *seen = *k;
@@ -655,6 +690,8 @@ impl RaceAudio {
             forward: s.forward,
             speed: s.speed,
             impact,
+            suspension_cue,
+            wall_work: work,
             crash,
             hit,
             clearance: s.clearance,
@@ -708,13 +745,19 @@ impl RaceAudio {
             for e in events {
                 match e {
                     // An object struck under water sounds lower; Snow's water is ice.
-                    TruckEvent::Hit { sit_index, force, pos, .. } => {
+                    TruckEvent::Hit { sit_index, force, pos, truck } => {
                         let (su, echo) = (self.source_under(pos), self.echo_of(pos));
-                        self.world.hit(m, sit_index, force, pos, su, &echo);
+                        if sounds[truck].wall_work.is_some() {
+                            let level = (force / 18.).clamp(0., 1.).powf(1.35);
+                            let boost = if self.world.rigid_hit(sit_index) { 1. + 0.9 * ((force - 8.) / 40.).clamp(0., 1.) } else { 1. };
+                            self.world.hit_scaled(m, sit_index, force, pos, su, &echo, level * boost);
+                        } else {
+                            self.world.hit(m, sit_index, force, pos, su, &echo);
+                        }
                     }
-                    TruckEvent::Crash { pos, own, .. } => {
+                    TruckEvent::Crash { pos, own, evo, .. } => {
                         let (su, echo) = (self.source_under(pos), self.echo_of(pos));
-                        self.world.crash(m, if own { None } else { Some(pos) }, su, &echo);
+                        self.world.crash_bank(m, if own { None } else { Some(pos) }, su, &echo, evo);
                     }
                 }
             }
@@ -875,6 +918,23 @@ mod tests {
     use super::*;
 
     #[test]
+    fn simulation_preserves_unread_peaks_once() {
+        let mut k = Vec::new();
+        let mut r = RaceAudio::new(&mut omc_audio::mixer::testing::RecordingMixer::new(), RaceSound::default(), &SoundSettings::default(), 0, false);
+        let mut s = Sound { wall_work: Some(90000.), impact: 5000., suspension_cue: [0.7, 0.], ..sound() };
+        mark_knocks(&mut k, 3, std::iter::once(&s));
+        s.wall_work = Some(80.);
+        s.suspension_cue = [0.04, 0.1];
+        mark_knocks(&mut k, 4, std::iter::once(&s));
+        let got = r.truck_sound(0, &s, k.first());
+        assert_eq!(got.wall_work, Some(90000.));
+        assert_eq!(got.suspension_cue, [0.7, 0.1]);
+        let again = r.truck_sound(0, &s, k.first());
+        assert_eq!(again.suspension_cue, [0.; 2]);
+        assert_eq!(again.wall_work, Some(0.));
+    }
+
+    #[test]
     fn knocks_are_heard_once() {
         let s = Sound { impact: 5000.0, ..sound() };
         let mut k = Vec::new();
@@ -958,6 +1018,8 @@ mod tests {
             collide: 0.0,
             crash: 0.0,
             impact: 0.0,
+            suspension_cue: [0.; 2],
+            wall_work: None,
             hit: None,
             clearance: 0.0,
             splash: false,
