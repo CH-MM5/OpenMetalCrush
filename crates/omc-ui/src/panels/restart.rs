@@ -7,17 +7,20 @@ use std::path::Path;
 
 /// The exit status that asks `omc watch` to launch the new build again (matches `RESTART_EXIT` in `omc`).
 pub const EXIT_CODE: i32 = 75;
+/// Gap below the button, points.
+const BOTTOM_GAP: f32 = 4.0;
 
 /// Whether the `omc watch` marker offers the restart button: outside hidden runs, and only while the file exists.
 pub fn marker_ready(hidden: bool, marker: Option<&Path>) -> bool {
     !hidden && marker.is_some_and(|p| p.is_file())
 }
 
-/// Shows "Restart for new version" in the bottom right corner, above the panels. True when clicked.
-pub fn show(ctx: &Context, strings: &Strings) -> bool {
+/// Shows "Restart for new version" left of the version mark, `right_offset` points from the right edge, above the
+/// panels. True when clicked.
+pub fn show(ctx: &Context, strings: &Strings, right_offset: f32) -> bool {
     let label = strings.tr("Restart for new version");
     let r = egui::Area::new(Id::unique("omc-restart-for-new-version"))
-        .anchor(Align2::RIGHT_BOTTOM, [-10.0, -34.0])
+        .anchor(Align2::RIGHT_BOTTOM, [-right_offset, -BOTTOM_GAP])
         .order(Order::Tooltip)
         .show(ctx, |ui| {
             egui::Frame::new()
@@ -45,7 +48,7 @@ mod tests {
         let pass = |events: Vec<egui::Event>| {
             let input = egui::RawInput { screen_rect: Some(screen), events, ..Default::default() };
             let mut clicked = false;
-            let mut out = ctx.run_pass(input, |ctx| clicked = show(ctx, &strings));
+            let mut out = ctx.run_pass(input, |ctx| clicked = show(ctx, &strings, 170.0));
             out.textures_delta.clear();
             let rect = ctx.memory(|m| m.area_rect(Id::unique("omc-restart-for-new-version"))).expect("the button");
             (clicked, rect)
@@ -56,8 +59,8 @@ mod tests {
             assert!(!clicked);
             rect = r;
         }
-        assert!((screen.right() - rect.right() - 10.0).abs() <= 1.0, "bottom right corner: {rect:?}");
-        assert!((screen.bottom() - rect.bottom() - 34.0).abs() <= 1.0, "above the corner: {rect:?}");
+        assert!((screen.right() - rect.right() - 170.0).abs() <= 1.0, "left of the version mark: {rect:?}");
+        assert!((screen.bottom() - rect.bottom() - BOTTOM_GAP).abs() <= 1.0, "above the bottom edge: {rect:?}");
         let at = rect.center();
         let button = |pressed| egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
         let hovered = pass(vec![egui::Event::PointerMoved(at)]).0;

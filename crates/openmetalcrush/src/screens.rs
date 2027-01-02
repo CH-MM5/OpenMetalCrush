@@ -778,7 +778,7 @@ impl Game {
         // FNT1_480, or OpenMTM2's own font with "OpenMTM2 font in-game").
         let window = self.window.clone().expect("the window");
         let mut mark = Hud::default();
-        {
+        let watermark_width = {
             let size = window.inner_size();
             let system = self.panels.as_ref().is_some_and(|p| p.settings.system_font);
             // A missing FNT1_480 (the free pack) writes it in OpenMTM2's own font too, at the retail line (v0.8.0).
@@ -786,8 +786,8 @@ impl Game {
                 Some(f) if !system => f.clone(),
                 f => omc_ui::bitmap::font::Font::system(f.map_or_else(|| omc_ui::bitmap::font::stock_line_height("FNT1_480"), |f| f.line_height)),
             });
-            crate::hud_draw::watermark(&mut mark, [size.width as f64, size.height as f64], window.scale_factor(), font.as_ref(), 0.0);
-        }
+            crate::hud_draw::watermark(&mut mark, [size.width as f64, size.height as f64], window.scale_factor(), font.as_ref(), 0.0)
+        };
         let restart_visible = matches!(self.phase, Phase::Menus)
             && omc_ui::panels::restart::marker_ready(self.args.hidden(), self.watch_restart.as_deref());
         let mut restart_clicked = false;
@@ -795,8 +795,9 @@ impl Game {
             let (Some(panels), Some(renderer)) = (self.panels.as_mut(), self.renderer.as_mut()) else { return };
             if restart_visible {
                 let strings = panels.strings();
+                let right_offset = (watermark_width / window.scale_factor()) as f32 + 16.0;
                 panels.frame_with(&window, renderer, &mut self.pads, &mark, |ctx| {
-                    restart_clicked = omc_ui::panels::restart::show(ctx, &strings);
+                    restart_clicked = omc_ui::panels::restart::show(ctx, &strings, right_offset);
                 })
             } else {
                 panels.frame(&window, renderer, &mut self.pads, &mark)
