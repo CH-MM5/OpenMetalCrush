@@ -91,8 +91,6 @@ fn place_player_at_slot(seated: &mut [Entrant], slots: usize, slot: usize) {
 }
 
 
-27 other conflicted commits exist — scope with `but resolve conflicts <branch>`.
-Resolve with `but resolve apply <path>[:<N>] --commit feat/ghost-racing --ours|--theirs` or pipe mixed content into `but resolve apply <path>:<N> --commit feat/ghost-racing`. `but resolve --ai` resolves everything at once.
 fn lap(times: &mut LoadTimes, stage: &'static str, since: &mut Instant) {
     let now = Instant::now();
     times.stages.push((stage, (now - *since).as_secs_f64() * 1e3));
