@@ -46,7 +46,7 @@ mod tests {
     fn the_drawn_time_runs_from_the_previous_pose_through_the_current_one() {
         // At the current pose (`alpha = 1`) the drawn time is the simulation time; half a step ahead is carried on.
         assert_eq!(drawn_time(10.0, 1.0, STEP), 10.0);
-        assert!((drawn_time(10.0, 0.0, STEP) - 9.0).abs() < 1e-12);
+        assert!((drawn_time(10.0, 0.0, STEP) - (10.0 - STEP)).abs() < 1e-12);
         assert!((drawn_time(10.0, 1.5, STEP) - (10.0 + 0.5 * STEP)).abs() < 1e-12);
         // A carried-on answer is capped at one step past the newest simulation time.
         assert!((drawn_time(10.0, 5.0, STEP) - (10.0 + STEP)).abs() < 1e-12);
