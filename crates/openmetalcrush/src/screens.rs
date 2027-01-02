@@ -1368,7 +1368,12 @@ impl Game {
                 req.weather = Some(list[((xorshift(&mut seed) * list.len() as f64).floor() as usize).min(list.len() - 1)] as u32);
             }
         }
-        let weather = req.weather.zip(self.catalog.track(&req.track)).map(|(w, t)| omc_rules::weather::resolve_weather(w as i32, t.weather_mask));
+        let weather = req.weather.zip(self.catalog.track(&req.track)).map(|(w, t)| {
+            let locked = crate::race_mode::resolve(&req.game_mode, t, req.demo).and_then(|e| e.weather);
+            let hour = self.panels.as_ref().map(|p| p.settings.time_of_day).unwrap_or_default();
+            crate::menu_race::race_time(&req, hour, t.weather_mask, locked.is_some())
+                .scene(locked.map_or_else(|| omc_rules::weather::resolve_weather(w as i32, t.weather_mask), |w| w as i32))
+        });
         self.prepare_graphics(weather);
         let (Some(vfs), Some(panels), Some(data)) = (self.vfs.clone(), self.panels.as_ref(), self.data.as_ref()) else { return };
         // A network race runs by the owner's rules over this player's settings, for that race only (race.js
@@ -1891,7 +1896,8 @@ impl Game {
                 list[((xorshift(&mut self.rng) * list.len() as f64) as usize).min(list.len() - 1)]
             }
         };
-        self.prepare_graphics(Some(weather));
+        let hour = self.panels.as_ref().map(|p| p.settings.time_of_day.for_track(t.weather_mask)).unwrap_or_default();
+        self.prepare_graphics(Some(hour.scene(weather)));
         let (Some(vfs), Some(panels)) = (self.vfs.clone(), self.panels.as_ref()) else { return };
         let settings = panels.settings.clone();
         let request = RaceRequest {

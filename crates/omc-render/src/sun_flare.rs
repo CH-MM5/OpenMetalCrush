@@ -3,6 +3,9 @@
 //! with the Lens flare option on). The layout is the game's `DATA\SUN.TXT` (OpenPhotex `parse_mtm_sun`) and the art
 //! its `ART\SUN*.RAW` and `MOON.RAW`, read by the app (`FlareArt`).
 //!
+//! The desktop enhancement draws the disc and halo procedurally, even if the track lacks flare art.
+//! Lens flare controls the separate glare pass. Its visibility comes from scene depth and cloud transmission.
+//! The original artwork path uses the following conventions.
 //! - Sizes: a layer of radius r measures r / master radius of the lens's focal length (the TRI engine's fixed 512 pixel
 //!   focal length, here the camera's), so the flare keeps its proportions at any window size and field of view.
 //! - Placement: a layer's axis position runs along the line from the screen's centre (0) through the sun (1) and on past
@@ -62,12 +65,47 @@ pub enum Celestial {
     None,
 }
 
-pub fn celestial_for(weather: i32) -> Celestial {
-    match weather {
-        w if w <= 1 => Celestial::Sun,
-        7 => Celestial::Moon,
+// Decode both public weather pairs and local sunrise lighting.
+// The realistic sky draws its own disc. Hidden skies get only diffuse light.
+pub fn celestial_for(w: i32) -> Celestial {
+    use omc_rules::weather::{sunrise, plain_weather, time_of, WEATHER_CODES};
+    if (!(0..WEATHER_CODES).contains(&w) && !sunrise(w)) || plain_weather(w) == 3 {
+        return Celestial::None;
+    }
+    match time_of(w) {
+        0 | 1 => Celestial::Sun,
+        2 => Celestial::Moon,
         _ => Celestial::None,
     }
+}
+
+pub(crate) fn direct_sun(w: i32) -> bool {
+    celestial_for(w) == Celestial::Sun && omc_rules::weather::plain_weather(w) <= 1
+}
+
+// Codes shared with flare.wgsl: 1 sunrise, -1 dusk, 2 day, 3 moon.
+// Adding 4 to the magnitude selects diffuse light without a hard disc.
+fn appearance(w: i32) -> (f32, f32) {
+    use omc_rules::weather::{plain_weather, sunrise, time_of};
+    let kind: f32 = match celestial_for(w) {
+        Celestial::None => return (0.0, 0.0),
+        Celestial::Moon => 3.0,
+        Celestial::Sun if sunrise(w) => 1.0,
+        Celestial::Sun if time_of(w) == 1 => -1.0,
+        Celestial::Sun => 2.0,
+    };
+    match plain_weather(w) {
+        0 => (kind, 1.0),
+        1 => (kind, 0.34),
+        2 => (kind + 4.0 * kind.signum(), 0.26),
+        4 | 5 => (kind + 4.0 * kind.signum(), 0.075),
+        _ => (0.0, 0.0),
+    }
+}
+
+fn glare_gain(alignment: f32) -> f32 {
+    let t = ((alignment - 0.80) / 0.20).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
 }
 
 /// Whether the ground between a point and the horizon toward the sun hides the sun (`sunBlocked`): scene frame in,
@@ -137,6 +175,9 @@ pub(crate) struct SunFlare {
     groups: HashMap<String, (wgpu::BindGroup, wgpu::BindGroup)>,
     disc_pipelines: [wgpu::RenderPipeline; 2],
     layer_pipeline: wgpu::RenderPipeline,
+    horizon_pipeline: wgpu::RenderPipeline,
+    depth_layout: wgpu::BindGroupLayout,
+    horizon: bool,
     uniforms: wgpu::Buffer,
     uniform_layout: wgpu::BindGroupLayout,
     uniform_group: wgpu::BindGroup,
@@ -207,7 +248,9 @@ impl SunFlare {
         let sampler = d.create_sampler(&wgpu::SamplerDescriptor { label: Some("flare"), mag_filter: wgpu::FilterMode::Linear, min_filter: wgpu::FilterMode::Linear, ..Default::default() });
         let mut bytes = 0u64;
         let mut groups = HashMap::new();
-        for (name, img) in &art.textures {
+        let pixel = FlareImage { width: 1, height: 1, rgba: vec![255; 4] };
+        let key = "OMC_HORIZON".to_string();
+        for (name, img) in art.textures.iter().chain(std::iter::once((&key, &pixel))) {
             if img.width == 0 || img.rgba.len() != (img.width * img.height * 4) as usize {
                 continue;
             }
@@ -266,16 +309,30 @@ impl SunFlare {
         bytes += instances.size();
         let module = shaders.module(d, FLARE, &[])?;
         let pl = d.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("flare"), bind_group_layouts: &[Some(view_layout), Some(&art_layout), Some(&uniform_layout)], immediate_size: 0 });
+        let depth_layout = d.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("low sun depth"),
+            entries: &[wgpu::BindGroupLayoutEntry {
+                binding: 0, visibility: wgpu::ShaderStages::VERTEX,
+                ty: wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Depth,
+                    view_dimension: wgpu::TextureViewDimension::D2, multisampled: world.1 > 1 },
+                count: None,
+            }],
+        });
+        let horizon_pl = d.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("low sun"), bind_group_layouts: &[Some(view_layout), Some(&art_layout), Some(&uniform_layout), Some(&depth_layout)], immediate_size: 0,
+        });
+        let horizon_shader = shaders.module(d, FLARE, if world.1 > 1 { &["HORIZON", "DEPTH_MS"] } else { &["HORIZON"] })?;
         let add = wgpu::BlendComponent { src_factor: wgpu::BlendFactor::SrcAlpha, dst_factor: wgpu::BlendFactor::One, operation: wgpu::BlendOperation::Add };
         let keep = wgpu::BlendComponent { src_factor: wgpu::BlendFactor::Zero, dst_factor: wgpu::BlendFactor::One, operation: wgpu::BlendOperation::Add };
         let over = wgpu::BlendComponent { src_factor: wgpu::BlendFactor::SrcAlpha, dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha, operation: wgpu::BlendOperation::Add };
         let layer_attrs = wgpu::vertex_attr_array![0 => Float32x4, 1 => Float32x4, 2 => Float32];
-        let make = |vs: &str, format: wgpu::TextureFormat, samples: u32, color: wgpu::BlendComponent, depth: bool, instanced: bool| {
+        let make = |vs: &str, format: wgpu::TextureFormat, samples: u32, color: wgpu::BlendComponent, depth: bool, instanced: bool, horizon: bool| {
+            let (pl, module) = if horizon { (&horizon_pl, &horizon_shader) } else { (&pl, &module) };
             let vb = [Some(wgpu::VertexBufferLayout { array_stride: std::mem::size_of::<LayerInstance>() as u64, step_mode: wgpu::VertexStepMode::Instance, attributes: &layer_attrs })];
             d.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some("flare"),
-                layout: Some(&pl),
-                vertex: wgpu::VertexState { module: &module, entry_point: Some(vs), compilation_options: Default::default(), buffers: if instanced { &vb } else { &[] } },
+                layout: Some(pl),
+                vertex: wgpu::VertexState { module, entry_point: Some(vs), compilation_options: Default::default(), buffers: if instanced { &vb } else { &[] } },
                 primitive: wgpu::PrimitiveState { topology: wgpu::PrimitiveTopology::TriangleList, cull_mode: None, ..Default::default() },
                 depth_stencil: depth.then_some(wgpu::DepthStencilState {
                     format: wgpu::TextureFormat::Depth32Float,
@@ -286,7 +343,7 @@ impl SunFlare {
                 }),
                 multisample: wgpu::MultisampleState { count: samples, ..Default::default() },
                 fragment: Some(wgpu::FragmentState {
-                    module: &module,
+                    module,
                     entry_point: Some("fs_main"),
                     compilation_options: Default::default(),
                     targets: &[Some(wgpu::ColorTargetState { format, blend: Some(wgpu::BlendState { color, alpha: keep }), write_mask: wgpu::ColorWrites::ALL })],
@@ -295,8 +352,9 @@ impl SunFlare {
                 cache: crate::pipeline_cache::get(d),
             })
         };
-        let disc_pipelines = [make("vs_disc", world.0, world.1, add, true, false), make("vs_disc", world.0, world.1, over, true, false)];
-        let layer_pipeline = make("vs_layer", screen, 1, add, false, true);
+        let disc_pipelines = [make("vs_disc", world.0, world.1, add, true, false, false), make("vs_disc", world.0, world.1, over, true, false, false)];
+        let layer_pipeline = make("vs_layer", screen, 1, add, false, true, false);
+        let horizon_pipeline = make("vs_layer", screen, 1, add, false, true, true);
         Ok(SunFlare {
             master_radius: if art.master_radius > 0.0 { art.master_radius } else { 916.0 },
             layers: art.layers.clone(),
@@ -304,6 +362,9 @@ impl SunFlare {
             groups,
             disc_pipelines,
             layer_pipeline,
+            horizon_pipeline,
+            depth_layout,
+            horizon: false,
             uniforms,
             uniform_layout,
             uniform_group,
@@ -327,6 +388,8 @@ impl SunFlare {
         self.disc = None;
         self.drawn.clear();
         let mode = celestial_for(f.weather);
+        let (tint, strength) = appearance(f.weather);
+        self.horizon = mode != Celestial::None;
         let to_sun = f.to_sun.normalize_or(Vec3::Y);
         let distance = f.far * 0.85;
         let axes = |v: &Mat4| (Vec3::new(v.x_axis.x, v.y_axis.x, v.z_axis.x), Vec3::new(v.x_axis.y, v.y_axis.y, v.z_axis.y));
@@ -336,7 +399,13 @@ impl SunFlare {
         if mode != Celestial::None && !f.covered {
             let moon = mode == Celestial::Moon;
             let name = if moon { "MOON" } else { "SUN02" };
-            if self.groups.contains_key(name) {
+            if self.horizon {
+                let at = f.eye + to_sun * distance;
+                u.a = [at.x, at.y, at.z, distance * if tint.abs() > 4.0 { 0.24 } else { 0.105 }];
+                u.b = [right.x, right.y, right.z, tint];
+                u.c = [up.x, up.y, up.z, strength];
+                self.disc = Some(false);
+            } else if self.groups.contains_key(name) {
                 let radius = if moon { MOON_DISC_RADIUS } else { SUN_DISC_RADIUS };
                 let at = f.eye + to_sun * distance;
                 u.a = [at.x, at.y, at.z, distance * radius / self.master_radius];
@@ -347,7 +416,7 @@ impl SunFlare {
         }
         // A sun below the horizon flares nowhere; nor one behind the eye.
         let forward = -Vec3::new(f.view.x_axis.z, f.view.y_axis.z, f.view.z_axis.z);
-        let flare_on = mode == Celestial::Sun && f.show_flare && !f.covered && to_sun.y > 0.0 && forward.dot(to_sun) > 0.0;
+        let flare_on = direct_sun(f.weather) && f.show_flare && !f.covered && to_sun.y > 0.0 && forward.dot(to_sun) > 0.0;
         if flare_on {
             let clip = f.proj * f.view * (f.eye + to_sun * distance).extend(1.0);
             let screen = clip.truncate() / clip.w;
@@ -356,7 +425,10 @@ impl SunFlare {
             if edge > 0.0 && clip.w > 0.0 {
                 // The share of the rays that reach the sun; the file's offsets are 1/256 ft. The rays sit within a foot of
                 // the eye, so while the eye has moved less than that toward a sun in the same place, the share stands.
+                // Depth covers visible terrain, scenery, and vehicles. Avoid the
+                // long wrapped terrain ray beyond the visible horizon at dusk.
                 let clear = match (&self.kept, f.test) {
+                    _ if self.horizon => self.rays.len(),
                     (Some(k), _) if k.sun == to_sun && k.eye.distance_squared(f.eye) < OCCLUSION_MOVE_FT * OCCLUSION_MOVE_FT => k.clear,
                     (_, Some(test)) => {
                         let dir = [to_sun.x as f64, to_sun.y as f64, to_sun.z as f64];
@@ -378,18 +450,31 @@ impl SunFlare {
                     let (half_w, half_h) = (f.size[0] as f32 / 2.0, f.size[1] as f32 / 2.0);
                     let focal = half_h / (f.fov_y / 2.0).tan();
                     let mut out = Vec::new();
-                    for l in &self.layers {
-                        let name = l.texture.trim_end_matches(".raw").trim_end_matches(".RAW").to_uppercase();
-                        if !self.groups.contains_key(&name) {
-                            continue;
+                    if self.horizon {
+                        let daylight = if tint == 2.0 { 0.60 } else { 1.0 };
+                        let gain = glare_gain(forward.dot(to_sun)) * strength * edge * daylight;
+                        if gain > 0.0 && outside < 0.0 {
+                            self.drawn.push(("OMC_HORIZON".into(), 0));
+                            out.push(LayerInstance {
+                                place: [screen.x * half_w, screen.y * half_h, 1.7 * focal, tint],
+                                rect: [0.0, 0.0, 1.0, 1.0],
+                                opacity: gain * (-outside / 0.08).min(1.0),
+                            });
                         }
-                        let [x1, y1, x2, y2] = l.tex.map(|v| v / TEXTURE_UNITS);
-                        self.drawn.push((name, out.len() as u32));
-                        out.push(LayerInstance {
-                            place: [screen.x * half_w * l.axis, screen.y * half_h * l.axis, 2.0 * focal * l.radius / self.master_radius, 0.0],
-                            rect: [x1, y1, x2, y2],
-                            opacity: visibility,
-                        });
+                    } else {
+                        for l in &self.layers {
+                            let name = l.texture.trim_end_matches(".raw").trim_end_matches(".RAW").to_uppercase();
+                            if !self.groups.contains_key(&name) {
+                                continue;
+                            }
+                            let [x1, y1, x2, y2] = l.tex.map(|v| v / TEXTURE_UNITS);
+                            self.drawn.push((name, out.len() as u32));
+                            out.push(LayerInstance {
+                                place: [screen.x * half_w * l.axis, screen.y * half_h * l.axis, 2.0 * focal * l.radius / self.master_radius, 0.0],
+                                rect: [x1, y1, x2, y2],
+                                opacity: visibility,
+                            });
+                        }
                     }
                     if !out.is_empty() {
                         q.write_buffer(&self.instances, 0, bytemuck::cast_slice(&out));
@@ -401,6 +486,10 @@ impl SunFlare {
         q.write_buffer(&self.uniforms, 0, bytemuck::bytes_of(&u));
     }
 
+    pub(crate) fn needs_scene_depth(&self) -> bool {
+        self.horizon && !self.drawn.is_empty()
+    }
+
     /// Nothing this frame: not a race in the enhanced look.
     pub fn hide(&mut self) {
         self.disc = None;
@@ -410,7 +499,7 @@ impl SunFlare {
     /// The disc in the world's pass, after the sky dome; `view_group` is the view's.
     pub fn draw_disc(&self, pass: &mut wgpu::RenderPass, view_group: &wgpu::BindGroup, stats: &mut crate::renderer::FrameStats) {
         let Some(moon) = self.disc else { return };
-        let Some((_, light)) = self.groups.get(if moon { "MOON" } else { "SUN02" }) else { return };
+        let Some((_, light)) = self.groups.get(if self.horizon { "OMC_HORIZON" } else if moon { "MOON" } else { "SUN02" }) else { return };
         pass.set_pipeline(&self.disc_pipelines[moon as usize]);
         pass.set_bind_group(0, view_group, &[]);
         pass.set_bind_group(1, light, &[]);
@@ -421,7 +510,7 @@ impl SunFlare {
     }
 
     /// The layers over the finished frame, into `target` (the window's view without the sRGB encoding).
-    pub fn draw_layers(&self, encoder: &mut wgpu::CommandEncoder, target: &wgpu::TextureView, view_group: &wgpu::BindGroup, stats: &mut crate::renderer::FrameStats) {
+    pub fn draw_layers(&self, device: &wgpu::Device, depth: &wgpu::TextureView, encoder: &mut wgpu::CommandEncoder, target: &wgpu::TextureView, view_group: &wgpu::BindGroup, stats: &mut crate::renderer::FrameStats) {
         if self.drawn.is_empty() {
             return;
         }
@@ -433,7 +522,16 @@ impl SunFlare {
             occlusion_query_set: None,
             multiview_mask: None,
         });
-        pass.set_pipeline(&self.layer_pipeline);
+        if self.horizon {
+            let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("low sun depth"), layout: &self.depth_layout,
+                entries: &[wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(depth) }],
+            });
+            pass.set_pipeline(&self.horizon_pipeline);
+            pass.set_bind_group(3, &group, &[]);
+        } else {
+            pass.set_pipeline(&self.layer_pipeline);
+        }
         pass.set_bind_group(0, view_group, &[]);
         pass.set_bind_group(2, &self.uniform_group, &[]);
         pass.set_vertex_buffer(0, self.instances.slice(..));
@@ -553,8 +651,32 @@ mod tests {
         assert_eq!(celestial_for(0), Celestial::Sun);
         assert_eq!(celestial_for(1), Celestial::Sun);
         assert_eq!(celestial_for(7), Celestial::Moon);
-        for w in [2, 3, 4, 5, 6, 8] {
+        for w in [6, 9, 32, 33] {
+            assert_eq!(celestial_for(w), Celestial::Sun);
+        }
+        assert!(glare_gain(1.0) > 0.999);
+        assert!(glare_gain(0.95) > glare_gain(0.9));
+        assert_eq!(glare_gain(0.7), 0.0);
+        for w in [3, 8, 15, 35, 55, -1, 99] {
             assert_eq!(celestial_for(w), Celestial::None);
+        }
+    }
+
+    #[test]
+    fn every_weather_respects_pitch_black_and_dense_fog() {
+        use omc_rules::weather::{weather_code, TimeOfDay};
+        for sky in 0..6 {
+            let black = weather_code(sky, 3);
+            assert_eq!(appearance(black), (0.0, 0.0));
+            assert!(!direct_sun(black));
+            let night = weather_code(sky, 2);
+            assert_eq!(celestial_for(night), if sky == 3 { Celestial::None } else { Celestial::Moon });
+            assert!(!direct_sun(night));
+            for w in [sky, weather_code(sky, 1), TimeOfDay::Sunrise.scene(sky)] {
+                assert_eq!(direct_sun(w), sky <= 1);
+                assert_eq!(appearance(w).1 == 0.0, sky == 3);
+                assert_eq!(appearance(w).0.abs() > 4.0, matches!(sky, 2 | 4 | 5));
+            }
         }
     }
 

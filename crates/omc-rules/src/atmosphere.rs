@@ -237,7 +237,7 @@ fn haze_of(weather: i32) -> i32 {
     use crate::weather::{dark_of, plain_weather, FIRST_PAIR};
     match plain_weather(weather) {
         _ if weather < FIRST_PAIR => weather,
-        1 => dark_of(weather),
+        0 | 1 => dark_of(weather),
         sky => sky,
     }
 }
@@ -245,7 +245,7 @@ fn haze_of(weather: i32) -> i32 {
 /// The fog as a volume for a weather, or None where the weather has none of its own: Dusk, Night and Pitch Black cut the
 /// view with darkness, not with fog (`fogVolume`).
 pub fn fog_volume(weather: i32, clear_range: ClearRange, options: VolumeOptions) -> Option<FogVolume> {
-    if !(0..WEATHER_LOOK.len() as i32).contains(&weather) {
+    if !(0..WEATHER_LOOK.len() as i32).contains(&weather) && !crate::weather::sunrise(weather) {
         return None;
     }
     let look = weather_look(weather);
@@ -371,7 +371,7 @@ pub const SNOW: Precipitation = Precipitation {
 
 /// The precipitation a weather has, or None (`precipitationOf`).
 pub fn precipitation_of(weather: i32) -> Option<&'static Precipitation> {
-    if !(0..WEATHER_LOOK.len() as i32).contains(&weather) {
+    if !(0..WEATHER_LOOK.len() as i32).contains(&weather) && !crate::weather::sunrise(weather) {
         return None;
     }
     let look = weather_look(weather);
@@ -682,6 +682,16 @@ mod tests {
             assert!(vol(w).drift > 0.0 && vol(w).drift < foggy);
         }
         assert_eq!(FOG_BANKS.shade, 0.12);
+    }
+
+    #[test]
+    fn sunrise_keeps_the_selected_precipitation() {
+        for sky in 0..6 {
+            let w = crate::weather::TimeOfDay::Sunrise.scene(sky);
+            assert_eq!(precipitation_of(w), precipitation_of(sky));
+            assert_eq!(fog_volume(w, ClearRange::default(), VolumeOptions::default()).is_some(), sky >= 2);
+        }
+        for w in [-1, 24, 31, 38] { assert_eq!(precipitation_of(w), None); }
     }
 
     #[test]

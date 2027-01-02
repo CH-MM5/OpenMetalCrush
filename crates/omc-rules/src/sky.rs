@@ -167,6 +167,19 @@ const fn air(haze: f64, exposure: f64, stars: f64, moon: bool, distance_half_ft:
 /// `sun_direction`): a sun that low would leave the land in the dark.
 const DUSK_SUN_DEG: f64 = 0.5;
 
+/// Visible direction for the cockpit and exterior cameras. Keep the
+/// original atmospheric model and shadow angles, including the sunset tint.
+pub fn visible_disc(weather: i32, to_sun: [f64; 3]) -> [f64; 3] {
+    let elevation: f64 = match crate::weather::time_of(weather) {
+        1 if !crate::weather::sunrise(weather) => 10.0,
+        2 => 12.0,
+        _ => return sky_sun(weather, to_sun),
+    };
+    let bearing = to_sun[2].atan2(to_sun[0]);
+    let (up, flat) = elevation.to_radians().sin_cos();
+    [flat * bearing.cos(), up, flat * bearing.sin()]
+}
+
 /// The way to the sun the sky is drawn for: the lights' (`to_sun`, y up), or that bearing at the weather's own sky's
 /// sun height (Dusk's).
 pub fn sky_sun(weather: i32, to_sun: [f64; 3]) -> [f64; 3] {
@@ -203,6 +216,12 @@ pub const SKIES: [SkyLook; WEATHER_COUNT] = [
 
 /// A weather's sky, a clear day's for an unknown weather.
 pub fn sky_look(weather: i32) -> SkyLook {
+    if crate::weather::sunrise(weather) {
+        let mut morning = SKIES[6];
+        morning.air.sun_height_deg = Some(7.);
+        morning.clouds = SKIES[crate::weather::plain_weather(weather) as usize].clouds;
+        return morning;
+    }
     use crate::weather::{dark_of, plain_weather, FIRST_PAIR};
     if weather >= FIRST_PAIR {
         // The weather's clouds in the time's air.
@@ -472,6 +491,18 @@ mod tests {
         assert!(few.cover.unwrap() < 0.06 && most.cover.unwrap() > 0.45);
         assert_eq!((few.size, most.size), (1.0, 3.0));
         assert!(cloud_shape(random, 1, [1.0, 0.5]).cover.unwrap() <= 0.92);
+    }
+
+    #[test]
+    fn low_discs_keep_their_bearing_and_dusk_keeps_its_air() {
+        let level = [1.0, 1.0, 0.0];
+        for (w, degrees) in [(6, 10.0), (9, 10.0), (7, 12.0), (10, 12.0), (32, 7.0)] {
+            let d = visible_disc(w, level);
+            assert!((d[1].asin().to_degrees() - degrees).abs() < 1e-8);
+            assert!(d[0] > 0.0 && d[2].abs() < 1e-9);
+        }
+        assert_eq!(visible_disc(0, level), sky_sun(0, level));
+        assert!((sky_sun(6, level)[1].asin().to_degrees() - 0.5).abs() < 1e-8);
     }
 
     #[test]

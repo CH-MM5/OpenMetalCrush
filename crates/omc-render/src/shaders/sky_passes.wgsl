@@ -57,8 +57,8 @@ fn fs_round(in: FullOut) -> @location(0) vec4<f32> {
 @fragment
 fn fs_sun_seen(in: FullOut) -> @location(0) vec4<f32> {
     let steps = max(max(i32(sky.march.x), i32(sky.gather.z)), 8);
-    let c = march_clouds(sky.sun.xyz, steps, 0, 0.5, sky.march.z > 0.5);
-    return vec4<f32>(c.through * past_picture(sky.sun.xyz));
+    let c = march_clouds(sky.lights.yzw, steps, 0, 0.5, sky.march.z > 0.5);
+    return vec4<f32>(c.through * past_picture(sky.lights.yzw));
 }
 
 // A smaller picture of the round one: the mean of four texels.

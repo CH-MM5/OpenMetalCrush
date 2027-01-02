@@ -2423,7 +2423,9 @@ impl Renderer {
         let started = Instant::now();
         self.drop_track_for_other_picture();
         // The ray-traced lamps' beams read the scene's depth (glow.wgsl `scene_reach`): it is made readable.
-        if self.visuals.rt.lamp_shadows && self.visuals.pools && self.track.as_ref().is_some_and(|t| t.rt.is_some()) {
+        let glare_depth = f.layer.is_none() && f.race.sun.is_some_and(|s| s.flare)
+            && crate::sun_flare::direct_sun(f.light.weather);
+        if glare_depth || (self.visuals.rt.lamp_shadows && self.visuals.pools && self.track.as_ref().is_some_and(|t| t.rt.is_some())) {
             if let Some(p) = self.post.as_mut() {
                 p.read_depth();
             }
@@ -2670,8 +2672,11 @@ impl Renderer {
         }
         // The lights this frame (render/light-rig.js with Natural light; race.js's white sun and ambient light
         // without), and what paint mirrors (render/gloss.js).
-        let mut level_sun = Vec3::from(sun);
         let mut light_scene = self.track.as_ref().and_then(|t| t.light_scene);
+        let mut level_sun = Vec3::from(sun);
+        if omc_rules::weather::sunrise(f.light.weather) && !light_scene.is_some_and(|s| s.indoor) {
+            level_sun = glam::DVec3::from_array(omc_rules::lighting::morning_sun(level_sun.as_dvec3().to_array())).as_vec3();
+        }
         // The realistic sky (real_sky.rs): the sun where the weather has it (lighting `sun_direction`, Dusk's low sun)
         // with Natural light or without, so the sky, the shadows and the flare agree; the sky worked out for it, and
         // its colours in the painted sky's place for the lights and the paint.
@@ -2858,21 +2863,25 @@ impl Renderer {
                 p.frame(&self.device, &self.queue, &frame);
             }
             // What stands at the eye: the 3D cockpit's cab the view sits in (race.js `seatCockpit3d().covers`).
+            // Follow the visible disc, including the realistic sky's sunset elevation.
+            let disc_dir = if matches!(omc_rules::weather::time_of(f.light.weather), 1 | 2) {
+                glam::DVec3::from_array(omc_rules::sky::visible_disc(f.light.weather, lit.to_sun.as_dvec3().to_array())).as_vec3()
+            } else { lit.to_sun };
             let covered = f.race.sun.is_some()
                 && f.race.cockpit.is_some_and(|cd| {
                     let (Some(cab), Some(d)) = (tw.cab_covers.get_mut(cd.cockpit), f.trucks.get(cd.truck)) else { return false };
                     let Some(model) = t.trucks.get(d.model) else { return false };
                     let body = truck_matrices(&d.pose, &model.hubs, &model.tire_lift).0;
-                    cab.covers(&body, eye, lit.to_sun.normalize_or(Vec3::Y))
+                    cab.covers(&body, eye, disc_dir.normalize_or(Vec3::Y))
                 });
             if let Some(fl) = tw.flare.as_mut() {
                 match f.race.sun {
-                    Some(sd) => fl.frame(
+                    Some(sd) if t.sky.is_some() && !under && !light_scene.is_some_and(|s| s.indoor) => fl.frame(
                         &self.queue,
                         &crate::sun_flare::FlareFrame {
                             weather: f.light.weather,
-                            show_flare: sd.flare,
-                            to_sun: lit.to_sun,
+                            show_flare: sd.flare && sky_weather,
+                            to_sun: disc_dir,
                             eye,
                             proj,
                             view,
@@ -2883,7 +2892,7 @@ impl Renderer {
                             covered,
                         },
                     ),
-                    None => fl.hide(),
+                    _ => fl.hide(),
                 }
             }
         }
@@ -4007,8 +4016,11 @@ impl Renderer {
             None => (crate::post::Attach { view: &target, resolve: None }, crate::post::Attach { view: &hud_target, resolve: None }, &self.depth),
         };
         // The depth is read after the pass by the lamps, particles, TAA/TAAU, GTAO, and SSR.
-        let v2_depth = post.is_some_and(|p| p.chain.v2());
-        let keep_depth = lamps_lit || after_lamps || v2_depth || post.is_some_and(|p| p.chain.taa || p.chain.gtao || p.chain.ssr);
+        let rt_history_depth = post.is_some_and(|p| p.chain.v2() || p.chain.rtao);
+        // Skip the depth store when the sun is behind the driver or off screen.
+        let glare_depth = glare_depth && self.track.as_ref().and_then(|t| t.weather.flare.as_ref())
+            .is_some_and(|fl| fl.needs_scene_depth());
+        let keep_depth = glare_depth || lamps_lit || after_lamps || rt_history_depth || post.is_some_and(|p| p.chain.taa || p.chain.gtao || p.chain.ssr);
         // The fog along every way from the eye, worked out just before the world is drawn (fog-state.js `prepare`).
         if let (Some(t), None) = (&self.track, f.layer) {
             stats.draw_calls += t.weather.atmosphere.dispatch(&mut encoder, timer);
@@ -4113,7 +4125,7 @@ impl Renderer {
         }
         if let (Some(t), true) = (&self.track, lamps_lit) {
             // The particles' pass resolves the samples where it follows.
-            let target = GlowTarget { view: glow_at.view, resolve: if after_lamps { None } else { glow_at.resolve }, depth: depth_view, keep_depth: after_lamps || v2_depth || post.is_some_and(|p| p.chain.rtao) };
+            let target = GlowTarget { view: glow_at.view, resolve: if after_lamps { None } else { glow_at.resolve }, depth: depth_view, keep_depth: glare_depth || after_lamps || rt_history_depth };
             let shafts = self.shafts.as_ref().map(|b| (&b.0, shaft_ranges.as_slice(), mapped_beams));
             let beam_depth = (self.pipelines.set.shaft_depth && traced_lamps).then(|| beam_depth_group(&self.device, &self.pipelines, depth_view));
             draw_glow(&mut encoder, target, &self.pipelines, t, self.glow.as_ref().map(|g| &g.0), shafts, beam_depth.as_ref(), &main_glow, timer, &mut stats);
@@ -4197,7 +4209,8 @@ impl Renderer {
         // The sun's lens flare over the finished frame (sun-flare.js `render`), under the HUD.
         if let (Some(t), None) = (&self.track, f.layer) {
             if let Some(fl) = &t.weather.flare {
-                fl.draw_layers(&mut encoder, &hud_target, &t.truck_group, &mut stats);
+                let scene_depth = self.post.as_ref().filter(|_| post_on).map_or(&self.depth, |p| p.depth());
+                fl.draw_layers(&self.device, scene_depth, &mut encoder, &hud_target, &t.truck_group, &mut stats);
             }
         }
         // The 2D layer over the world (the menus' widgets and text), under the HUD and the egui panels.
@@ -4581,6 +4594,13 @@ fn draw_world(w: &WorldDraw, pass: &mut wgpu::RenderPass, stats: &mut FrameStats
     // Under the water there is no sky (race.js: `sky.visible = weatherScene.skyShown`).
     let sky_shown = !w.water.is_some_and(|x| x.eye_under()) && w.sky_weather;
     let sky = |pass: &mut wgpu::RenderPass, stats: &mut FrameStats| {
+        // Fog and snow suppress the dome. Keep the diffuse patch behind
+        // geometry without restoring a sky texture or distant backdrops.
+        if !w.sky_weather && !w.water.is_some_and(|x| x.eye_under()) {
+            if let Some(fl) = w.flare {
+                fl.draw_disc(pass, &t.truck_group, stats);
+            }
+        }
         if let (Some((bg, _)), true) = (&t.sky, sky_shown) {
             // The realistic sky draws its own disc of the sun or the moon, and the clouds over it.
             if let Some((r, own)) = w.real_sky {

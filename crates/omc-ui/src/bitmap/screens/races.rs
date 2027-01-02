@@ -617,10 +617,22 @@ impl Screen for Races {
         if let Some(w) = fixed {
             wi = allowed.iter().position(|&a| a as u32 == w).unwrap_or(0);
         }
+        let sunrise = fixed.is_none() && chosen < 6 && matches!(ctx.data.settings.weather, WeatherChoice::Fixed(_))
+            && ctx.data.settings.time_of_day.for_track(mask) == omc_rules::weather::TimeOfDay::Sunrise;
+        if sunrise {
+            // Keep the ordinary daytime entry selectable alongside the custom one.
+            let label = format!("{}, {}", labels[wi], ctx.tr("Sunrise"));
+            wi = offset + allowed.len();
+            labels.insert(wi, label);
+            allowed.push(chosen);
+        }
         if ui.select_in("races.weather", weather_r, &labels, &mut wi, fixed.is_none(), None, control_font) {
             if wi >= offset + allowed.len() {
-                self.custom = Some((plain_weather(chosen), time_of(chosen)));
+                self.custom = Some((plain_weather(chosen), if sunrise { 4 } else { time_of(chosen) }));
             } else {
+                if !sunrise || wi + 1 != offset + allowed.len() {
+                    ctx.data.settings.time_of_day = Default::default();
+                }
                 ctx.data.settings.weather = if wi < offset { WeatherChoice::Random } else { WeatherChoice::Fixed(allowed[wi - offset] as u32) };
                 ctx.data.dirty.settings = true;
                 self.remember(ctx);
@@ -759,7 +771,8 @@ impl Screen for Races {
             match weather_dialog(ui, ctx, mask, &mut pair) {
                 Some(true) => {
                     self.custom = None;
-                    ctx.data.settings.weather = WeatherChoice::Fixed(weather_code(pair.0, pair.1) as u32);
+                    ctx.data.settings.time_of_day = if pair.1 == 4 { omc_rules::weather::TimeOfDay::Sunrise } else { Default::default() };
+                    ctx.data.settings.weather = WeatherChoice::Fixed(if pair.1 == 4 { pair.0 } else { weather_code(pair.0, pair.1) } as u32);
                     ctx.data.dirty.settings = true;
                     self.remember(ctx);
                 }
@@ -813,7 +826,10 @@ fn weather_dialog(ui: &mut Ui, ctx: &mut MenuContext, mask: Option<u32>, pair: &
     ui.fill(r, [0x17, 0x1c, 0x21, 250]);
     ui.frame_rect(r, [0x2a, 0x32, 0x3a, 255]);
     ui.text(FontKind::DialogTitle, r[0] + 14.0, r[1] + 8.0, &ctx.tr("Time & Weather"), colors::WHITE);
-    let (skies, times) = allowed_pairs(mask);
+    let (skies, mut times) = allowed_pairs(mask);
+    if times.contains(&0) && times.contains(&1) { times.insert(1, 4); }
+    let mut time_names = TIME_NAMES.to_vec();
+    time_names.push("Sunrise");
     let row = |ui: &mut Ui, y: f32, key: &str, name: &str, values: &[i32], names: &[&str], value: &mut i32| {
         ui.text(FontKind::Body, r[0] + 14.0, y + 4.0, &ctx.tr(name), colors::TEXT);
         let labels: Vec<String> = values.iter().map(|&v| ctx.tr(names[v as usize])).collect();
@@ -823,7 +839,7 @@ fn weather_dialog(ui: &mut Ui, ctx: &mut MenuContext, mask: Option<u32>, pair: &
             *value = values[i];
         }
     };
-    row(ui, r[1] + 44.0, "races.customTime", "Time of day", &times, &TIME_NAMES, &mut pair.1);
+    row(ui, r[1] + 44.0, "races.customTime", "Time of day", &times, &time_names, &mut pair.1);
     row(ui, r[1] + 74.0, "races.customWeather", "Weather", &skies, &WEATHER_NAMES, &mut pair.0);
     let by = r[1] + r[3] - 34.0;
     if ui.button("races.customCancel", [r[0] + r[2] - 214.0, by, 96.0, 24.0], &ctx.tr("Cancel"), ButtonStyle::Normal, true) || ui.back {

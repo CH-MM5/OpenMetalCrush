@@ -386,6 +386,8 @@ mod tests {
             (crate::precipitation::PRECIPITATION, &[]),
             (crate::precipitation::PRECIPITATION, &["ENCODED"]),
             (crate::sun_flare::FLARE, &[]),
+            (crate::sun_flare::FLARE, &["HORIZON"]),
+            (crate::sun_flare::FLARE, &["HORIZON", "DEPTH_MS"]),
             // The ground (ground.rs): Off, each switch, all of them, the boxes', with the light and the fog's volume.
             (crate::ground::GROUND, &[]),
             (crate::ground::GROUND, &["BOXES"]),

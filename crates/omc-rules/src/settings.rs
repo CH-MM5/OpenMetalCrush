@@ -508,6 +508,7 @@ pub struct Settings {
     /// OMC remembers explicit race length edits by track file (minutes for Summit Rumble).
     pub track_lengths: BTreeMap<String, u32>,
     pub weather: WeatherChoice,
+    pub time_of_day: crate::weather::TimeOfDay,
     pub opponents: u32,
     pub net: NetSettings,
     pub opponent_trucks: Vec<String>,
@@ -841,6 +842,7 @@ impl Default for Settings {
             laps: 3,
             track_lengths: BTreeMap::new(),
             weather: WeatherChoice::Fixed(0),
+            time_of_day: Default::default(),
             opponents: 3,
             net: NetSettings::default(),
             opponent_trucks: Vec::new(),
